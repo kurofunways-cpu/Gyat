@@ -1,11 +1,11 @@
--- GYAT HUB v0.31 | Local visual effects
+-- GYAT HUB v0.32 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.31"
+local VERSION = "0.32"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -907,31 +907,40 @@ local function treeHealth(tree, trunk)
         if not node then return nil end
         for _, name in ipairs({"Health", "HP", "CurrentHealth", "TreeHealth", "HitPoints", "Durability"}) do
             local value = node:GetAttribute(name)
-            if type(value) == "number" then return value end
+            if type(value) == "number" then return value, node, name end
             local child = node:FindFirstChild(name)
-            if child and (child:IsA("NumberValue") or child:IsA("IntValue")) then return child.Value end
+            if child and (child:IsA("NumberValue") or child:IsA("IntValue")) then return child.Value, child, "Value" end
         end
-        if node:IsA("Humanoid") then return node.Health end
+        if node:IsA("Humanoid") then return node.Health, node, "Health" end
     end
-    local hp = read(tree)
-    if hp ~= nil then return hp end
-    hp = read(trunk)
-    if hp ~= nil then return hp end
+    local hp, source, key = read(tree)
+    if hp ~= nil then return hp, source, key end
+    hp, source, key = read(trunk)
+    if hp ~= nil then return hp, source, key end
     for _, node in ipairs(tree:GetChildren()) do
         if node:IsA("Folder") or node:IsA("Humanoid") or node:IsA("Configuration") then
-            hp = read(node)
-            if hp ~= nil then return hp end
+            hp, source, key = read(node)
+            if hp ~= nil then return hp, source, key end
         end
     end
     return nil
 end
 
+local healthSeen = setmetatable({}, {__mode = "k"})
 local function treeDead(tree)
     if not tree:IsDescendantOf(workspace) or not hasTreeParts(tree) then return true end
     if tree:GetAttribute("Broken") == true or tree:GetAttribute("Destroyed") == true then return true end
     local _, trunk = treeBase(tree)
-    local hp = treeHealth(tree, trunk)
-    return hp ~= nil and hp <= 0
+    local hp, source, key = treeHealth(tree, trunk)
+    if hp == nil then return false end
+    if hp > 0 then
+        healthSeen[tree] = {source = source, key = key}
+        return false
+    end
+    local seen = healthSeen[tree]
+    -- A zero read before any positive health may be a default or
+    -- unrelated field, rather than evidence of a destroyed tree.
+    return hp <= 0 and seen ~= nil and seen.source == source and seen.key == key
 end
 
 local function stopHit(message, keepMarker)
@@ -1054,15 +1063,31 @@ hitButton.Activated:Connect(function()
         local ok, err = pcall(function()
             while valid() do
                 table.clear(targets)
+                local living, noTrunk, nextRetry = 0, 0, math.huge
                 for candidate in pairs(markedTrees) do
-                    if stillMarked(candidate) and not treeDead(candidate) and treeBase(candidate)
-                        and (cooldown[candidate] or 0) <= os.clock() then
-                        table.insert(targets, candidate)
+                    if stillMarked(candidate) and not treeDead(candidate) then
+                        living += 1
+                        if treeBase(candidate) then
+                            local retryAt = cooldown[candidate] or 0
+                            if retryAt <= os.clock() then
+                                table.insert(targets, candidate)
+                            else
+                                nextRetry = math.min(nextRetry, retryAt)
+                            end
+                        else
+                            noTrunk += 1
+                        end
                     end
                 end
                 if #targets == 0 then
-                    walkStatus.Text = #markedSpots == 0 and "Waiting for marked trees" or "Waiting / respawn..."
-                    task.wait(0.5)
+                    if living == 0 then
+                        walkStatus.Text = #markedSpots == 0 and "Waiting for marked trees" or "Waiting / respawn..."
+                    elseif nextRetry < math.huge then
+                        walkStatus.Text = string.format("Retry in %.1fs: %s", math.max(0, nextRetry-os.clock()), lastBlocked or "tree")
+                    elseif noTrunk > 0 then
+                        walkStatus.Text = "Live tree: trunk not found"
+                    end
+                    task.wait(0.3)
                     continue
                 end
                 local index, best = 1, math.huge
@@ -1072,7 +1097,7 @@ hitButton.Activated:Connect(function()
                     if d < best then index, best = i, d end
                 end
                 local tree = table.remove(targets, index)
-                cooldown[tree] = os.clock() + 5
+                cooldown[tree] = os.clock() + 2
                 local point = stillMarked(tree) and treeBase(tree)
                 if point then
                     showAimMarker(tree, false)
@@ -1084,9 +1109,13 @@ hitButton.Activated:Connect(function()
                     if not arrived and stillMarked(tree) then
                         skipped += 1
                         lastBlocked = reason or "Approach failed"
+                        cooldown[tree] = os.clock() + 1.5
                         walkStatus.Text = lastBlocked
                     end
                     if arrived and stillMarked(tree) then
+                        local settleUntil = os.clock() + 0.8
+                        while valid() and stillMarked(tree) and humanoid.FloorMaterial == Enum.Material.Air and os.clock() < settleUntil do task.wait(0.05) end
+                        if not valid() then return end
                         walkStatus.Text = "Equipping tool..."
                         local currentTool = chosenTool()
                         if not currentTool then walkStatus.Text = "Waiting for tool"; task.wait(1); continue end
@@ -1187,6 +1216,7 @@ hitButton.Activated:Connect(function()
                         if not aimOutside(false) then
                             skipped += 1
                             lastBlocked = "No surface: " .. strikeTrunk.Name
+                            cooldown[tree] = os.clock() + 2
                             walkStatus.Text = lastBlocked
                             if restoreAim then restoreAim(); restoreAim = nil end
                             clearAimMarker()
@@ -1256,7 +1286,7 @@ hitButton.Activated:Connect(function()
                                         -- firing the local observation event. Keep holding.
                                         walkStatus.Text = "Holding: event unverified"
                                     end
-                                    if hp ~= nil then
+                                    if hp ~= nil and (hp > 0 or healthSeen[tree]) then
                                         walkStatus.Text = string.format("Tree HP: %g", hp)
                                         if os.clock() - lastDamage >= 12 then failure = "HP unchanged"; break end
                                     end
@@ -1272,6 +1302,7 @@ hitButton.Activated:Connect(function()
                                 if not aimOutside(true) then
                                     skipped += 1
                                     lastBlocked = failure .. " / blocked"
+                                    cooldown[tree] = os.clock() + 2
                                     if restoreAim then restoreAim(); restoreAim = nil end
                                     clearAimMarker()
                                     continue
@@ -1286,6 +1317,7 @@ hitButton.Activated:Connect(function()
                             end
                             if not valid() then return end
                             if failure and not broken() then
+                                lastBlocked = failure
                                 walkStatus.Text = failure .. "; retrying"
                                 cooldown[tree] = os.clock() + 2
                                 if restoreAim then restoreAim(); restoreAim = nil end
