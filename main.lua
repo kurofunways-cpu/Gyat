@@ -1,11 +1,11 @@
--- GYAT HUB v0.10 | Local visual effects
+-- GYAT HUB v0.11 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.10"
+local VERSION = "0.11"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -697,7 +697,8 @@ hitButton.Activated:Connect(function()
                         local currentTool = chosenTool()
                         if not currentTool then stopHit("Tool unavailable"); return end
                         humanoid:EquipTool(currentTool)
-                        point = treeBase(tree)
+                        local strikePoint, strikeTrunk = treeBase(tree)
+                        point = strikePoint
                         showAimMarker(tree, true)
                         local camera = workspace.CurrentCamera
                         if point and camera and (camera.CFrame.Position - point).Magnitude > 0.01 then
@@ -712,14 +713,39 @@ hitButton.Activated:Connect(function()
                             camera.CFrame = CFrame.lookAt(oldFrame.Position, point)
                             task.wait(0.1)
                         end
-                        if valid() and stillMarked(tree) and currentTool.Parent == character and currentTool.Enabled then
+                        local function broken()
+                            return not tree:IsDescendantOf(workspace)
+                                or not strikeTrunk
+                                or not strikeTrunk:IsDescendantOf(workspace)
+                                or tree:GetAttribute("Broken") == true
+                                or tree:GetAttribute("Destroyed") == true
+                                or strikeTrunk:GetAttribute("Broken") == true
+                        end
+                        if valid() and stillMarked(tree) and not broken() then
+                            if currentTool.Parent ~= character or not currentTool.Enabled then
+                                stopHit("Tool not ready")
+                                return
+                            end
                             activeHitTool = currentTool
+                            walkStatus.Text = "Holding until tree breaks..."
                             currentTool:Activate()
-                            count += 1
-                            task.wait(0.35)
+                            -- Hold once: no repeated Activate calls or timed release.
+                            while valid() and stillMarked(tree) and not broken()
+                                and currentTool.Parent == character do
+                                task.wait(0.1)
+                            end
                             if hitToken == token and activeHitTool == currentTool then
                                 currentTool:Deactivate()
                                 activeHitTool = nil
+                            end
+                            if not valid() then return end
+                            if broken() then
+                                count += 1
+                                markedTrees[tree] = nil
+                                updateStatus()
+                            elseif currentTool.Parent ~= character then
+                                stopHit("Tool unequipped")
+                                return
                             end
                         end
                         if hitToken == token and restoreAim then restoreAim(); restoreAim = nil end
@@ -730,7 +756,7 @@ hitButton.Activated:Connect(function()
         end)
         if alive and hitting and hitToken == token then
             if not ok then warn("GYAT hit: " .. tostring(err)) end
-            stopHit(ok and ("Tool activations: " .. tostring(count)) or "Hit failed")
+            stopHit(ok and ("Trees broken: " .. tostring(count)) or "Hit failed")
         end
     end)
 end)
