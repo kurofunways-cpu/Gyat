@@ -1,11 +1,11 @@
--- GYAT HUB v0.29 | Local visual effects
+-- GYAT HUB v0.30 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.29"
+local VERSION = "0.30"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -488,6 +488,7 @@ local hitHumanoid
 local activeHitTool
 local releaseInput
 local restoreAim
+local approaching = false
 
 local function readDistance()
     local number = tonumber(distanceBox.Text)
@@ -505,6 +506,81 @@ distanceBox.FocusLost:Connect(readDistance)
 local function flat(vector)
     return Vector3.new(vector.X, 0, vector.Z)
 end
+
+-- Local anti-void support follows horizontally but stays at a fixed
+-- height while airborne so normal jumps can land on it.
+local support
+local supportCharacter
+local lastGroundY
+local lastJump = 0
+local function clearSupport()
+    if support then support:Destroy(); support = nil end
+    lastGroundY = nil
+    supportCharacter = nil
+    lastJump = 0
+end
+
+table.insert(connections, game:GetService("RunService").Heartbeat:Connect(function()
+    if not alive then return end
+    local moving = walking or approaching
+    local active = moving or hitting
+    if not active and not support then
+        lastGroundY = nil
+        return
+    end
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root or not humanoid or humanoid.Health <= 0 then
+        clearSupport()
+        return
+    end
+    if supportCharacter ~= character then
+        clearSupport()
+        supportCharacter = character
+    end
+    local footOffset = root.Size.Y * 0.5 + humanoid.HipHeight
+    if humanoid.RigType == Enum.HumanoidRigType.R6 then
+        local leg = character:FindFirstChild("Left Leg")
+        footOffset += leg and leg.Size.Y or 2
+    end
+    local feetY = root.Position.Y - footOffset
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = support and {character, support} or {character}
+    params.RespectCanCollide = true
+    local ground = workspace:Raycast(root.Position, Vector3.new(0, -(footOffset + 5), 0), params)
+    local nearGround = ground and ground.Normal.Y > 0.35
+        and ground.Position.Y <= feetY + 0.5
+    if nearGround then
+        if not support or ground.Position.Y >= support.Position.Y + support.Size.Y * 0.5 - 0.5
+            or math.abs(feetY - ground.Position.Y) <= 0.75 then
+            if support then support:Destroy(); support = nil end
+            lastGroundY = ground.Position.Y
+        end
+    elseif active and not support then
+        local top = math.min(feetY - 0.05, lastGroundY or (feetY - 0.2))
+        support = Instance.new("Part")
+        support.Name = "GyatAntiVoid"
+        support.Size = Vector3.new(8, 0.5, 8)
+        support.Anchored = true
+        support.CanCollide = true
+        support.CanTouch = false
+        support.CanQuery = false
+        support.Transparency = 0.55
+        support.Color = Color3.fromRGB(70, 180, 255)
+        support.CFrame = CFrame.new(root.Position.X, top - 0.25, root.Position.Z)
+        support.Parent = workspace
+    end
+    if support then
+        support.CFrame = CFrame.new(root.Position.X, support.Position.Y, root.Position.Z)
+    end
+    if moving and os.clock() - lastJump >= 0.15
+        and humanoid.FloorMaterial ~= Enum.Material.Air then
+        humanoid.Jump = true
+        lastJump = os.clock()
+    end
+end))
 
 local function stopWalk(message)
     walkToken += 1
@@ -827,6 +903,7 @@ end
 local function stopHit(message, keepMarker)
     hitToken += 1
     hitting = false
+    approaching = false
     if keepMarker and alive and aimBillboard and aimAttachment then
         local ring = aimBillboard:FindFirstChild("Ring")
         if ring then
@@ -952,8 +1029,10 @@ hitButton.Activated:Connect(function()
                 if point then
                     showAimMarker(tree, false)
                     walkStatus.Text = "Approaching green tree..."
+                    approaching = true
                     local arrived, reason = approach(tree, point)
                     if not valid() then return end
+                    approaching = false
                     if not arrived and stillMarked(tree) then
                         skipped += 1
                         lastBlocked = reason or "Approach failed"
@@ -1179,6 +1258,7 @@ end)
 table.insert(connections, player.CharacterRemoving:Connect(function()
     if walking then stopWalk("Character changed") end
     if hitting then stopHit("Character changed") end
+    clearSupport()
 end))
 
 local updating = false
@@ -1260,6 +1340,7 @@ gui.Destroying:Connect(function()
     alive = false
     if walking then stopWalk() end
     if hitting then stopHit() end
+    clearSupport()
     clearAimMarker()
     for _, connection in ipairs(connections) do connection:Disconnect() end
     restore()
