@@ -1,10 +1,11 @@
--- GYAT HUB v0.3 | Local visual effects
+-- GYAT HUB v0.4 | Local visual effects
 local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local PathfindingService = game:GetService("PathfindingService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.3"
+local VERSION = "0.4"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -18,9 +19,10 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(224, 318)
-frame.Position = UDim2.new(1, -12, 0.5, 0)
-frame.AnchorPoint = Vector2.new(1, 0.5)
+local WIDTH, HEIGHT, HEADER = 182, 220, 30
+frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
+frame.Position = UDim2.new(1, -WIDTH - 8, 0.2, 0)
+frame.ClipsDescendants = true
 frame.BackgroundColor3 = Color3.fromRGB(23, 24, 30)
 frame.BorderSizePixel = 0
 frame.Parent = gui
@@ -34,8 +36,8 @@ round(frame, 12)
 
 local function label(text, y, size, color)
     local item = Instance.new("TextLabel")
-    item.Size = UDim2.new(1, -20, 0, 28)
-    item.Position = UDim2.fromOffset(10, y)
+    item.Size = UDim2.new(1, -12, 0, 20)
+    item.Position = UDim2.fromOffset(6, y)
     item.BackgroundTransparency = 1
     item.Font = Enum.Font.GothamBold
     item.TextSize = size
@@ -47,43 +49,46 @@ end
 
 local function button(text, y)
     local item = Instance.new("TextButton")
-    item.Size = UDim2.new(1, -20, 0, 36)
+    item.Size = UDim2.new(1, -12, 0, 27)
     item.Position = UDim2.fromOffset(10, y)
     item.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
     item.TextColor3 = Color3.new(1, 1, 1)
     item.Font = Enum.Font.GothamBold
-    item.TextSize = 14
+    item.TextSize = 12
     item.Text = text
     item.Parent = frame
     round(item, 8)
     return item
 end
 
-label("GYAT HUB v" .. VERSION, 6, 18, Color3.fromRGB(240, 240, 245))
-local toggle = button("Red Trees", 42)
-local refresh = button("Refresh trees", 84)
-local update = button("Update Script", 126)
-local walk = button("Walk to nearest tree", 168)
-local distanceLabel = label("Stop distance (studs)", 210, 12, Color3.fromRGB(180, 184, 196))
-distanceLabel.Size = UDim2.new(1, -90, 0, 32)
+local title = label("GYAT v" .. VERSION, 4, 13, Color3.fromRGB(240, 240, 245))
+title.Size = UDim2.new(1, -64, 0, 24)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Active = true
+local toggle = button("Red Trees", 32)
+local refresh = button("Refresh trees", 62)
+local update = button("Update Script", 92)
+local walk = button("Walk to nearest tree", 122)
+local distanceLabel = label("Distance (studs)", 152, 11, Color3.fromRGB(180, 184, 196))
+distanceLabel.Size = UDim2.new(1, -65, 0, 25)
 distanceLabel.TextXAlignment = Enum.TextXAlignment.Left
 local distanceBox = Instance.new("TextBox")
-distanceBox.Size = UDim2.fromOffset(70, 32)
-distanceBox.Position = UDim2.new(1, -80, 0, 210)
+distanceBox.Size = UDim2.fromOffset(48, 25)
+distanceBox.Position = UDim2.new(1, -54, 0, 152)
 distanceBox.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
 distanceBox.TextColor3 = Color3.new(1, 1, 1)
 distanceBox.Font = Enum.Font.GothamBold
-distanceBox.TextSize = 14
+distanceBox.TextSize = 12
 distanceBox.Text = "8"
 distanceBox.ClearTextOnFocus = false
 distanceBox.Parent = frame
 round(distanceBox, 8)
-local walkStatus = label("Ready", 250, 12, Color3.fromRGB(180, 184, 196))
-local status = label("", 280, 12, Color3.fromRGB(180, 184, 196))
+local walkStatus = label("Ready", 179, 10, Color3.fromRGB(180, 184, 196))
+local status = label("", 196, 10, Color3.fromRGB(180, 184, 196))
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(24, 24)
-close.Position = UDim2.new(1, -28, 0, 4)
+close.Position = UDim2.new(1, -26, 0, 3)
 close.BackgroundTransparency = 1
 close.Text = "X"
 close.TextColor3 = Color3.fromRGB(180, 184, 196)
@@ -96,6 +101,63 @@ local originals = setmetatable({}, { __mode = "k" })
 local connections = {}
 local alive = true
 local pending = false
+
+local minimized = false
+local minimize = Instance.new("TextButton")
+minimize.Size = UDim2.fromOffset(24, 24)
+minimize.Position = UDim2.new(1, -52, 0, 3)
+minimize.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
+minimize.TextColor3 = Color3.new(1, 1, 1)
+minimize.TextSize = 16
+minimize.Text = "-"
+minimize.Parent = frame
+round(minimize, 6)
+
+local body = {toggle, refresh, update, walk, distanceLabel, distanceBox, walkStatus, status}
+local function clampPosition(x, y)
+    local viewport = gui.AbsoluteSize
+    if viewport.X <= 0 or viewport.Y <= 0 then return end
+    local height = minimized and HEADER or HEIGHT
+    frame.Position = UDim2.fromOffset(
+        math.clamp(x, 0, math.max(0, viewport.X - WIDTH)),
+        math.clamp(y, 0, math.max(0, viewport.Y - height))
+    )
+end
+
+minimize.Activated:Connect(function()
+    minimized = not minimized
+    if minimized and distanceBox:IsFocused() then distanceBox:ReleaseFocus() end
+    for _, item in ipairs(body) do item.Visible = not minimized end
+    frame.Size = UDim2.fromOffset(WIDTH, minimized and HEADER or HEIGHT)
+    minimize.Text = minimized and "+" or "-"
+    local p = frame.AbsolutePosition
+    clampPosition(p.X - gui.AbsolutePosition.X, p.Y - gui.AbsolutePosition.Y)
+end)
+
+local dragInput, dragStart, startPosition
+title.InputBegan:Connect(function(input)
+    if dragInput then return end
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragInput = input
+        dragStart = input.Position
+        startPosition = frame.AbsolutePosition - gui.AbsolutePosition
+    end
+end)
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+    if not dragInput then return end
+    if input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+        local delta = input.Position - dragStart
+        clampPosition(startPosition.X + delta.X, startPosition.Y + delta.Y)
+    end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+    if input == dragInput then dragInput = nil end
+end))
+table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+    local p = frame.AbsolutePosition - gui.AbsolutePosition
+    clampPosition(p.X, p.Y)
+end))
+
 
 local function isTree(object)
     local node = object
