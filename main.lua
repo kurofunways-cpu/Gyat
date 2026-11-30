@@ -1,11 +1,11 @@
--- GYAT HUB v0.16 | Local visual effects
+-- GYAT HUB v0.17 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.16"
+local VERSION = "0.17"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -739,23 +739,56 @@ hitButton.Activated:Connect(function()
         return markedTrees[tree] and tree:IsDescendantOf(workspace)
     end
     local function approach(tree, point)
-        local offset = flat(root.Position - point)
-        if offset.Magnitude <= distance + 0.5 then return true end
-        local goal = point + offset.Unit * distance
+        local _, trunk = treeBase(tree)
+        if not trunk then return false, "Trunk unavailable" end
+        -- Measure from the outer trunk surface, not its center.
+        local function gap()
+            local offset = flat(root.Position - point)
+            if offset.Magnitude < 0.001 then return 0, offset, 0 end
+            local direction = trunk.CFrame:VectorToObjectSpace(offset.Unit)
+            local localPoint = trunk.CFrame:PointToObjectSpace(point)
+            local half = trunk.Size * 0.5
+            local radius = math.huge
+            for _, axis in ipairs({"X", "Y", "Z"}) do
+                local d = direction[axis]
+                if math.abs(d) > 0.0001 then
+                    local edge = d > 0 and half[axis] or -half[axis]
+                    radius = math.min(radius, math.max(0, (edge - localPoint[axis]) / d))
+                end
+            end
+            if radius == math.huge then radius = 0 end
+            return math.max(0, offset.Magnitude - radius), offset, radius
+        end
+        local remaining, offset, radius = gap()
+        local tolerance = 1
+        if remaining <= distance + tolerance then
+            humanoid:MoveTo(root.Position)
+            return true
+        end
+        local goal = point + offset.Unit * (distance + radius)
         goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
-        local best = offset.Magnitude
+        local best = remaining
         local progress, command = os.clock(), os.clock()
         humanoid:MoveTo(goal)
-        while valid() and stillMarked(tree) do
-            local remaining = flat(root.Position - point).Magnitude
-            if remaining <= distance + 0.5 then humanoid:MoveTo(root.Position); return true end
-            if remaining < best - 0.15 then best, progress = remaining, os.clock() end
-            if os.clock() - progress > 3 then break end
+        while valid() and stillMarked(tree) and trunk:IsDescendantOf(workspace) do
+            remaining = gap()
+            walkStatus.Text = string.format("Approach: %.1f / %d studs", remaining, distance)
+            if remaining <= distance + tolerance then
+                humanoid:MoveTo(root.Position)
+                return true
+            end
+            if remaining < best - 0.1 then best, progress = remaining, os.clock() end
+            if os.clock() - progress > 1.5 then
+                humanoid:MoveTo(root.Position)
+                -- MoveTo may stop just short of its requested position.
+                if remaining <= distance + 2 then return true end
+                return false, string.format("Blocked: %.1f studs", remaining)
+            end
             if os.clock() - command >= 4 then humanoid:MoveTo(goal); command = os.clock() end
             task.wait(0.05)
         end
         if valid() then humanoid:MoveTo(root.Position) end
-        return false
+        return false, "Target unavailable"
     end
     task.spawn(function()
         local count = 0
@@ -772,7 +805,10 @@ hitButton.Activated:Connect(function()
                 if point then
                     showAimMarker(tree, false)
                     walkStatus.Text = "Approaching green tree..."
-                    if approach(tree, point) and valid() and stillMarked(tree) then
+                    local arrived, reason = approach(tree, point)
+                    if not valid() then return end
+                    if not arrived and stillMarked(tree) then stopHit(reason or "Approach failed"); return end
+                    if arrived and stillMarked(tree) then
                         walkStatus.Text = "Equipping tool..."
                         local currentTool = chosenTool()
                         if not currentTool then stopHit("Tool unavailable"); return end
