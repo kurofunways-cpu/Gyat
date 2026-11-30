@@ -1,11 +1,11 @@
--- GYAT HUB v0.15 | Local visual effects
+-- GYAT HUB v0.16 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.15"
+local VERSION = "0.16"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -136,6 +136,11 @@ distanceBox.Parent = frame
 round(distanceBox, 8)
 local selectionStatus = label("0 trees marked green", 148, 10, Color3.fromRGB(180, 184, 196))
 local walkStatus = label("Ready", 168, 10, Color3.fromRGB(180, 184, 196))
+walkStatus.TextScaled = true
+local statusLimit = Instance.new("UITextSizeConstraint")
+statusLimit.MaxTextSize = 10
+statusLimit.MinTextSize = 8
+statusLimit.Parent = walkStatus
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(24, 24)
@@ -608,7 +613,8 @@ local function showAimMarker(tree, striking, surfacePoint)
         end
     end
     aimAttachment.Position = trunk.CFrame:PointToObjectSpace(point)
-    local color = striking and Color3.fromRGB(255, 100, 35) or Color3.fromRGB(255, 225, 30)
+    local color = striking == "confirmed" and Color3.fromRGB(60, 180, 255)
+        or striking and Color3.fromRGB(255, 100, 35) or Color3.fromRGB(255, 225, 30)
     local ring = aimBillboard:FindFirstChild("Ring")
     for _, child in ipairs(ring:GetChildren()) do
         if child:IsA("UIStroke") then child.Color = color end
@@ -616,8 +622,10 @@ local function showAimMarker(tree, striking, surfacePoint)
     end
 end
 
+local touchObserved
 local function releaseHeldInput()
     local release = releaseInput
+    touchObserved = nil
     releaseInput = nil
     activeHitTool = nil
     if release then
@@ -627,6 +635,22 @@ local function releaseHeldInput()
 end
 
 local touchSequence = 8730
+-- Observe actual Roblox touch events separately from the executor call.
+table.insert(connections, UserInputService.TouchStarted:Connect(function(input, processed)
+    local state = touchObserved
+    if not state or state.input then return end
+    local p = input.Position
+    if math.abs(p.X - state.x) <= 16 and math.abs(p.Y - state.y) <= 16 then
+        state.input = input
+        state.started = true
+        state.processed = processed
+    end
+end))
+table.insert(connections, UserInputService.TouchEnded:Connect(function(input)
+    local state = touchObserved
+    if state and state.input == input then state.ended = true end
+end))
+
 local function pressAt(point, tree)
     local camera = workspace.CurrentCamera
     if not camera or not point then return false, "No aim point" end
@@ -651,10 +675,12 @@ local function pressAt(point, tree)
     if not ok or not vim then return false, "Touch input unsupported" end
     touchSequence += 1
     local touchId = touchSequence
+    touchObserved = {x = x, y = y, started = false, ended = false}
     local pressed, err = pcall(function()
         vim:SendTouchEvent(touchId, 0, x, y)
     end)
     if not pressed then
+        touchObserved = nil
         warn("GYAT touch begin: " .. tostring(err))
         return false, "Touch input unsupported"
     end
@@ -747,6 +773,7 @@ hitButton.Activated:Connect(function()
                     showAimMarker(tree, false)
                     walkStatus.Text = "Approaching green tree..."
                     if approach(tree, point) and valid() and stillMarked(tree) then
+                        walkStatus.Text = "Equipping tool..."
                         local currentTool = chosenTool()
                         if not currentTool then stopHit("Tool unavailable"); return end
                         humanoid:EquipTool(currentTool)
@@ -784,6 +811,7 @@ hitButton.Activated:Connect(function()
                             end
                             return nil
                         end
+                        walkStatus.Text = "Checking aim..."
                         local surface = findSurface()
                         if not surface then stopHit("Trunk not visible"); return end
                         point = surface
@@ -799,6 +827,12 @@ hitButton.Activated:Connect(function()
                                 or strikeTrunk:GetAttribute("Broken") == true
                         end
                         if valid() and stillMarked(tree) and not broken() then
+                            local readyDeadline = os.clock() + 2
+                            while valid() and stillMarked(tree) and not broken() and currentTool.Parent == character and not currentTool.Enabled and os.clock() < readyDeadline do
+                                walkStatus.Text = "Waiting for tool..."
+                                task.wait(0.05)
+                            end
+                            if not valid() then return end
                             if currentTool.Parent ~= character or not currentTool.Enabled then
                                 stopHit("Tool not ready")
                                 return
@@ -818,12 +852,26 @@ hitButton.Activated:Connect(function()
                                 pressed, method = pressAt(point, tree)
                                 if not pressed then stopHit(method); return end
                                 activeHitTool = currentTool
-                                walkStatus.Text = "Holding (" .. method .. ")..."
+                                walkStatus.Text = "Touch sent; checking..."
                                 local started = os.clock()
+                                local confirmed = false
                                 while valid() and stillMarked(tree) and not broken()
                                     and currentTool.Parent == character do
-                                    if os.clock() - started >= 8 then
-                                        walkStatus.Text = "Holding: no break yet"
+                                    local state = touchObserved
+                                    if state and state.ended then
+                                        stopHit("Touch released early")
+                                        return
+                                    end
+                                    if state and state.started and not state.processed then
+                                        if not confirmed then
+                                            confirmed = true
+                                            showAimMarker(tree, "confirmed", point)
+                                        end
+                                        walkStatus.Text = os.clock() - started >= 8 and "Held; tree not broken" or "Touch held (confirmed)"
+                                    elseif state and state.started and state.processed then
+                                        walkStatus.Text = "Touch consumed by UI"
+                                    elseif os.clock() - started >= 1 then
+                                        walkStatus.Text = "No touch event detected"
                                     end
                                     task.wait(0.1)
                                 end
