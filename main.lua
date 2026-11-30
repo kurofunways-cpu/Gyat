@@ -1,11 +1,11 @@
--- GYAT HUB v0.38 | Local visual effects
+-- GYAT HUB v0.39 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.38"
+local VERSION = "0.39"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -540,6 +540,9 @@ local support
 local supportCharacter
 local lastGroundY
 local lastJump = 0
+local TELEPORT_RANGE = 20
+local NEAR_RANGE = 22
+local travelGap = math.huge
 local stalledSince
 local function clearSupport()
     if support then support:Destroy(); support = nil end
@@ -607,7 +610,7 @@ end))
 
 -- Jump only when horizontal movement stalls during the approach.
 table.insert(connections, game:GetService("RunService").Heartbeat:Connect(function()
-    if not alive or not (walking or approaching) then
+    if not alive or not (walking or approaching) or travelGap <= NEAR_RANGE then
         stalledSince = nil
         return
     end
@@ -651,8 +654,8 @@ table.insert(connections, game:GetService("RunService").Heartbeat:Connect(functi
     end
 end))
 
-local TELEPORT_RANGE = 20
 local function finishApproach(humanoid, root, trunk, point, distance)
+    travelGap = math.huge
     humanoid.Jump = false
     local _, offset, radius = trunkGap(root, trunk, point)
     local direction
@@ -706,6 +709,7 @@ end
 local function stopWalk(message)
     walkToken += 1
     walking = false
+    travelGap = math.huge
     clearSupport()
     if activeHumanoid and activeHumanoid.Parent then
         activeHumanoid.Jump = false
@@ -766,6 +770,7 @@ walk.Activated:Connect(function()
         return
     end
     walking = true
+    travelGap = remaining
     lastJump = 0
     stalledSince = nil
     walkToken += 1
@@ -779,12 +784,9 @@ walk.Activated:Connect(function()
     local function available()
         return root.Parent and target:IsDescendantOf(workspace) and trunk:IsDescendantOf(workspace) and humanoid.Health > 0
     end
-    local function inRange()
-        return trunkGap(root, trunk, point) <= TELEPORT_RANGE
-    end
     task.spawn(function()
         local ok, err = pcall(function()
-            local goal = point + offset.Unit * (TELEPORT_RANGE - 0.85 + radius)
+            local goal = point + offset.Unit * (TELEPORT_RANGE - 4 + radius)
             goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
             walkStatus.Text = "Walking straight..."
             local lastDistance = trunkGap(root, trunk, point)
@@ -793,21 +795,23 @@ walk.Activated:Connect(function()
             humanoid:MoveTo(goal)
             while valid() do
                 if not available() then stopWalk("Tree or character lost"); return end
-                if inRange() then
+                local remaining = trunkGap(root, trunk, point)
+                travelGap = remaining
+                if remaining < lastDistance - 0.1 then
+                    lastDistance = remaining
+                    lastProgress = os.clock()
+                end
+                if remaining <= TELEPORT_RANGE or (remaining <= NEAR_RANGE and os.clock() - lastProgress >= 0.35) then
+                    humanoid.Jump = false
                     finishApproach(humanoid, root, trunk, point, distance)
                     stopWalk(string.format("TP: %d studs", distance))
                     return
-                end
-                local remaining = trunkGap(root, trunk, point)
-                if remaining < lastDistance - 0.15 then
-                    lastDistance = remaining
-                    lastProgress = os.clock()
                 end
                 if os.clock() - lastProgress > 4 then
                     stopWalk("Blocked or stalled")
                     return
                 end
-                if os.clock() - lastCommand >= 4 then
+                if os.clock() - lastCommand >= 0.5 then
                     humanoid:MoveTo(goal)
                     lastCommand = os.clock()
                 end
@@ -1088,6 +1092,7 @@ local function stopHit(message, keepMarker)
     hitToken += 1
     hitting = false
     approaching = false
+    travelGap = math.huge
     clearSupport()
     if keepMarker and alive and aimBillboard and aimAttachment then
         local ring = aimBillboard:FindFirstChild("Ring")
@@ -1154,30 +1159,33 @@ hitButton.Activated:Connect(function()
             return trunkGap(root, trunk, point)
         end
         local remaining, offset, radius = gap()
+        travelGap = remaining
         if remaining <= TELEPORT_RANGE then
             approaching = false
             finishApproach(humanoid, root, trunk, point, distance)
             return true
         end
-        local goal = point + offset.Unit * (TELEPORT_RANGE - 0.85 + radius)
+        local goal = point + offset.Unit * (TELEPORT_RANGE - 4 + radius)
         goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
         local best = remaining
         local progress, command = os.clock(), os.clock()
         humanoid:MoveTo(goal)
         while valid() and stillMarked(tree) and trunk:IsDescendantOf(workspace) do
             remaining = gap()
+            travelGap = remaining
             walkStatus.Text = string.format("Approach: %.1f / 20 studs", remaining)
-            if remaining <= TELEPORT_RANGE then
+            if remaining < best - 0.1 then best, progress = remaining, os.clock() end
+            if remaining <= TELEPORT_RANGE or (remaining <= NEAR_RANGE and os.clock() - progress >= 0.35) then
                 approaching = false
+                humanoid.Jump = false
                 finishApproach(humanoid, root, trunk, point, distance)
                 return true
             end
-            if remaining < best - 0.1 then best, progress = remaining, os.clock() end
             if os.clock() - progress > 4 then
                 humanoid:MoveTo(root.Position)
                 return false, string.format("Blocked: %.1f studs", remaining)
             end
-            if os.clock() - command >= 4 then humanoid:MoveTo(goal); command = os.clock() end
+            if os.clock() - command >= 0.5 then humanoid:MoveTo(goal); command = os.clock() end
             task.wait(0.05)
         end
         if valid() then humanoid:MoveTo(root.Position) end
@@ -1252,6 +1260,7 @@ hitButton.Activated:Connect(function()
                     local arrived, reason = approach(tree, point)
                     if not valid() then return end
                     approaching = false
+                    travelGap = math.huge
                     clearSupport()
                     humanoid.Jump = false
                     if not arrived and stillMarked(tree) then
