@@ -1,11 +1,10 @@
--- GYAT HUB v0.4 | Local visual effects
+-- GYAT HUB v0.5 | Local visual effects
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
-local PathfindingService = game:GetService("PathfindingService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.4"
+local VERSION = "0.5"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -318,7 +317,7 @@ walk.Activated:Connect(function()
     local token = walkToken
     activeHumanoid = humanoid
     walk.Text = "Stop walking"
-    walkStatus.Text = "Finding path..."
+    walkStatus.Text = "Starting..."
     local function valid()
         return alive and walking and token == walkToken
     end
@@ -332,39 +331,28 @@ walk.Activated:Connect(function()
         local ok, err = pcall(function()
             local goal = target.Position + offset.Unit * distance
             goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
-            local path = PathfindingService:CreatePath({AgentCanJump = true})
-            path:ComputeAsync(root.Position, goal)
-            if not valid() then return end
-            if not available() then stopWalk("Tree or character lost"); return end
-            if path.Status ~= Enum.PathStatus.Success then
-                stopWalk("No walkable path")
-                return
-            end
-            walkStatus.Text = "Walking..."
-            for _, waypoint in ipairs(path:GetWaypoints()) do
-                if not valid() then return end
+            walkStatus.Text = "Walking straight..."
+            local lastDistance = flat(root.Position - target.Position).Magnitude
+            local lastProgress = os.clock()
+            local lastCommand = os.clock()
+            humanoid:MoveTo(goal)
+            while valid() do
                 if not available() then stopWalk("Tree or character lost"); return end
                 if inRange() then stopWalk("Tree reached"); return end
-                if waypoint.Action == Enum.PathWaypointAction.Jump then
-                    humanoid.Jump = true
+                local remaining = flat(root.Position - target.Position).Magnitude
+                if remaining < lastDistance - 0.15 then
+                    lastDistance = remaining
+                    lastProgress = os.clock()
                 end
-                local finished, reached = false, false
-                local connection = humanoid.MoveToFinished:Connect(function(success)
-                    finished, reached = true, success
-                end)
-                humanoid:MoveTo(waypoint.Position)
-                local deadline = os.clock() + 9
-                while valid() and available() and not inRange() and not finished and os.clock() < deadline do
-                    task.wait(0.1)
+                if os.clock() - lastProgress > 3 then
+                    stopWalk("Blocked or stalled")
+                    return
                 end
-                connection:Disconnect()
-                if not valid() then return end
-                if not available() then stopWalk("Tree or character lost"); return end
-                if inRange() then stopWalk("Tree reached"); return end
-                if not finished or not reached then stopWalk("Path blocked"); return end
-            end
-            if valid() then
-                stopWalk(inRange() and "Tree reached" or "Outside target range")
+                if os.clock() - lastCommand >= 4 then
+                    humanoid:MoveTo(goal)
+                    lastCommand = os.clock()
+                end
+                task.wait(0.05)
             end
         end)
         if not ok and valid() then
