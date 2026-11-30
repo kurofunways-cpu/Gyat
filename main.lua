@@ -1,11 +1,11 @@
--- GYAT HUB v0.9 | Local visual effects
+-- GYAT HUB v0.10 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.9"
+local VERSION = "0.10"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -558,12 +558,66 @@ local function treeBase(tree)
     end
     if not trunk then return nil end
     local rise = math.min(1, trunk.Size.Y * 0.25)
-    return Vector3.new(trunk.Position.X, lowest + rise, trunk.Position.Z)
+    return Vector3.new(trunk.Position.X, lowest + rise, trunk.Position.Z), trunk
+end
+
+-- Client-only crosshair at the calculated target point.
+local aimAttachment
+local aimBillboard
+local function clearAimMarker()
+    if aimBillboard then aimBillboard:Destroy(); aimBillboard = nil end
+    if aimAttachment then aimAttachment:Destroy(); aimAttachment = nil end
+end
+
+local function showAimMarker(tree, striking)
+    local point, trunk = treeBase(tree)
+    if not point or not trunk then clearAimMarker(); return end
+    if not aimAttachment or aimAttachment.Parent ~= trunk then
+        clearAimMarker()
+        aimAttachment = Instance.new("Attachment")
+        aimAttachment.Name = "GyatAimPoint"
+        aimAttachment.Parent = trunk
+        aimBillboard = Instance.new("BillboardGui")
+        aimBillboard.Name = "GyatAimMarker"
+        aimBillboard.Adornee = aimAttachment
+        aimBillboard.AlwaysOnTop = true
+        aimBillboard.Size = UDim2.fromOffset(42, 42)
+        aimBillboard.LightInfluence = 0
+        aimBillboard.Parent = gui
+        local ring = Instance.new("Frame")
+        ring.Name = "Ring"
+        ring.Size = UDim2.fromOffset(26, 26)
+        ring.AnchorPoint = Vector2.new(0.5, 0.5)
+        ring.Position = UDim2.fromScale(0.5, 0.5)
+        ring.BackgroundTransparency = 1
+        ring.Parent = aimBillboard
+        round(ring, 26)
+        local outline = Instance.new("UIStroke")
+        outline.Thickness = 2
+        outline.Parent = ring
+        for _, size in ipairs({UDim2.fromOffset(18, 2), UDim2.fromOffset(2, 18)}) do
+            local line = Instance.new("Frame")
+            line.Name = "Cross"
+            line.Size = size
+            line.AnchorPoint = Vector2.new(0.5, 0.5)
+            line.Position = UDim2.fromScale(0.5, 0.5)
+            line.BorderSizePixel = 0
+            line.Parent = ring
+        end
+    end
+    aimAttachment.Position = trunk.CFrame:PointToObjectSpace(point)
+    local color = striking and Color3.fromRGB(255, 100, 35) or Color3.fromRGB(255, 225, 30)
+    local ring = aimBillboard:FindFirstChild("Ring")
+    for _, child in ipairs(ring:GetChildren()) do
+        if child:IsA("UIStroke") then child.Color = color end
+        if child:IsA("Frame") then child.BackgroundColor3 = color end
+    end
 end
 
 local function stopHit(message)
     hitToken += 1
     hitting = false
+    clearAimMarker()
     if activeHitTool then pcall(function() activeHitTool:Deactivate() end); activeHitTool = nil end
     if restoreAim then restoreAim(); restoreAim = nil end
     if hitHumanoid and hitHumanoid.Parent then
@@ -637,12 +691,14 @@ hitButton.Activated:Connect(function()
                 local tree = table.remove(targets, index)
                 local point = stillMarked(tree) and treeBase(tree)
                 if point then
+                    showAimMarker(tree, false)
                     walkStatus.Text = "Approaching green tree..."
                     if approach(tree, point) and valid() and stillMarked(tree) then
                         local currentTool = chosenTool()
                         if not currentTool then stopHit("Tool unavailable"); return end
                         humanoid:EquipTool(currentTool)
                         point = treeBase(tree)
+                        showAimMarker(tree, true)
                         local camera = workspace.CurrentCamera
                         if point and camera and (camera.CFrame.Position - point).Magnitude > 0.01 then
                             local oldType, oldFrame = camera.CameraType, camera.CFrame
@@ -668,6 +724,7 @@ hitButton.Activated:Connect(function()
                         end
                         if hitToken == token and restoreAim then restoreAim(); restoreAim = nil end
                     end
+                    if hitToken == token then clearAimMarker() end
                 end
             end
         end)
@@ -762,6 +819,7 @@ gui.Destroying:Connect(function()
     alive = false
     if walking then stopWalk() end
     if hitting then stopHit() end
+    clearAimMarker()
     for _, connection in ipairs(connections) do connection:Disconnect() end
     restore()
 end)
