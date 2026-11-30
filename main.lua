@@ -81,13 +81,12 @@ local pending = false
 local function isTree(object)
     local node = object
     while node and node ~= workspace do
-        local name = node.Name:lower():gsub("[^%w]", "")
+        local name = node.Name:lower():gsub("Á", "a"):gsub("á", "a"):gsub("[^%w]", "")
         if CollectionService:HasTag(node, "Tree")
             or CollectionService:HasTag(node, "Trees")
             or name:match("^tree")
             or name:match("trees?%d*$")
-            or name:match("^arvore")
-            or name:match("^árvore") then
+            or name:match("^arvore") then
             return true
         end
         node = node.Parent
