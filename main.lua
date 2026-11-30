@@ -1,11 +1,11 @@
--- GYAT HUB v0.19 | Local visual effects
+-- GYAT HUB v0.20 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.19"
+local VERSION = "0.20"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -584,18 +584,32 @@ local function treeBase(tree)
     for _, child in ipairs(tree:GetDescendants()) do
         if child:IsA("BasePart") then table.insert(parts, child) end
     end
-    local trunk, bestRank, lowest = nil, -1, math.huge
+    local trunk, bestRank, bestScore = nil, -math.huge, -math.huge
     for _, part in ipairs(parts) do
         local name = part.Name:lower()
-        local rank = (name:find("trunk", 1, true) or name:find("tronco", 1, true) or name:find("wood", 1, true)) and 1 or 0
-        local bottom = part.Position.Y - part.Size.Y / 2
-        if rank > bestRank or (rank == bestRank and bottom < lowest) then
-            trunk, bestRank, lowest = part, rank, bottom
+        local foliage = name:find("leaf", 1, true) or name:find("leaves", 1, true)
+            or name:find("branch", 1, true) or name:find("folha", 1, true)
+            or name:find("galho", 1, true) or name:find("canopy", 1, true)
+        if not foliage and part.Transparency < 1 and part.CanQuery then
+            local rank = 0
+            if name:find("trunk", 1, true) or name:find("tronco", 1, true) then
+                rank = 3
+            elseif name:find("wood", 1, true) or name:find("log", 1, true) then
+                rank = 2
+            elseif part.Material == Enum.Material.Wood or part.Material == Enum.Material.WoodPlanks then
+                rank = 1
+            end
+            local size = part.Size
+            local vertical = math.abs(part.CFrame.UpVector.Y)
+            local score = size.Y * vertical / math.max(0.1, size.X, size.Z)
+            if rank > bestRank or (rank == bestRank and score > bestScore) then
+                trunk, bestRank, bestScore = part, rank, score
+            end
         end
     end
     if not trunk then return nil end
-    local rise = math.min(1, trunk.Size.Y * 0.25)
-    return trunk.CFrame:PointToWorldSpace(Vector3.new(0, -trunk.Size.Y / 2 + rise, 0)), trunk
+    -- Horizontal center, at 20% of the trunk height from its bottom.
+    return trunk.CFrame:PointToWorldSpace(Vector3.new(0, -trunk.Size.Y * 0.30, 0)), trunk
 end
 
 -- Client-only crosshair at the calculated target point.
@@ -683,7 +697,7 @@ table.insert(connections, UserInputService.TouchEnded:Connect(function(input)
     if state and state.input == input then state.ended = true end
 end))
 
-local function pressAt(point, tree)
+local function pressAt(point, tree, trunk)
     local camera = workspace.CurrentCamera
     if not camera or not point then return false, "No aim point" end
     local projected, visible = camera:WorldToViewportPoint(point)
@@ -694,8 +708,12 @@ local function pressAt(point, tree)
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = player.Character and {player.Character} or {}
     local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
-    if not hit or not (hit.Instance == tree or hit.Instance:IsDescendantOf(tree)) then
-        return false, "Aim blocked or missed"
+    if not hit or hit.Instance ~= trunk then
+        return false, "Trunk center blocked"
+    end
+    local localHit = trunk.CFrame:PointToObjectSpace(hit.Position)
+    if math.abs(localHit.Y + trunk.Size.Y * 0.30) > math.max(0.08, trunk.Size.Y * 0.04) then
+        return false, "Aim outside trunk center"
     end
     local inset = game:GetService("GuiService"):GetGuiInset()
     local p = frame.AbsolutePosition + inset
@@ -886,20 +904,30 @@ hitButton.Activated:Connect(function()
                             local params = RaycastParams.new()
                             params.FilterType = Enum.RaycastFilterType.Exclude
                             params.FilterDescendantsInstances = {character}
-                            for _, height in ipairs({0, 0.04, 0.08, 0.16, 0.25, 0.35}) do
-                                local candidate = point + strikeTrunk.CFrame.UpVector * (strikeTrunk.Size.Y * height)
-                                local delta = candidate - camera.CFrame.Position
-                                if delta.Magnitude > 0.01 then
-                                    local hit = workspace:Raycast(camera.CFrame.Position, delta.Unit * (delta.Magnitude + 2), params)
-                                    if hit and (hit.Instance == strikeTrunk or hit.Instance:IsDescendantOf(tree)) then return hit.Position end
-                                end
-                            end
-                            return nil
+                            -- Intersect the camera-facing horizontal center of the
+                            -- trunk at the selected low height, without climbing up.
+                            local cameraLocal = strikeTrunk.CFrame:PointToObjectSpace(camera.CFrame.Position)
+                            local centerLocal = Vector3.new(0, -strikeTrunk.Size.Y * 0.30, 0)
+                            local radial = Vector3.new(cameraLocal.X, 0, cameraLocal.Z)
+                            if radial.Magnitude < 0.001 then return nil end
+                            local direction = radial.Unit
+                            local half = strikeTrunk.Size * 0.5
+                            local rx = math.abs(direction.X) > 0.0001 and half.X / math.abs(direction.X) or math.huge
+                            local rz = math.abs(direction.Z) > 0.0001 and half.Z / math.abs(direction.Z) or math.huge
+                            local edge = math.min(rx, rz)
+                            local candidate = strikeTrunk.CFrame:PointToWorldSpace(centerLocal + direction * edge)
+                            local delta = candidate - camera.CFrame.Position
+                            if delta.Magnitude < 0.01 then return nil end
+                            local hit = workspace:Raycast(camera.CFrame.Position, delta.Unit * (delta.Magnitude + math.max(half.X, half.Z) + 0.1), params)
+                            if not hit or hit.Instance ~= strikeTrunk then return nil end
+                            local localHit = strikeTrunk.CFrame:PointToObjectSpace(hit.Position)
+                            if math.abs(localHit.Y - centerLocal.Y) > math.max(0.08, strikeTrunk.Size.Y * 0.04) then return nil end
+                            return hit.Position
                         end
                         walkStatus.Text = "Checking aim..."
                         local surface = findSurface()
                         if not valid() then return end
-                        if not surface then stopHit("Trunk not visible", true); return end
+                        if not surface then stopHit("Trunk center not visible", true); return end
                         point = surface
                         camera.CFrame = CFrame.lookAt(camera.CFrame.Position, point)
                         showAimMarker(tree, true, point)
@@ -925,7 +953,7 @@ hitButton.Activated:Connect(function()
                                 return
                             end
                             walkStatus.Text = "Initial tap..."
-                            local pressed, method = pressAt(point, tree)
+                            local pressed, method = pressAt(point, tree, strikeTrunk)
                             if not pressed then stopHit(method, true); return end
                             activeHitTool = currentTool
                             -- Allow the touch begin to be processed before releasing.
@@ -936,7 +964,7 @@ hitButton.Activated:Connect(function()
                             task.wait(0.01)
                             if not valid() then return end
                             if stillMarked(tree) and not broken() and currentTool.Parent == character then
-                                pressed, method = pressAt(point, tree)
+                                pressed, method = pressAt(point, tree, strikeTrunk)
                                 if not pressed then stopHit(method, true); return end
                                 activeHitTool = currentTool
                                 walkStatus.Text = "Touch sent; checking..."
