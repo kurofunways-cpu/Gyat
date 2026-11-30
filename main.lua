@@ -1,11 +1,11 @@
--- GYAT HUB v0.33 | Local visual effects
+-- GYAT HUB v0.34 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.33"
+local VERSION = "0.34"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -634,6 +634,63 @@ table.insert(connections, game:GetService("RunService").Heartbeat:Connect(functi
     end
 end))
 
+local TELEPORT_RANGE = 20
+local function finishApproach(humanoid, root, trunk, point, distance)
+    humanoid.Jump = false
+    local _, offset, radius = trunkGap(root, trunk, point)
+    local direction
+    if offset.Magnitude > 0.001 then
+        direction = offset.Unit
+    else
+        direction = flat(-root.CFrame.LookVector)
+        if direction.Magnitude < 0.001 then direction = Vector3.new(1, 0, 0) end
+        direction = direction.Unit
+        local d = trunk.CFrame:VectorToObjectSpace(direction)
+        local p = trunk.CFrame:PointToObjectSpace(point)
+        local half = trunk.Size * 0.5
+        radius = math.huge
+        for _, axis in ipairs({"X", "Y", "Z"}) do
+            if math.abs(d[axis]) > 0.0001 then
+                local edge = d[axis] > 0 and half[axis] or -half[axis]
+                radius = math.min(radius, math.max(0, (edge - p[axis]) / d[axis]))
+            end
+        end
+        if radius == math.huge then radius = 0 end
+    end
+    local goal = point + direction * (radius + distance)
+    local character = humanoid.Parent
+    local footOffset = root.Size.Y * 0.5 + humanoid.HipHeight
+    if humanoid.RigType == Enum.HumanoidRigType.R6 then
+        local leg = character:FindFirstChild("Left Leg")
+        footOffset += leg and leg.Size.Y or 2
+    end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = support and {character, trunk, support} or {character, trunk}
+    params.RespectCanCollide = true
+    local startY = math.max(root.Position.Y, point.Y + footOffset) + 3
+    local ground = workspace:Raycast(Vector3.new(goal.X, startY, goal.Z), Vector3.new(0, -35, 0), params)
+    local y = root.Position.Y
+    if ground and ground.Normal.Y > 0.35 then
+        y = ground.Position.Y + footOffset + 0.1
+        if support then support:Destroy(); support = nil end
+        lastGroundY = ground.Position.Y
+    elseif support then
+        y = support.Position.Y + support.Size.Y * 0.5 + footOffset + 0.1
+        support.CFrame = CFrame.new(goal.X, support.Position.Y, goal.Z)
+    else
+        lastGroundY = nil
+    end
+    local destination = Vector3.new(goal.X, y, goal.Z)
+    humanoid:MoveTo(root.Position)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    root.CFrame = CFrame.new(destination) * root.CFrame.Rotation
+    humanoid:MoveTo(destination)
+    humanoid.Jump = false
+    walkStatus.Text = string.format("TP: %d studs", distance)
+end
+
 local function stopWalk(message)
     walkToken += 1
     walking = false
@@ -691,8 +748,8 @@ walk.Activated:Connect(function()
     local point, trunk = treeBase(target)
     if not point or not trunk then walkStatus.Text = "No trunk found"; return end
     local remaining, offset, radius = trunkGap(root, trunk, point)
-    if remaining <= distance + 0.2 then
-        walkStatus.Text = "Already in range"
+    if remaining <= TELEPORT_RANGE then
+        finishApproach(humanoid, root, trunk, point, distance)
         return
     end
     walking = true
@@ -709,11 +766,11 @@ walk.Activated:Connect(function()
         return root.Parent and target:IsDescendantOf(workspace) and trunk:IsDescendantOf(workspace) and humanoid.Health > 0
     end
     local function inRange()
-        return trunkGap(root, trunk, point) <= distance + 0.2
+        return trunkGap(root, trunk, point) <= TELEPORT_RANGE
     end
     task.spawn(function()
         local ok, err = pcall(function()
-            local goal = point + offset.Unit * (math.max(0, distance - 0.85) + radius)
+            local goal = point + offset.Unit * (TELEPORT_RANGE - 0.85 + radius)
             goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
             walkStatus.Text = "Walking straight..."
             local lastDistance = trunkGap(root, trunk, point)
@@ -722,7 +779,11 @@ walk.Activated:Connect(function()
             humanoid:MoveTo(goal)
             while valid() do
                 if not available() then stopWalk("Tree or character lost"); return end
-                if inRange() then stopWalk("Tree reached"); return end
+                if inRange() then
+                    finishApproach(humanoid, root, trunk, point, distance)
+                    stopWalk(string.format("TP: %d studs", distance))
+                    return
+                end
                 local remaining = trunkGap(root, trunk, point)
                 if remaining < lastDistance - 0.15 then
                     lastDistance = remaining
@@ -1074,21 +1135,22 @@ hitButton.Activated:Connect(function()
             return trunkGap(root, trunk, point)
         end
         local remaining, offset, radius = gap()
-        local tolerance = 0.2
-        if remaining <= distance + tolerance then
-            humanoid:MoveTo(root.Position)
+        if remaining <= TELEPORT_RANGE then
+            approaching = false
+            finishApproach(humanoid, root, trunk, point, distance)
             return true
         end
-        local goal = point + offset.Unit * (math.max(0, distance - 0.85) + radius)
+        local goal = point + offset.Unit * (TELEPORT_RANGE - 0.85 + radius)
         goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
         local best = remaining
         local progress, command = os.clock(), os.clock()
         humanoid:MoveTo(goal)
         while valid() and stillMarked(tree) and trunk:IsDescendantOf(workspace) do
             remaining = gap()
-            walkStatus.Text = string.format("Approach: %.1f / %d studs", remaining, distance)
-            if remaining <= distance + tolerance then
-                humanoid:MoveTo(root.Position)
+            walkStatus.Text = string.format("Jumping: %.1f / 20 studs", remaining)
+            if remaining <= TELEPORT_RANGE then
+                approaching = false
+                finishApproach(humanoid, root, trunk, point, distance)
                 return true
             end
             if remaining < best - 0.1 then best, progress = remaining, os.clock() end
