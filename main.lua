@@ -1,15 +1,52 @@
--- GYAT HUB v0.6 | Local visual effects
+-- GYAT HUB v0.7 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.6"
+local VERSION = "0.7"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
 if previous then previous:Destroy() end
+
+local CONFIG_FILE = "GyatHubSettings.json"
+local defaults = {distance = 8, red = true, green = false, minimized = false}
+local session = shared
+if type(getgenv) == "function" then
+    local ok, env = pcall(getgenv)
+    if ok and type(env) == "table" then session = env end
+end
+if type(session) ~= "table" then session = {} end
+local saved = session.GyatHubSettings
+if type(saved) ~= "table" and type(readfile) == "function" then
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(readfile(CONFIG_FILE))
+    end)
+    if ok and type(data) == "table" then saved = data end
+end
+local settings = table.clone(defaults)
+if type(saved) == "table" then
+    for _, key in ipairs({"red", "green", "minimized"}) do
+        if type(saved[key]) == "boolean" then settings[key] = saved[key] end
+    end
+    if type(saved.distance) == "number" and saved.distance == saved.distance then
+        settings.distance = math.clamp(math.floor(saved.distance + 0.5), 1, 100)
+    end
+    for _, key in ipairs({"x", "y"}) do
+        if type(saved[key]) == "number" and math.abs(saved[key]) < 100000 then settings[key] = saved[key] end
+    end
+end
+local function saveSettings()
+    session.GyatHubSettings = table.clone(settings)
+    if type(writefile) == "function" then
+        local ok = pcall(function()
+            writefile(CONFIG_FILE, HttpService:JSONEncode(settings))
+        end)
+        if not ok then warn("GYAT: settings saved for current session only") end
+    end
+end
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -50,7 +87,7 @@ end
 local function button(text, y)
     local item = Instance.new("TextButton")
     item.Size = UDim2.new(1, -12, 0, 27)
-    item.Position = UDim2.fromOffset(10, y)
+    item.Position = UDim2.fromOffset(6, y)
     item.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
     item.TextColor3 = Color3.new(1, 1, 1)
     item.Font = Enum.Font.GothamBold
@@ -66,25 +103,33 @@ title.Size = UDim2.new(1, -64, 0, 24)
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Active = true
 local toggle = button("Red Trees", 32)
+local greenButton = button("Green: OFF", 32)
 local refresh = button("Refresh trees", 62)
-local update = button("Update Script", 92)
-local walk = button("Walk to nearest tree", 122)
-local distanceLabel = label("Distance (studs)", 152, 11, Color3.fromRGB(180, 184, 196))
+local update = button("Update Script", 62)
+for _, item in ipairs({toggle, greenButton, refresh, update}) do
+    item.Size = UDim2.fromOffset(82, 27)
+    item.TextSize = 10
+end
+greenButton.Position = UDim2.fromOffset(94, 32)
+update.Position = UDim2.fromOffset(94, 62)
+local walk = button("Walk to nearest tree", 92)
+local distanceLabel = label("Distance (studs)", 122, 11, Color3.fromRGB(180, 184, 196))
 distanceLabel.Size = UDim2.new(1, -65, 0, 25)
 distanceLabel.TextXAlignment = Enum.TextXAlignment.Left
 local distanceBox = Instance.new("TextBox")
 distanceBox.Size = UDim2.fromOffset(48, 25)
-distanceBox.Position = UDim2.new(1, -54, 0, 152)
+distanceBox.Position = UDim2.new(1, -54, 0, 122)
 distanceBox.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
 distanceBox.TextColor3 = Color3.new(1, 1, 1)
 distanceBox.Font = Enum.Font.GothamBold
 distanceBox.TextSize = 12
-distanceBox.Text = "8"
+distanceBox.Text = tostring(settings.distance)
 distanceBox.ClearTextOnFocus = false
 distanceBox.Parent = frame
 round(distanceBox, 8)
-local walkStatus = label("Ready", 179, 10, Color3.fromRGB(180, 184, 196))
-local status = label("", 196, 10, Color3.fromRGB(180, 184, 196))
+local selectionStatus = label("Tap a tree to select", 150, 10, Color3.fromRGB(180, 184, 196))
+local walkStatus = label("Ready", 170, 10, Color3.fromRGB(180, 184, 196))
+local status = label("", 190, 10, Color3.fromRGB(180, 184, 196))
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(24, 24)
@@ -96,13 +141,16 @@ close.TextSize = 12
 close.Parent = frame
 
 local RED = Color3.fromRGB(255, 0, 0)
-local enabled = true
+local GREEN = Color3.fromRGB(0, 255, 0)
+local enabled = settings.red
+local greenEnabled = settings.green
+local selectedTree = nil
 local originals = setmetatable({}, { __mode = "k" })
 local connections = {}
 local alive = true
 local pending = false
 
-local minimized = false
+local minimized = settings.minimized
 local minimize = Instance.new("TextButton")
 minimize.Size = UDim2.fromOffset(24, 24)
 minimize.Position = UDim2.new(1, -52, 0, 3)
@@ -113,7 +161,7 @@ minimize.Text = "-"
 minimize.Parent = frame
 round(minimize, 6)
 
-local body = {toggle, refresh, update, walk, distanceLabel, distanceBox, walkStatus, status}
+local body = {toggle, greenButton, refresh, update, walk, distanceLabel, distanceBox, selectionStatus, walkStatus, status}
 local function clampPosition(x, y)
     local viewport = gui.AbsoluteSize
     if viewport.X <= 0 or viewport.Y <= 0 then return end
@@ -124,14 +172,31 @@ local function clampPosition(x, y)
     )
 end
 
-minimize.Activated:Connect(function()
-    minimized = not minimized
-    if minimized and distanceBox:IsFocused() then distanceBox:ReleaseFocus() end
+local function applyMinimized()
     for _, item in ipairs(body) do item.Visible = not minimized end
     frame.Size = UDim2.fromOffset(WIDTH, minimized and HEADER or HEIGHT)
     minimize.Text = minimized and "+" or "-"
+end
+local function savePosition()
+    local p = frame.AbsolutePosition - gui.AbsolutePosition
+    settings.x, settings.y = p.X, p.Y
+    saveSettings()
+end
+applyMinimized()
+if settings.x and settings.y then
+    frame.Position = UDim2.fromOffset(settings.x, settings.y)
+    task.defer(function()
+        if alive then clampPosition(settings.x, settings.y) end
+    end)
+end
+minimize.Activated:Connect(function()
+    minimized = not minimized
+    settings.minimized = minimized
+    if minimized and distanceBox:IsFocused() then distanceBox:ReleaseFocus() end
+    applyMinimized()
     local p = frame.AbsolutePosition
     clampPosition(p.X - gui.AbsolutePosition.X, p.Y - gui.AbsolutePosition.Y)
+    savePosition()
 end)
 
 local dragInput, dragStart, startPosition
@@ -151,7 +216,10 @@ table.insert(connections, UserInputService.InputChanged:Connect(function(input)
     end
 end))
 table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-    if input == dragInput then dragInput = nil end
+    if input == dragInput then
+        dragInput = nil
+        savePosition()
+    end
 end))
 table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
     local p = frame.AbsolutePosition - gui.AbsolutePosition
@@ -159,28 +227,56 @@ table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(f
 end))
 
 
-local function isTree(object)
+local function treeName(node)
+    return node.Name:lower():gsub("Á", "a"):gsub("á", "a"):gsub("[^%w]", "")
+end
+local function namedTree(node)
+    local name = treeName(node)
+    return CollectionService:HasTag(node, "Tree")
+        or CollectionService:HasTag(node, "Trees")
+        or name:match("^tree") ~= nil
+        or name:match("trees?%d*$") ~= nil
+        or name:match("^arvore") ~= nil
+end
+local function treeRoot(object)
     local node = object
+    local closestModel
+    local candidate
     while node and node ~= workspace do
-        local name = node.Name:lower():gsub("Á", "a"):gsub("á", "a"):gsub("[^%w]", "")
-        if CollectionService:HasTag(node, "Tree")
-            or CollectionService:HasTag(node, "Trees")
-            or name:match("^tree")
-            or name:match("trees?%d*$")
-            or name:match("^arvore") then
-            return true
+        if node:IsA("Model") and not closestModel then closestModel = node end
+        if namedTree(node) then
+            local name = treeName(node)
+            if node:IsA("Folder") or name == "trees" or name == "arvores" then
+                return candidate or closestModel or object
+            end
+            candidate = node
+            if node:IsA("Model") then return node end
         end
         node = node.Parent
     end
-    return false
+    return candidate
+end
+local function isTree(object)
+    return treeRoot(object) ~= nil
 end
 
 local function paint(object)
-    if not enabled or not object:IsA("BasePart") or not isTree(object) then return end
-    if originals[object] == nil then
-        originals[object] = object.Color
+    if not object:IsA("BasePart") then return end
+    local root = treeRoot(object)
+    if not root then return end
+    local color
+    if greenEnabled and selectedTree and (object == selectedTree or object:IsDescendantOf(selectedTree)) then
+        color = GREEN
+    elseif enabled then
+        color = RED
     end
-    object.Color = RED
+    if color then
+        if originals[object] == nil then originals[object] = object.Color end
+        object.Color = color
+    elseif originals[object] ~= nil then
+        object.Color = originals[object]
+        originals[object] = nil
+    end
 end
 
 local function restore()
@@ -195,6 +291,8 @@ local function updateStatus()
     for _ in pairs(originals) do count += 1 end
     toggle.Text = "Red Trees: " .. (enabled and "ON" or "OFF")
     toggle.BackgroundColor3 = enabled and Color3.fromRGB(158, 37, 48) or Color3.fromRGB(49, 51, 61)
+    greenButton.Text = "Green: " .. (greenEnabled and "ON" or "OFF")
+    greenButton.BackgroundColor3 = greenEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
     status.Text = tostring(count) .. " parts colored"
 end
 
@@ -208,16 +306,43 @@ local function queueStatus()
 end
 
 local function scan()
-    if enabled then
-        for _, object in ipairs(workspace:GetDescendants()) do
-            paint(object)
-        end
+    if enabled or greenEnabled or next(originals) then
+        for _, object in ipairs(workspace:GetDescendants()) do paint(object) end
     end
     updateStatus()
 end
 
+local function selectTree(object)
+    local tree = object and treeRoot(object)
+    if not tree then return false end
+    selectedTree = tree
+    selectionStatus.Text = "Selected: " .. tree.Name
+    selectionStatus.TextTruncate = Enum.TextTruncate.AtEnd
+    scan()
+    return true
+end
+
+local function selectAt(position)
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    local ray = camera:ScreenPointToRay(position.X, position.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = player.Character and {player.Character} or {}
+    local hit = workspace:Raycast(ray.Origin, ray.Direction * 1500, params)
+    if hit then selectTree(hit.Instance) end
+end
+table.insert(connections, UserInputService.TouchTapInWorld:Connect(function(position, processed)
+    if not processed and alive then selectAt(position) end
+end))
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, processed)
+    if not processed and alive and input.UserInputType == Enum.UserInputType.MouseButton1 then
+        selectAt(input.Position)
+    end
+end))
+
 table.insert(connections, workspace.DescendantAdded:Connect(function(object)
-    if enabled then
+    if enabled or greenEnabled then
         paint(object)
         queueStatus()
     end
@@ -234,7 +359,7 @@ end))
 
 for _, tag in ipairs({"Tree", "Trees"}) do
     table.insert(connections, CollectionService:GetInstanceAddedSignal(tag):Connect(function(object)
-        if enabled and object:IsDescendantOf(workspace) then
+        if (enabled or greenEnabled) and object:IsDescendantOf(workspace) then
             paint(object)
             for _, child in ipairs(object:GetDescendants()) do paint(child) end
             queueStatus()
@@ -244,12 +369,14 @@ end
 
 toggle.Activated:Connect(function()
     enabled = not enabled
-    if enabled then scan() else restore(); updateStatus() end
+    settings.red = enabled
+    saveSettings()
+    scan()
 end)
 refresh.Activated:Connect(scan)
 
 
-local stopDistance = 8
+local stopDistance = settings.distance
 local walking = false
 local walkToken = 0
 local activeHumanoid
@@ -260,6 +387,8 @@ local function readDistance()
         stopDistance = math.clamp(math.floor(number + 0.5), 1, 100)
     end
     distanceBox.Text = tostring(stopDistance)
+    settings.distance = stopDistance
+    saveSettings()
     return stopDistance
 end
 
@@ -296,6 +425,24 @@ local function nearestTree(position)
     return nearest
 end
 
+greenButton.Activated:Connect(function()
+    if greenEnabled then
+        greenEnabled = false
+    else
+        if not selectedTree or not selectedTree:IsDescendantOf(workspace) then
+            local character = player.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            local target = root and nearestTree(root.Position)
+            if not target then selectionStatus.Text = "No tree found"; return end
+            selectTree(target)
+        end
+        greenEnabled = true
+    end
+    settings.green = greenEnabled
+    saveSettings()
+    scan()
+end)
+
 walk.Activated:Connect(function()
     if walking then stopWalk("Stopped"); return end
     local character = player.Character
@@ -308,6 +455,7 @@ walk.Activated:Connect(function()
     local distance = readDistance()
     local target = nearestTree(root.Position)
     if not target then walkStatus.Text = "No tree found"; return end
+    selectTree(target)
     local offset = flat(root.Position - target.Position)
     if offset.Magnitude <= distance + 0.5 then
         walkStatus.Text = "Already in range"
@@ -421,6 +569,8 @@ update.Activated:Connect(function()
         local run, compileError = loadstring(source)
         assert(run, compileError or "Invalid script")
         update.Text = "Installing " .. remoteVersion
+        readDistance()
+        savePosition()
         run()
         return "Updated"
     end)
@@ -436,6 +586,7 @@ end)
 close.Activated:Connect(function() gui:Destroy() end)
 
 gui.Destroying:Connect(function()
+    saveSettings()
     alive = false
     if walking then stopWalk() end
     for _, connection in ipairs(connections) do connection:Disconnect() end
