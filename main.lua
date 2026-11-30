@@ -1,11 +1,11 @@
--- GYAT HUB v0.27 | Local visual effects
+-- GYAT HUB v0.28 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.27"
+local VERSION = "0.28"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -403,13 +403,22 @@ local function scan()
     updateStatus()
 end
 
-local function selectTree(object)
+local function selectTree(object, hitPosition)
     local tree = object and treeRoot(object)
     if not hasTreeParts(tree) then
         selectionStatus.Text = "Tree not identified"
         return false
     end
-    if recoverTree(tree) then forgetTree(tree) else rememberTree(tree) end
+    if recoverTree(tree) then
+        forgetTree(tree)
+    else
+        rememberTree(tree)
+        local spot = treeSpots[tree]
+        if spot and hitPosition then
+            spot.hitOffset = hitPosition - spawnPosition(tree)
+            spot.partName = object.Name
+        end
+    end
     selectingGreen = false
     greenButton.Text = "Mark tree"
     greenButton.BackgroundColor3 = Color3.fromRGB(30, 116, 63)
@@ -426,7 +435,7 @@ local function selectAt(position)
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = player.Character and {player.Character} or {}
     local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
-    if hit then selectTree(hit.Instance) end
+    if hit then selectTree(hit.Instance, hit.Position) end
 end
 table.insert(connections, UserInputService.TouchTapInWorld:Connect(function(position, processed)
     if not processed and alive and selectingGreen then selectAt(position) end
@@ -668,6 +677,8 @@ local function treeBase(tree)
             elseif part.Material == Enum.Material.Wood or part.Material == Enum.Material.WoodPlanks then
                 rank = 1
             end
+            local spot = treeSpots[tree]
+            if spot and spot.partName == part.Name then rank += 5 end
             local size = part.Size
             local low, high = verticalBounds(part)
             local score = (high - low) / math.max(0.1, size.X * math.abs(part.CFrame.RightVector.X) + size.Z * math.abs(part.CFrame.LookVector.X), size.X * math.abs(part.CFrame.RightVector.Z) + size.Z * math.abs(part.CFrame.LookVector.Z))
@@ -691,9 +702,10 @@ local function clearAimMarker()
     if aimAttachment then aimAttachment:Destroy(); aimAttachment = nil end
 end
 
-local function showAimMarker(tree, striking, surfacePoint)
+local function showAimMarker(tree, striking, surfacePoint, surfacePart)
     local point, trunk = treeBase(tree)
     point = surfacePoint or point
+    trunk = surfacePart or trunk
     if not point or not trunk then clearAimMarker(); return end
     if not aimAttachment or aimAttachment.Parent ~= trunk then
         clearAimMarker()
@@ -969,7 +981,7 @@ hitButton.Activated:Connect(function()
                         camera.CameraType = Enum.CameraType.Scriptable
                         local function aimOutside(retry)
                             local center, trunk = treeBase(tree)
-                            if not center or trunk ~= strikeTrunk then return false end
+                            if not center or not trunk then return false end
                             local direction = flat(root.Position - center)
                             if direction.Magnitude < 0.01 then direction = flat(-oldFrame.LookVector) end
                             if direction.Magnitude < 0.01 then direction = Vector3.new(1, 0, 0) end
@@ -977,35 +989,50 @@ hitButton.Activated:Connect(function()
                             local params = RaycastParams.new()
                             params.FilterType = Enum.RaycastFilterType.Exclude
                             params.FilterDescendantsInstances = {character}
+                            local function belongs(part)
+                                if not part or not part:IsA("BasePart") then return false end
+                                if part ~= tree and not part:IsDescendantOf(tree) then return false end
+                                local name = part.Name:lower()
+                                return part.Transparency < 1 and not (
+                                    name:find("leaf") or name:find("leaves") or name:find("branch")
+                                    or name:find("folha") or name:find("galho") or name:find("canopy"))
+                            end
                             local half = trunk.Size * 0.5
                             local cf = trunk.CFrame
                             local low, high = verticalBounds(trunk)
                             local angles = retry and {60, -60, 90, -90, 135, -135, 180, 0}
                                 or {0, 25, -25, 45, -45, 90, -90, 180}
-                            for _, angle in ipairs(angles) do
-                                local dir = CFrame.fromAxisAngle(Vector3.yAxis, math.rad(angle)):VectorToWorldSpace(direction)
-                                local localDir = cf:VectorToObjectSpace(dir)
-                                local radius = math.abs(localDir.X) * half.X
-                                    + math.abs(localDir.Y) * half.Y + math.abs(localDir.Z) * half.Z
-                                local reach = radius + 4
-                                for _, rise in ipairs({0, 0.25, -0.25, 0.5}) do
-                                    local y = math.clamp(center.Y + rise, low + (high-low)*0.05, low + (high-low)*0.35)
-                                    local target = Vector3.new(center.X, y, center.Z)
+                            local targets = {
+                                center,
+                                Vector3.new(center.X, math.clamp(root.Position.Y, low + (high-low)*0.1, low + (high-low)*0.7), center.Z),
+                                Vector3.new(center.X, low + (high-low)*0.4, center.Z),
+                                trunk.Position,
+                            }
+                            local spot = treeSpots[tree]
+                            if spot and spot.hitOffset then
+                                table.insert(targets, 1, spawnPosition(tree) + spot.hitOffset)
+                            end
+                            for _, target in ipairs(targets) do
+                                for _, angle in ipairs(angles) do
+                                    local dir = CFrame.fromAxisAngle(Vector3.yAxis, math.rad(angle)):VectorToWorldSpace(direction)
+                                    local localDir = cf:VectorToObjectSpace(dir)
+                                    local radius = math.abs(localDir.X) * half.X
+                                        + math.abs(localDir.Y) * half.Y + math.abs(localDir.Z) * half.Z
+                                    local reach = radius + 5
                                     local eye = target + dir * reach
-                                    local hit = workspace:Raycast(eye, -dir * (reach + radius + 1), params)
-                                    if hit and hit.Instance == trunk then
-                                        local surface = hit.Position
-                                        local closeEye = surface + dir * (retry and 3.5 or 2.5)
-                                        local check = workspace:Raycast(closeEye, -dir * (reach + 1), params)
-                                        local eyeLocal = cf:PointToObjectSpace(closeEye)
-                                        local outside = math.abs(eyeLocal.X) > half.X
-                                            or math.abs(eyeLocal.Y) > half.Y or math.abs(eyeLocal.Z) > half.Z
-                                        if outside and check and check.Instance == trunk then
-                                            point = check.Position
-                                            camera.CFrame = CFrame.lookAt(closeEye, point)
-                                            camera.Focus = CFrame.new(point)
-                                            showAimMarker(tree, true, point)
-                                            return true
+                                    local hit = workspace:Raycast(eye, -dir * (reach + radius + 3), params)
+                                    if hit and belongs(hit.Instance) then
+                                        for _, distance in ipairs({2.5, 4, 1.5, 6}) do
+                                            local closeEye = hit.Position + dir * distance
+                                            local check = workspace:Raycast(closeEye, -dir * (distance + 1), params)
+                                            if check and check.Instance == hit.Instance then
+                                                strikeTrunk = check.Instance
+                                                point = check.Position
+                                                camera.CFrame = CFrame.lookAt(closeEye, point)
+                                                camera.Focus = CFrame.new(point)
+                                                showAimMarker(tree, true, point, strikeTrunk)
+                                                return true
+                                            end
                                         end
                                     end
                                 end
@@ -1013,7 +1040,7 @@ hitButton.Activated:Connect(function()
                             return false
                         end
                         walkStatus.Text = "Finding visible trunk..."
-                        if not aimOutside(false) then stopHit("No visible trunk surface", true); return end
+                        if not aimOutside(false) then stopHit("No surface: " .. strikeTrunk.Name, true); return end
                         task.wait(0.15)
                         if not valid() then return end
                         local function broken()
@@ -1066,7 +1093,7 @@ hitButton.Activated:Connect(function()
                                     elseif state and state.started then
                                         if not confirmed then
                                             confirmed = true
-                                            showAimMarker(tree, "confirmed", point)
+                                            showAimMarker(tree, "confirmed", point, strikeTrunk)
                                         end
                                         walkStatus.Text = elapsed >= 8 and "Held; tree not broken" or "Touch held (confirmed)"
                                     elseif elapsed >= 4 then
