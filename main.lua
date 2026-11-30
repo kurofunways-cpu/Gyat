@@ -1,10 +1,11 @@
--- GYAT HUB v0.5 | Local visual effects
+-- GYAT HUB v0.6 | Local visual effects
 local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.5"
+local VERSION = "0.6"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -367,21 +368,69 @@ table.insert(connections, player.CharacterRemoving:Connect(function()
 end))
 
 local updating = false
+
+local function versionOrder(a, b)
+    local aa, bb = {}, {}
+    for n in a:gmatch("%d+") do table.insert(aa, tonumber(n)) end
+    for n in b:gmatch("%d+") do table.insert(bb, tonumber(n)) end
+    for i = 1, math.max(#aa, #bb) do
+        local x, y = aa[i] or 0, bb[i] or 0
+        if x ~= y then return x > y and 1 or -1 end
+    end
+    return 0
+end
+
+local function freshGet(url)
+    local separator = url:find("?", 1, true) and "&" or "?"
+    return game:HttpGet(url .. separator .. "gyat=" .. HttpService:GenerateGUID(false), true)
+end
+
+local function validateSource(source)
+    assert(type(source) == "string" and #source > 0, "Empty response")
+    local version = source:match('local VERSION%s*=%s*"([%d%.]+)"')
+    assert(version and source:find("GYAT HUB", 1, true), "Invalid Gyat script")
+    return version
+end
+
+local function fetchLatest()
+    local ok, source = pcall(function()
+        local info = HttpService:JSONDecode(freshGet("https://api.github.com/repos/kurofunways-cpu/Gyat/commits/main"))
+        local sha = info.sha
+        assert(type(sha) == "string" and #sha == 40 and sha:match("^%x+$"), "Invalid commit SHA")
+        local body = freshGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/" .. sha .. "/main.lua")
+        validateSource(body)
+        return body
+    end)
+    if ok then return source, true end
+    local fallback = freshGet(UPDATE_URL)
+    validateSource(fallback)
+    return fallback, false
+end
+
 update.Activated:Connect(function()
     if updating or not alive then return end
     updating = true
-    update.Text = "Updating..."
-    local ok, err = pcall(function()
-        local source = game:HttpGet(UPDATE_URL .. "?t=" .. tostring(os.time()))
+    update.Text = "Checking..."
+    local ok, result = pcall(function()
+        local source, verifiedCommit = fetchLatest()
+        local remoteVersion = validateSource(source)
+        if not alive then return end
+        if versionOrder(remoteVersion, VERSION) <= 0 then
+            return verifiedCommit and "Already up to date" or "No newer version found"
+        end
         local run, compileError = loadstring(source)
         assert(run, compileError or "Invalid script")
-        if not alive then return end
+        update.Text = "Installing " .. remoteVersion
         run()
+        return "Updated"
     end)
     if alive then
         updating = false
-        update.Text = ok and "Update Script" or "Update failed - Retry"
-        if not ok then warn("GYAT update: " .. tostring(err)) end
+        update.Text = ok and (result or "Update Script") or "Update failed - Retry"
+        if not ok then warn("GYAT update: " .. tostring(result)) end
+        task.delay(3, function()
+            if alive and not updating then update.Text = "Update Script" end
+        end)
     end
 end)
 close.Activated:Connect(function() gui:Destroy() end)
