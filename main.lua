@@ -377,6 +377,7 @@ local activeHumanoid
 local hitting = false
 local hitToken = 0
 local hitHumanoid
+local activeHitTool
 local restoreAim
 
 local function readDistance()
@@ -563,6 +564,7 @@ end
 local function stopHit(message)
     hitToken += 1
     hitting = false
+    if activeHitTool then pcall(function() activeHitTool:Deactivate() end); activeHitTool = nil end
     if restoreAim then restoreAim(); restoreAim = nil end
     if hitHumanoid and hitHumanoid.Parent then
         local root = hitHumanoid.Parent:FindFirstChild("HumanoidRootPart")
@@ -655,12 +657,16 @@ hitButton.Activated:Connect(function()
                             task.wait(0.1)
                         end
                         if valid() and stillMarked(tree) and currentTool.Parent == character and currentTool.Enabled then
+                            activeHitTool = currentTool
                             currentTool:Activate()
                             count += 1
                             task.wait(0.35)
-                            currentTool:Deactivate()
+                            if hitToken == token and activeHitTool == currentTool then
+                                currentTool:Deactivate()
+                                activeHitTool = nil
+                            end
                         end
-                        if restoreAim then restoreAim(); restoreAim = nil end
+                        if hitToken == token and restoreAim then restoreAim(); restoreAim = nil end
                     end
                 end
             end
