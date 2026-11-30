@@ -1,11 +1,11 @@
--- GYAT HUB v0.17 | Local visual effects
+-- GYAT HUB v0.18 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.17"
+local VERSION = "0.18"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -156,9 +156,11 @@ local GREEN = Color3.fromRGB(0, 255, 0)
 local selectingGreen = false
 if session.GyatMarkedWorkspace ~= workspace or type(session.GyatMarkedTrees) ~= "table" then
     session.GyatMarkedWorkspace = workspace
-    session.GyatMarkedTrees = setmetatable({}, {__mode = "k"})
+    session.GyatMarkedTrees = {}
 end
-local markedTrees = session.GyatMarkedTrees
+local oldMarks = session.GyatMarkedTrees
+local markedTrees = {}
+session.GyatMarkedTrees = markedTrees
 local originals = setmetatable({}, { __mode = "k" })
 local connections = {}
 local alive = true
@@ -259,22 +261,49 @@ local function namedTree(node)
 end
 local function treeRoot(object)
     local node = object
-    local closestModel
+    local highestModel
     local candidate
     while node and node ~= workspace do
-        if node:IsA("Model") and not closestModel then closestModel = node end
-        if namedTree(node) then
-            local name = treeName(node)
-            if node:IsA("Folder") or name == "trees" or name == "arvores" then
-                return candidate or closestModel or object
-            end
+        local name = treeName(node)
+        local group = (node:IsA("Folder") and namedTree(node))
+            or name == "trees" or name == "arvores"
+            or CollectionService:HasTag(node, "Trees")
+        if group then
+            return highestModel or candidate or (object:IsA("BasePart") and object or nil)
+        end
+        if node:IsA("Model") then
+            highestModel = node
+            if namedTree(node) then candidate = node end
+        elseif node:IsA("BasePart") and namedTree(node) then
+            candidate = candidate or node
+        elseif node:IsA("Folder") and candidate then
+            return candidate
+        end
+        -- Prefer an individual model rather than its named trunk/leaf.
+        if candidate and node:IsA("Model") and not namedTree(node)
+            and candidate:IsA("BasePart") then
             candidate = node
-            if node:IsA("Model") then return node end
         end
         node = node.Parent
     end
     return candidate
 end
+
+local function hasTreeParts(tree)
+    if not tree or not tree:IsDescendantOf(workspace) then return false end
+    if tree:IsA("BasePart") then return true end
+    return tree:FindFirstChildWhichIsA("BasePart", true) ~= nil
+end
+
+for tree in pairs(oldMarks) do
+    if hasTreeParts(tree) then
+        local part = tree:IsA("BasePart") and tree or tree:FindFirstChildWhichIsA("BasePart", true)
+        local canonical = treeRoot(part) or tree
+        if hasTreeParts(canonical) then markedTrees[canonical] = true end
+    end
+end
+oldMarks = nil
+
 local function isTree(object)
     return treeRoot(object) ~= nil
 end
@@ -297,7 +326,7 @@ end
 local function updateStatus()
     local count = 0
     for tree in pairs(markedTrees) do
-        if tree:IsDescendantOf(workspace) then count += 1 end
+        if hasTreeParts(tree) then count += 1 end
     end
     selectionStatus.Text = selectingGreen and "Tap a tree in the world" or (tostring(count) .. " trees marked green")
 end
@@ -318,14 +347,15 @@ end
 
 local function selectTree(object)
     local tree = object and treeRoot(object)
-    if not tree then return false end
+    if not hasTreeParts(tree) then
+        selectionStatus.Text = "Tree not identified"
+        return false
+    end
     markedTrees[tree] = not markedTrees[tree] and true or nil
     selectingGreen = false
     greenButton.Text = "Mark tree"
     greenButton.BackgroundColor3 = Color3.fromRGB(30, 116, 63)
-    paint(tree)
-    for _, child in ipairs(tree:GetDescendants()) do paint(child) end
-    updateStatus()
+    scan()
     return true
 end
 
@@ -357,6 +387,7 @@ table.insert(connections, workspace.DescendantAdded:Connect(function(object)
 end))
 
 table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
+    if markedTrees[object] then markedTrees[object] = nil; queueStatus() end
     local color = originals[object]
     if color then
         object.Color = color
@@ -723,7 +754,7 @@ hitButton.Activated:Connect(function()
     end
     local targets = {}
     for tree in pairs(markedTrees) do
-        if tree:IsDescendantOf(workspace) and treeBase(tree) then table.insert(targets, tree) end
+        if hasTreeParts(tree) and treeBase(tree) then table.insert(targets, tree) end
     end
     if #targets == 0 then walkStatus.Text = "No green trees"; return end
     local distance = readDistance()
@@ -736,7 +767,7 @@ hitButton.Activated:Connect(function()
         return alive and hitting and hitToken == token and root.Parent and humanoid.Health > 0
     end
     local function stillMarked(tree)
-        return markedTrees[tree] and tree:IsDescendantOf(workspace)
+        return markedTrees[tree] and hasTreeParts(tree)
     end
     local function approach(tree, point)
         local _, trunk = treeBase(tree)
@@ -760,7 +791,7 @@ hitButton.Activated:Connect(function()
             return math.max(0, offset.Magnitude - radius), offset, radius
         end
         local remaining, offset, radius = gap()
-        local tolerance = 1
+        local tolerance = 1.5
         if remaining <= distance + tolerance then
             humanoid:MoveTo(root.Position)
             return true
@@ -781,7 +812,7 @@ hitButton.Activated:Connect(function()
             if os.clock() - progress > 1.5 then
                 humanoid:MoveTo(root.Position)
                 -- MoveTo may stop just short of its requested position.
-                if remaining <= distance + 2 then return true end
+                if remaining <= math.max(distance + 2.5, 4) then return true end
                 return false, string.format("Blocked: %.1f studs", remaining)
             end
             if os.clock() - command >= 4 then humanoid:MoveTo(goal); command = os.clock() end
@@ -791,7 +822,8 @@ hitButton.Activated:Connect(function()
         return false, "Target unavailable"
     end
     task.spawn(function()
-        local count = 0
+        local count, skipped = 0, 0
+        local lastBlocked
         local ok, err = pcall(function()
             while valid() and #targets > 0 do
                 local index, best = 1, math.huge
@@ -807,7 +839,11 @@ hitButton.Activated:Connect(function()
                     walkStatus.Text = "Approaching green tree..."
                     local arrived, reason = approach(tree, point)
                     if not valid() then return end
-                    if not arrived and stillMarked(tree) then stopHit(reason or "Approach failed"); return end
+                    if not arrived and stillMarked(tree) then
+                        skipped += 1
+                        lastBlocked = reason or "Approach failed"
+                        walkStatus.Text = lastBlocked
+                    end
                     if arrived and stillMarked(tree) then
                         walkStatus.Text = "Equipping tool..."
                         local currentTool = chosenTool()
@@ -933,7 +969,9 @@ hitButton.Activated:Connect(function()
         end)
         if alive and hitting and hitToken == token then
             if not ok then warn("GYAT hit: " .. tostring(err)) end
-            stopHit(ok and ("Trees broken: " .. tostring(count)) or "Hit failed")
+            local result = skipped > 0 and string.format("Broken: %d | Blocked: %d", count, skipped) or ("Trees broken: " .. tostring(count))
+            if skipped > 0 and count == 0 and lastBlocked then result = lastBlocked end
+            stopHit(ok and result or "Hit failed")
         end
     end)
 end)
