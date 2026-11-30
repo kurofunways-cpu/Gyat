@@ -1,18 +1,18 @@
--- GYAT HUB v0.8 | Local visual effects
+-- GYAT HUB v0.9 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.8"
+local VERSION = "0.9"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
 if previous then previous:Destroy() end
 
 local CONFIG_FILE = "GyatHubSettings.json"
-local defaults = {distance = 8, minimized = false}
+local defaults = {distance = 8, minimized = false, tool = ""}
 local session = shared
 if type(getgenv) == "function" then
     local ok, env = pcall(getgenv)
@@ -34,6 +34,7 @@ if type(saved) == "table" then
     if type(saved.distance) == "number" and saved.distance == saved.distance then
         settings.distance = math.clamp(math.floor(saved.distance + 0.5), 1, 100)
     end
+    if type(saved.tool) == "string" then settings.tool = saved.tool end
     for _, key in ipairs({"x", "y"}) do
         if type(saved[key]) == "number" and math.abs(saved[key]) < 100000 then settings[key] = saved[key] end
     end
@@ -56,7 +57,7 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-local WIDTH, HEIGHT, HEADER = 182, 162, 30
+local WIDTH, HEIGHT, HEADER = 182, 192, 30
 frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
 frame.Position = UDim2.new(1, -WIDTH - 8, 0.2, 0)
 frame.ClipsDescendants = true
@@ -102,7 +103,7 @@ local title = label("GYAT v" .. VERSION, 4, 13, Color3.fromRGB(240, 240, 245))
 title.Size = UDim2.new(1, -64, 0, 24)
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Active = true
-local greenButton = button("Mark tree green", 32)
+local greenButton = button("Mark tree", 32)
 local update = button("Update Script", 32)
 for _, item in ipairs({greenButton, update}) do
     item.Size = UDim2.fromOffset(82, 27)
@@ -111,12 +112,20 @@ end
 greenButton.BackgroundColor3 = Color3.fromRGB(30, 116, 63)
 update.Position = UDim2.fromOffset(94, 32)
 local walk = button("Walk to nearest tree", 62)
-local distanceLabel = label("Distance (studs)", 92, 11, Color3.fromRGB(180, 184, 196))
+local toolButton = button("Choose tool", 92)
+local hitButton = button("Hit green trees", 92)
+for _, item in ipairs({toolButton, hitButton}) do
+    item.Size = UDim2.fromOffset(82, 27)
+    item.TextSize = 10
+end
+toolButton.TextTruncate = Enum.TextTruncate.AtEnd
+hitButton.Position = UDim2.fromOffset(94, 92)
+local distanceLabel = label("Distance (studs)", 122, 11, Color3.fromRGB(180, 184, 196))
 distanceLabel.Size = UDim2.new(1, -65, 0, 25)
 distanceLabel.TextXAlignment = Enum.TextXAlignment.Left
 local distanceBox = Instance.new("TextBox")
 distanceBox.Size = UDim2.fromOffset(48, 25)
-distanceBox.Position = UDim2.new(1, -54, 0, 92)
+distanceBox.Position = UDim2.new(1, -54, 0, 122)
 distanceBox.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
 distanceBox.TextColor3 = Color3.new(1, 1, 1)
 distanceBox.Font = Enum.Font.GothamBold
@@ -125,8 +134,8 @@ distanceBox.Text = tostring(settings.distance)
 distanceBox.ClearTextOnFocus = false
 distanceBox.Parent = frame
 round(distanceBox, 8)
-local selectionStatus = label("0 trees marked green", 118, 10, Color3.fromRGB(180, 184, 196))
-local walkStatus = label("Ready", 138, 10, Color3.fromRGB(180, 184, 196))
+local selectionStatus = label("0 trees marked green", 148, 10, Color3.fromRGB(180, 184, 196))
+local walkStatus = label("Ready", 168, 10, Color3.fromRGB(180, 184, 196))
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(24, 24)
@@ -161,7 +170,7 @@ minimize.Text = "-"
 minimize.Parent = frame
 round(minimize, 6)
 
-local body = {greenButton, update, walk, distanceLabel, distanceBox, selectionStatus, walkStatus}
+local body = {greenButton, update, walk, toolButton, hitButton, distanceLabel, distanceBox, selectionStatus, walkStatus}
 local function clampPosition(x, y)
     local viewport = gui.AbsoluteSize
     if viewport.X <= 0 or viewport.Y <= 0 then return end
@@ -305,9 +314,9 @@ end
 local function selectTree(object)
     local tree = object and treeRoot(object)
     if not tree then return false end
-    markedTrees[tree] = true
+    markedTrees[tree] = not markedTrees[tree] and true or nil
     selectingGreen = false
-    greenButton.Text = "Mark tree green"
+    greenButton.Text = "Mark tree"
     greenButton.BackgroundColor3 = Color3.fromRGB(30, 116, 63)
     paint(tree)
     for _, child in ipairs(tree:GetDescendants()) do paint(child) end
@@ -365,6 +374,10 @@ local stopDistance = settings.distance
 local walking = false
 local walkToken = 0
 local activeHumanoid
+local hitting = false
+local hitToken = 0
+local hitHumanoid
+local restoreAim
 
 local function readDistance()
     local number = tonumber(distanceBox.Text)
@@ -418,6 +431,7 @@ greenButton.Activated:Connect(function()
 end)
 
 walk.Activated:Connect(function()
+    if hitting then walkStatus.Text = "Stop hitting first"; return end
     if walking then stopWalk("Stopped"); return end
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -484,8 +498,183 @@ walk.Activated:Connect(function()
     end)
 end)
 
+
+local function inventoryTools()
+    local tools, seen = {}, {}
+    local function collect(container)
+        if not container then return end
+        for _, item in ipairs(container:GetChildren()) do
+            if item:IsA("Tool") and not seen[item.Name] then
+                seen[item.Name] = true
+                table.insert(tools, item)
+            end
+        end
+    end
+    collect(player.Character)
+    collect(player:FindFirstChildOfClass("Backpack"))
+    table.sort(tools, function(a, b) return a.Name < b.Name end)
+    return tools
+end
+
+local function chosenTool()
+    for _, tool in ipairs(inventoryTools()) do
+        if tool.Name == settings.tool then return tool end
+    end
+end
+
+local function showTool()
+    toolButton.Text = settings.tool ~= "" and settings.tool or "Choose tool"
+end
+showTool()
+toolButton.Activated:Connect(function()
+    if hitting then walkStatus.Text = "Stop hitting first"; return end
+    local tools = inventoryTools()
+    if #tools == 0 then walkStatus.Text = "No tools in inventory"; return end
+    local index = 0
+    for i, tool in ipairs(tools) do
+        if tool.Name == settings.tool then index = i; break end
+    end
+    settings.tool = tools[index % #tools + 1].Name
+    showTool()
+    saveSettings()
+    walkStatus.Text = "Tool: " .. settings.tool
+end)
+
+local function treeBase(tree)
+    local parts = {}
+    if tree:IsA("BasePart") then table.insert(parts, tree) end
+    for _, child in ipairs(tree:GetDescendants()) do
+        if child:IsA("BasePart") then table.insert(parts, child) end
+    end
+    local trunk, bestRank, lowest = nil, -1, math.huge
+    for _, part in ipairs(parts) do
+        local name = part.Name:lower()
+        local rank = (name:find("trunk", 1, true) or name:find("tronco", 1, true) or name:find("wood", 1, true)) and 1 or 0
+        local bottom = part.Position.Y - part.Size.Y / 2
+        if rank > bestRank or (rank == bestRank and bottom < lowest) then
+            trunk, bestRank, lowest = part, rank, bottom
+        end
+    end
+    if not trunk then return nil end
+    local rise = math.min(1, trunk.Size.Y * 0.25)
+    return Vector3.new(trunk.Position.X, lowest + rise, trunk.Position.Z)
+end
+
+local function stopHit(message)
+    hitToken += 1
+    hitting = false
+    if restoreAim then restoreAim(); restoreAim = nil end
+    if hitHumanoid and hitHumanoid.Parent then
+        local root = hitHumanoid.Parent:FindFirstChild("HumanoidRootPart")
+        if root then hitHumanoid:MoveTo(root.Position) end
+    end
+    hitHumanoid = nil
+    if alive then
+        hitButton.Text = "Hit green trees"
+        walkStatus.Text = message or "Stopped"
+    end
+end
+
+hitButton.Activated:Connect(function()
+    if hitting then stopHit("Stopped"); return end
+    if walking then stopWalk("Stopped") end
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local tool = chosenTool()
+    if not tool then walkStatus.Text = "Choose a tool first"; return end
+    if not humanoid or not root or humanoid.Health <= 0 then
+        walkStatus.Text = "Character unavailable"; return
+    end
+    local targets = {}
+    for tree in pairs(markedTrees) do
+        if tree:IsDescendantOf(workspace) and treeBase(tree) then table.insert(targets, tree) end
+    end
+    if #targets == 0 then walkStatus.Text = "No green trees"; return end
+    local distance = readDistance()
+    hitting = true
+    hitToken += 1
+    local token = hitToken
+    hitHumanoid = humanoid
+    hitButton.Text = "Stop hitting"
+    local function valid()
+        return alive and hitting and hitToken == token and root.Parent and humanoid.Health > 0
+    end
+    local function stillMarked(tree)
+        return markedTrees[tree] and tree:IsDescendantOf(workspace)
+    end
+    local function approach(tree, point)
+        local offset = flat(root.Position - point)
+        if offset.Magnitude <= distance + 0.5 then return true end
+        local goal = point + offset.Unit * distance
+        goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
+        local best = offset.Magnitude
+        local progress, command = os.clock(), os.clock()
+        humanoid:MoveTo(goal)
+        while valid() and stillMarked(tree) do
+            local remaining = flat(root.Position - point).Magnitude
+            if remaining <= distance + 0.5 then humanoid:MoveTo(root.Position); return true end
+            if remaining < best - 0.15 then best, progress = remaining, os.clock() end
+            if os.clock() - progress > 3 then break end
+            if os.clock() - command >= 4 then humanoid:MoveTo(goal); command = os.clock() end
+            task.wait(0.05)
+        end
+        if valid() then humanoid:MoveTo(root.Position) end
+        return false
+    end
+    task.spawn(function()
+        local count = 0
+        local ok, err = pcall(function()
+            while valid() and #targets > 0 do
+                local index, best = 1, math.huge
+                for i, tree in ipairs(targets) do
+                    local point = stillMarked(tree) and treeBase(tree)
+                    local d = point and flat(root.Position - point).Magnitude or math.huge
+                    if d < best then index, best = i, d end
+                end
+                local tree = table.remove(targets, index)
+                local point = stillMarked(tree) and treeBase(tree)
+                if point then
+                    walkStatus.Text = "Approaching green tree..."
+                    if approach(tree, point) and valid() and stillMarked(tree) then
+                        local currentTool = chosenTool()
+                        if not currentTool then stopHit("Tool unavailable"); return end
+                        humanoid:EquipTool(currentTool)
+                        point = treeBase(tree)
+                        local camera = workspace.CurrentCamera
+                        if point and camera and (camera.CFrame.Position - point).Magnitude > 0.01 then
+                            local oldType, oldFrame = camera.CameraType, camera.CFrame
+                            restoreAim = function()
+                                if camera.Parent then
+                                    camera.CFrame = oldFrame
+                                    camera.CameraType = oldType
+                                end
+                            end
+                            camera.CameraType = Enum.CameraType.Scriptable
+                            camera.CFrame = CFrame.lookAt(oldFrame.Position, point)
+                            task.wait(0.1)
+                        end
+                        if valid() and stillMarked(tree) and currentTool.Parent == character and currentTool.Enabled then
+                            currentTool:Activate()
+                            count += 1
+                            task.wait(0.35)
+                            currentTool:Deactivate()
+                        end
+                        if restoreAim then restoreAim(); restoreAim = nil end
+                    end
+                end
+            end
+        end)
+        if alive and hitting and hitToken == token then
+            if not ok then warn("GYAT hit: " .. tostring(err)) end
+            stopHit(ok and ("Tool activations: " .. tostring(count)) or "Hit failed")
+        end
+    end)
+end)
+
 table.insert(connections, player.CharacterRemoving:Connect(function()
     if walking then stopWalk("Character changed") end
+    if hitting then stopHit("Character changed") end
 end))
 
 local updating = false
@@ -566,6 +755,7 @@ gui.Destroying:Connect(function()
     saveSettings()
     alive = false
     if walking then stopWalk() end
+    if hitting then stopHit() end
     for _, connection in ipairs(connections) do connection:Disconnect() end
     restore()
 end)
