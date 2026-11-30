@@ -1,11 +1,11 @@
--- GYAT HUB v0.14 | Local visual effects
+-- GYAT HUB v0.15 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.14"
+local VERSION = "0.15"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -559,7 +559,7 @@ local function treeBase(tree)
     end
     if not trunk then return nil end
     local rise = math.min(1, trunk.Size.Y * 0.25)
-    return Vector3.new(trunk.Position.X, lowest + rise, trunk.Position.Z), trunk
+    return trunk.CFrame:PointToWorldSpace(Vector3.new(0, -trunk.Size.Y / 2 + rise, 0)), trunk
 end
 
 -- Client-only crosshair at the calculated target point.
@@ -570,8 +570,9 @@ local function clearAimMarker()
     if aimAttachment then aimAttachment:Destroy(); aimAttachment = nil end
 end
 
-local function showAimMarker(tree, striking)
+local function showAimMarker(tree, striking, surfacePoint)
     local point, trunk = treeBase(tree)
+    point = surfacePoint or point
     if not point or not trunk then clearAimMarker(); return end
     if not aimAttachment or aimAttachment.Parent ~= trunk then
         clearAimMarker()
@@ -625,12 +626,21 @@ local function releaseHeldInput()
     end
 end
 
-local function pressAt(point)
+local touchSequence = 8730
+local function pressAt(point, tree)
     local camera = workspace.CurrentCamera
     if not camera or not point then return false, "No aim point" end
     local projected, visible = camera:WorldToViewportPoint(point)
     if not visible then return false, "Target off screen" end
     local x, y = math.floor(projected.X + 0.5), math.floor(projected.Y + 0.5)
+    local ray = camera:ViewportPointToRay(x, y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = player.Character and {player.Character} or {}
+    local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
+    if not hit or not (hit.Instance == tree or hit.Instance:IsDescendantOf(tree)) then
+        return false, "Aim blocked or missed"
+    end
     local inset = game:GetService("GuiService"):GetGuiInset()
     local p = frame.AbsolutePosition + inset
     local size = frame.AbsoluteSize
@@ -639,7 +649,8 @@ local function pressAt(point)
     end
     local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
     if not ok or not vim then return false, "Touch input unsupported" end
-    local touchId = 8731
+    touchSequence += 1
+    local touchId = touchSequence
     local pressed, err = pcall(function()
         vim:SendTouchEvent(touchId, 0, x, y)
     end)
@@ -739,6 +750,8 @@ hitButton.Activated:Connect(function()
                         local currentTool = chosenTool()
                         if not currentTool then stopHit("Tool unavailable"); return end
                         humanoid:EquipTool(currentTool)
+                        task.wait(0.2)
+                        if not valid() then return end
                         local strikePoint, strikeTrunk = treeBase(tree)
                         point = strikePoint
                         showAimMarker(tree, true)
@@ -755,6 +768,28 @@ hitButton.Activated:Connect(function()
                             camera.CFrame = CFrame.lookAt(oldFrame.Position, point)
                             task.wait(0.1)
                         end
+                        -- Verify a real visible surface, not just an overlay inside the trunk.
+                        local function findSurface()
+                            if not camera or not strikeTrunk or not point then return nil end
+                            local params = RaycastParams.new()
+                            params.FilterType = Enum.RaycastFilterType.Exclude
+                            params.FilterDescendantsInstances = {character}
+                            for _, height in ipairs({0, 0.08, 0.16, 0.25}) do
+                                local candidate = point + strikeTrunk.CFrame.UpVector * (strikeTrunk.Size.Y * height)
+                                local delta = candidate - camera.CFrame.Position
+                                if delta.Magnitude > 0.01 then
+                                    local hit = workspace:Raycast(camera.CFrame.Position, delta.Unit * (delta.Magnitude + 2), params)
+                                    if hit and hit.Instance == strikeTrunk then return hit.Position end
+                                end
+                            end
+                            return nil
+                        end
+                        local surface = findSurface()
+                        if not surface then stopHit("Trunk not visible"); return end
+                        point = surface
+                        camera.CFrame = CFrame.lookAt(camera.CFrame.Position, point)
+                        showAimMarker(tree, true, point)
+                        task.wait()
                         local function broken()
                             return not tree:IsDescendantOf(workspace)
                                 or not strikeTrunk
@@ -769,23 +804,27 @@ hitButton.Activated:Connect(function()
                                 return
                             end
                             walkStatus.Text = "Initial tap..."
-                            local pressed, method = pressAt(point)
+                            local pressed, method = pressAt(point, tree)
                             if not pressed then stopHit(method); return end
                             activeHitTool = currentTool
-                            -- Keep the initial tap down for one scheduler frame.
-                            task.wait()
+                            -- Allow the touch begin to be processed before releasing.
+                            task.wait(0.06)
                             if hitToken ~= token then return end
                             releaseHeldInput()
                             -- Requested gap starts after the first touch is released.
                             task.wait(0.01)
                             if not valid() then return end
                             if stillMarked(tree) and not broken() and currentTool.Parent == character then
-                                pressed, method = pressAt(point)
+                                pressed, method = pressAt(point, tree)
                                 if not pressed then stopHit(method); return end
                                 activeHitTool = currentTool
                                 walkStatus.Text = "Holding (" .. method .. ")..."
+                                local started = os.clock()
                                 while valid() and stillMarked(tree) and not broken()
                                     and currentTool.Parent == character do
+                                    if os.clock() - started >= 8 then
+                                        walkStatus.Text = "Holding: no break yet"
+                                    end
                                     task.wait(0.1)
                                 end
                                 if hitToken == token and activeHitTool == currentTool then
