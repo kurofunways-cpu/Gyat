@@ -1,9 +1,10 @@
--- GYAT HUB v0.1 | Local visual effects
+-- GYAT HUB v0.2 | Local visual effects
 local Players = game:GetService("Players")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.1"
+local VERSION = "0.2"
+local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
 if previous then previous:Destroy() end
@@ -16,7 +17,7 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(224, 170)
+frame.Size = UDim2.fromOffset(224, 212)
 frame.Position = UDim2.new(1, -12, 0.5, 0)
 frame.AnchorPoint = Vector2.new(1, 0.5)
 frame.BackgroundColor3 = Color3.fromRGB(23, 24, 30)
@@ -60,7 +61,8 @@ end
 label("GYAT HUB v" .. VERSION, 6, 18, Color3.fromRGB(240, 240, 245))
 local toggle = button("Red Trees", 42)
 local refresh = button("Refresh trees", 84)
-local status = label("", 128, 12, Color3.fromRGB(180, 184, 196))
+local update = button("Update Script", 126)
+local status = label("", 170, 12, Color3.fromRGB(180, 184, 196))
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(24, 24)
@@ -166,6 +168,25 @@ toggle.Activated:Connect(function()
     if enabled then scan() else restore(); updateStatus() end
 end)
 refresh.Activated:Connect(scan)
+
+local updating = false
+update.Activated:Connect(function()
+    if updating or not alive then return end
+    updating = true
+    update.Text = "Updating..."
+    local ok, err = pcall(function()
+        local source = game:HttpGet(UPDATE_URL .. "?t=" .. tostring(os.time()))
+        local run, compileError = loadstring(source)
+        assert(run, compileError or "Invalid script")
+        if not alive then return end
+        run()
+    end)
+    if alive then
+        updating = false
+        update.Text = ok and "Update Script" or "Update failed - Retry"
+        if not ok then warn("GYAT update: " .. tostring(err)) end
+    end
+end)
 close.Activated:Connect(function() gui:Destroy() end)
 
 gui.Destroying:Connect(function()
