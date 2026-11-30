@@ -1,11 +1,11 @@
--- GYAT HUB v0.26 | Local visual effects
+-- GYAT HUB v0.27 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.26"
+local VERSION = "0.27"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -779,25 +779,11 @@ local function pressAt(point, tree, trunk)
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = player.Character and {player.Character} or {}
     local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
-    local cameraLocal = trunk.CFrame:PointToObjectSpace(camera.CFrame.Position)
-    local half = trunk.Size * 0.5
-    local inside = math.abs(cameraLocal.X) < half.X
-        and math.abs(cameraLocal.Y) < half.Y
-        and math.abs(cameraLocal.Z) < half.Z
-    -- Roblox raycasts may not report the part containing their origin.
-    -- In the inside-camera mode, validate the camera and intended point
-    -- geometrically instead of requiring an exterior surface hit.
-    if inside then
-        local targetLocal = trunk.CFrame:PointToObjectSpace(point)
-        if math.abs(targetLocal.X) > half.X or math.abs(targetLocal.Y) > half.Y
-            or math.abs(targetLocal.Z) > half.Z then
-            return false, "Aim outside trunk"
-        end
-    else
-        if not hit or hit.Instance ~= trunk then return false, "Trunk center blocked" end
-        if (hit.Position - point).Magnitude > math.max(0.15, math.min(trunk.Size.X, trunk.Size.Z) * 0.15) then
-            return false, "Aim shifted from center"
-        end
+    if not hit or hit.Instance ~= trunk then
+        return false, "Trunk center blocked"
+    end
+    if (hit.Position - point).Magnitude > math.max(0.15, math.min(trunk.Size.X, trunk.Size.Z) * 0.15) then
+        return false, "Aim shifted from center"
     end
     local inset = game:GetService("GuiService"):GetGuiInset()
     local p = frame.AbsolutePosition + inset
@@ -980,35 +966,8 @@ hitButton.Activated:Connect(function()
                                 camera.CameraType = oldType
                             end
                         end
-                        -- Place only the camera inside the lower trunk bounding box.
-                        local half = strikeTrunk.Size * 0.5
-                        local cf = strikeTrunk.CFrame
-                        local raw = cf:PointToObjectSpace(strikePoint)
-                        local inside = Vector3.new(
-                            math.clamp(raw.X, -half.X * 0.75, half.X * 0.75),
-                            math.clamp(raw.Y, -half.Y * 0.75, half.Y * 0.75),
-                            math.clamp(raw.Z, -half.Z * 0.75, half.Z * 0.75))
-                        local toward = cf:VectorToObjectSpace(flat(strikeTrunk.Position - root.Position))
-                        local axis = math.abs(toward.X) * half.Z >= math.abs(toward.Z) * half.X and "X" or "Z"
-                        local side = toward[axis] < 0 and -1 or 1
-                        local eyeLocal, aimLocal
-                        if axis == "X" then
-                            eyeLocal = Vector3.new(-half.X * 0.65 * side, inside.Y, inside.Z)
-                            aimLocal = Vector3.new(half.X * 0.85 * side, inside.Y, inside.Z)
-                        else
-                            eyeLocal = Vector3.new(inside.X, inside.Y, -half.Z * 0.65 * side)
-                            aimLocal = Vector3.new(inside.X, inside.Y, half.Z * 0.85 * side)
-                        end
-                        local eye = cf:PointToWorldSpace(eyeLocal)
-                        point = cf:PointToWorldSpace(aimLocal)
                         camera.CameraType = Enum.CameraType.Scriptable
-                        camera.CFrame = CFrame.lookAt(eye, point)
-                        camera.Focus = CFrame.new(point)
-                        walkStatus.Text = "Camera inside trunk"
-                        showAimMarker(tree, true, point)
-                        task.wait(0.15)
-                        if not valid() then return end
-                        local function aimOutside()
+                        local function aimOutside(retry)
                             local center, trunk = treeBase(tree)
                             if not center or trunk ~= strikeTrunk then return false end
                             local direction = flat(root.Position - center)
@@ -1018,17 +977,45 @@ hitButton.Activated:Connect(function()
                             local params = RaycastParams.new()
                             params.FilterType = Enum.RaycastFilterType.Exclude
                             params.FilterDescendantsInstances = {character}
-                            local reach = strikeTrunk.Size.Magnitude + 2
-                            local origin = center + direction * reach
-                            local hit = workspace:Raycast(origin, -direction * (reach + 1), params)
-                            if not hit or hit.Instance ~= strikeTrunk then return false end
-                            point = hit.Position
-                            local eye = point + direction * 1.5
-                            camera.CFrame = CFrame.lookAt(eye, point)
-                            camera.Focus = CFrame.new(point)
-                            showAimMarker(tree, true, point)
-                            return true
+                            local half = trunk.Size * 0.5
+                            local cf = trunk.CFrame
+                            local low, high = verticalBounds(trunk)
+                            local angles = retry and {60, -60, 90, -90, 135, -135, 180, 0}
+                                or {0, 25, -25, 45, -45, 90, -90, 180}
+                            for _, angle in ipairs(angles) do
+                                local dir = CFrame.fromAxisAngle(Vector3.yAxis, math.rad(angle)):VectorToWorldSpace(direction)
+                                local localDir = cf:VectorToObjectSpace(dir)
+                                local radius = math.abs(localDir.X) * half.X
+                                    + math.abs(localDir.Y) * half.Y + math.abs(localDir.Z) * half.Z
+                                local reach = radius + 4
+                                for _, rise in ipairs({0, 0.25, -0.25, 0.5}) do
+                                    local y = math.clamp(center.Y + rise, low + (high-low)*0.05, low + (high-low)*0.35)
+                                    local target = Vector3.new(center.X, y, center.Z)
+                                    local eye = target + dir * reach
+                                    local hit = workspace:Raycast(eye, -dir * (reach + radius + 1), params)
+                                    if hit and hit.Instance == trunk then
+                                        local surface = hit.Position
+                                        local closeEye = surface + dir * (retry and 3.5 or 2.5)
+                                        local check = workspace:Raycast(closeEye, -dir * (reach + 1), params)
+                                        local eyeLocal = cf:PointToObjectSpace(closeEye)
+                                        local outside = math.abs(eyeLocal.X) > half.X
+                                            or math.abs(eyeLocal.Y) > half.Y or math.abs(eyeLocal.Z) > half.Z
+                                        if outside and check and check.Instance == trunk then
+                                            point = check.Position
+                                            camera.CFrame = CFrame.lookAt(closeEye, point)
+                                            camera.Focus = CFrame.new(point)
+                                            showAimMarker(tree, true, point)
+                                            return true
+                                        end
+                                    end
+                                end
+                            end
+                            return false
                         end
+                        walkStatus.Text = "Finding visible trunk..."
+                        if not aimOutside(false) then stopHit("No visible trunk surface", true); return end
+                        task.wait(0.15)
+                        if not valid() then return end
                         local function broken()
                             return not tree:IsDescendantOf(workspace)
                                 or not strikeTrunk
@@ -1086,7 +1073,7 @@ hitButton.Activated:Connect(function()
                                         walkStatus.Text = "No touch event detected"
                                     end
                                     if not retry and elapsed >= 8 then
-                                        failure = "Inside camera: no break"
+                                        failure = "First angle: no break"
                                         break
                                     end
                                     if retry and not confirmed and elapsed >= 8 then
@@ -1101,8 +1088,8 @@ hitButton.Activated:Connect(function()
                             local failure = attemptTouch(false)
                             if not valid() then return end
                             if failure and stillMarked(tree) and not broken() and currentTool.Parent == character then
-                                walkStatus.Text = "Retry: outside trunk"
-                                if not aimOutside() then stopHit(failure .. " / outside blocked", true); return end
+                                walkStatus.Text = "Retry: another angle"
+                                if not aimOutside(true) then stopHit(failure .. " / blocked", true); return end
                                 task.wait(0.15)
                                 if not valid() then return end
                                 if stillMarked(tree) and not broken() then
