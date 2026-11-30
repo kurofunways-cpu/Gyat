@@ -1,11 +1,11 @@
--- GYAT HUB v0.32 | Local visual effects
+-- GYAT HUB v0.33 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.32"
+local VERSION = "0.33"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -489,6 +489,7 @@ local activeHitTool
 local releaseInput
 local restoreAim
 local approaching = false
+local treeBase
 
 local function readDistance()
     local number = tonumber(distanceBox.Text)
@@ -505,6 +506,25 @@ distanceBox.FocusLost:Connect(readDistance)
 
 local function flat(vector)
     return Vector3.new(vector.X, 0, vector.Z)
+end
+
+-- Distance from character root to trunk edge along the approach direction.
+local function trunkGap(root, trunk, point)
+    local offset = flat(root.Position - point)
+    if offset.Magnitude < 0.001 then return 0, offset, 0 end
+    local direction = trunk.CFrame:VectorToObjectSpace(offset.Unit)
+    local localPoint = trunk.CFrame:PointToObjectSpace(point)
+    local half = trunk.Size * 0.5
+    local radius = math.huge
+    for _, axis in ipairs({"X", "Y", "Z"}) do
+        local d = direction[axis]
+        if math.abs(d) > 0.0001 then
+            local edge = d > 0 and half[axis] or -half[axis]
+            radius = math.min(radius, math.max(0, (edge - localPoint[axis]) / d))
+        end
+    end
+    if radius == math.huge then radius = 0 end
+    return math.max(0, offset.Magnitude - radius), offset, radius
 end
 
 -- Local anti-void support follows horizontally but stays at a fixed
@@ -575,10 +595,42 @@ table.insert(connections, game:GetService("RunService").Heartbeat:Connect(functi
     if support then
         support.CFrame = CFrame.new(root.Position.X, support.Position.Y, root.Position.Z)
     end
-    if moving and os.clock() - lastJump >= 0.15
-        and humanoid.FloorMaterial ~= Enum.Material.Air then
-        humanoid.Jump = true
+end))
+
+-- Jump independently of the anti-void update. A platform can support
+-- the character even when FloorMaterial is temporarily reported as Air.
+table.insert(connections, game:GetService("RunService").Heartbeat:Connect(function()
+    if not alive or not (walking or approaching) then return end
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root or not humanoid or humanoid.Health <= 0 then return end
+    if os.clock() - lastJump < 0.35 then return end
+    local state = humanoid:GetState()
+    local grounded = humanoid.FloorMaterial ~= Enum.Material.Air
+        or state == Enum.HumanoidStateType.Landed
+        or state == Enum.HumanoidStateType.Running
+    if not grounded and math.abs(root.AssemblyLinearVelocity.Y) < 1.5 then
+        local footOffset = root.Size.Y * 0.5 + humanoid.HipHeight
+        if humanoid.RigType == Enum.HumanoidRigType.R6 then
+            local leg = character:FindFirstChild("Left Leg")
+            footOffset += leg and leg.Size.Y or 2
+        end
+        local feetY = root.Position.Y - footOffset
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {character}
+        params.RespectCanCollide = true
+        local ground = workspace:Raycast(root.Position, Vector3.new(0, -(footOffset + 0.45), 0), params)
+        grounded = ground ~= nil and ground.Normal.Y > 0.35
+        if not grounded and support then
+            grounded = math.abs(feetY - (support.Position.Y + support.Size.Y * 0.5)) <= 0.65
+        end
+    end
+    if grounded then
         lastJump = os.clock()
+        humanoid.Jump = true
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
     end
 end))
 
@@ -586,6 +638,7 @@ local function stopWalk(message)
     walkToken += 1
     walking = false
     if activeHumanoid and activeHumanoid.Parent then
+        activeHumanoid.Jump = false
         local root = activeHumanoid.Parent:FindFirstChild("HumanoidRootPart")
         if root then activeHumanoid:MoveTo(root.Position) end
     end
@@ -598,11 +651,17 @@ end
 
 local function nearestTree(position)
     local nearest, best = nil, math.huge
+    local seen = {}
     for _, object in ipairs(workspace:GetDescendants()) do
-        if object:IsA("BasePart") and isTree(object) then
-            local distance = flat(object.Position - position).Magnitude
-            if distance < best then
-                nearest, best = object, distance
+        if object:IsA("BasePart") then
+            local tree = treeRoot(object)
+            if tree and not seen[tree] then
+                seen[tree] = true
+                local point, trunk = treeBase(tree)
+                if point and trunk then
+                    local distance = flat(point - position).Magnitude
+                    if distance < best then nearest, best = tree, distance end
+                end
             end
         end
     end
@@ -629,12 +688,15 @@ walk.Activated:Connect(function()
     local distance = readDistance()
     local target = nearestTree(root.Position)
     if not target then walkStatus.Text = "No tree found"; return end
-    local offset = flat(root.Position - target.Position)
-    if offset.Magnitude <= distance + 0.5 then
+    local point, trunk = treeBase(target)
+    if not point or not trunk then walkStatus.Text = "No trunk found"; return end
+    local remaining, offset, radius = trunkGap(root, trunk, point)
+    if remaining <= distance + 0.2 then
         walkStatus.Text = "Already in range"
         return
     end
     walking = true
+    lastJump = 0
     walkToken += 1
     local token = walkToken
     activeHumanoid = humanoid
@@ -644,29 +706,29 @@ walk.Activated:Connect(function()
         return alive and walking and token == walkToken
     end
     local function available()
-        return root.Parent and target:IsDescendantOf(workspace) and humanoid.Health > 0
+        return root.Parent and target:IsDescendantOf(workspace) and trunk:IsDescendantOf(workspace) and humanoid.Health > 0
     end
     local function inRange()
-        return flat(root.Position - target.Position).Magnitude <= distance + 0.5
+        return trunkGap(root, trunk, point) <= distance + 0.2
     end
     task.spawn(function()
         local ok, err = pcall(function()
-            local goal = target.Position + offset.Unit * distance
+            local goal = point + offset.Unit * (math.max(0, distance - 0.85) + radius)
             goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
             walkStatus.Text = "Walking straight..."
-            local lastDistance = flat(root.Position - target.Position).Magnitude
+            local lastDistance = trunkGap(root, trunk, point)
             local lastProgress = os.clock()
             local lastCommand = os.clock()
             humanoid:MoveTo(goal)
             while valid() do
                 if not available() then stopWalk("Tree or character lost"); return end
                 if inRange() then stopWalk("Tree reached"); return end
-                local remaining = flat(root.Position - target.Position).Magnitude
+                local remaining = trunkGap(root, trunk, point)
                 if remaining < lastDistance - 0.15 then
                     lastDistance = remaining
                     lastProgress = os.clock()
                 end
-                if os.clock() - lastProgress > 3 then
+                if os.clock() - lastProgress > 4 then
                     stopWalk("Blocked or stalled")
                     return
                 end
@@ -734,7 +796,7 @@ local function verticalBounds(part)
     return part.Position.Y - height, part.Position.Y + height
 end
 
-local function treeBase(tree)
+treeBase = function(tree)
     local parts = {}
     if tree:IsA("BasePart") then table.insert(parts, tree) end
     for _, child in ipairs(tree:GetDescendants()) do
@@ -962,6 +1024,7 @@ local function stopHit(message, keepMarker)
     releaseHeldInput()
     if restoreAim then restoreAim(); restoreAim = nil end
     if hitHumanoid and hitHumanoid.Parent then
+        hitHumanoid.Jump = false
         local root = hitHumanoid.Parent:FindFirstChild("HumanoidRootPart")
         if root then hitHumanoid:MoveTo(root.Position) end
     end
@@ -1007,31 +1070,16 @@ hitButton.Activated:Connect(function()
     local function approach(tree, point)
         local _, trunk = treeBase(tree)
         if not trunk then return false, "Trunk unavailable" end
-        -- Measure from the outer trunk surface, not its center.
         local function gap()
-            local offset = flat(root.Position - point)
-            if offset.Magnitude < 0.001 then return 0, offset, 0 end
-            local direction = trunk.CFrame:VectorToObjectSpace(offset.Unit)
-            local localPoint = trunk.CFrame:PointToObjectSpace(point)
-            local half = trunk.Size * 0.5
-            local radius = math.huge
-            for _, axis in ipairs({"X", "Y", "Z"}) do
-                local d = direction[axis]
-                if math.abs(d) > 0.0001 then
-                    local edge = d > 0 and half[axis] or -half[axis]
-                    radius = math.min(radius, math.max(0, (edge - localPoint[axis]) / d))
-                end
-            end
-            if radius == math.huge then radius = 0 end
-            return math.max(0, offset.Magnitude - radius), offset, radius
+            return trunkGap(root, trunk, point)
         end
         local remaining, offset, radius = gap()
-        local tolerance = 1.5
+        local tolerance = 0.2
         if remaining <= distance + tolerance then
             humanoid:MoveTo(root.Position)
             return true
         end
-        local goal = point + offset.Unit * (distance + radius)
+        local goal = point + offset.Unit * (math.max(0, distance - 0.85) + radius)
         goal = Vector3.new(goal.X, root.Position.Y, goal.Z)
         local best = remaining
         local progress, command = os.clock(), os.clock()
@@ -1044,10 +1092,8 @@ hitButton.Activated:Connect(function()
                 return true
             end
             if remaining < best - 0.1 then best, progress = remaining, os.clock() end
-            if os.clock() - progress > 1.5 then
+            if os.clock() - progress > 4 then
                 humanoid:MoveTo(root.Position)
-                -- MoveTo may stop just short of its requested position.
-                if remaining <= math.max(distance + 2.5, 4) then return true end
                 return false, string.format("Blocked: %.1f studs", remaining)
             end
             if os.clock() - command >= 4 then humanoid:MoveTo(goal); command = os.clock() end
@@ -1103,9 +1149,11 @@ hitButton.Activated:Connect(function()
                     showAimMarker(tree, false)
                     walkStatus.Text = "Approaching green tree..."
                     approaching = true
+                    lastJump = 0
                     local arrived, reason = approach(tree, point)
                     if not valid() then return end
                     approaching = false
+                    humanoid.Jump = false
                     if not arrived and stillMarked(tree) then
                         skipped += 1
                         lastBlocked = reason or "Approach failed"
