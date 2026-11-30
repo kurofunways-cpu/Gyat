@@ -1,11 +1,11 @@
--- GYAT HUB v0.37 | Local visual effects
+-- GYAT HUB v0.38 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.37"
+local VERSION = "0.38"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -57,7 +57,7 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-local WIDTH, HEIGHT, HEADER = 182, 192, 30
+local WIDTH, HEIGHT, HEADER = 182, 214, 30
 frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
 frame.Position = UDim2.new(1, -WIDTH - 8, 0.2, 0)
 frame.ClipsDescendants = true
@@ -141,6 +141,13 @@ local statusLimit = Instance.new("UITextSizeConstraint")
 statusLimit.MaxTextSize = 10
 statusLimit.MinTextSize = 8
 statusLimit.Parent = walkStatus
+local diagnostic = label("Last issue: none", 189, 9, Color3.fromRGB(255, 180, 100))
+diagnostic.TextWrapped = true
+diagnostic.TextScaled = true
+local function reportIssue(message)
+    diagnostic.Text = tostring(message)
+    warn("GYAT: " .. tostring(message))
+end
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(24, 24)
@@ -180,7 +187,7 @@ minimize.Text = "-"
 minimize.Parent = frame
 round(minimize, 6)
 
-local body = {greenButton, update, walk, toolButton, hitButton, distanceLabel, distanceBox, selectionStatus, walkStatus}
+local body = {greenButton, update, walk, toolButton, hitButton, distanceLabel, distanceBox, selectionStatus, walkStatus, diagnostic}
 local function clampPosition(x, y)
     local viewport = gui.AbsoluteSize
     if viewport.X <= 0 or viewport.Y <= 0 then return end
@@ -999,12 +1006,10 @@ local function pressAt(point, tree, trunk)
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = player.Character and {player.Character} or {}
     local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
-    if not hit or hit.Instance ~= trunk then
+    if not hit or not (hit.Instance == trunk or hit.Instance:IsDescendantOf(tree)) then
         return false, "Trunk center blocked"
     end
-    if (hit.Position - point).Magnitude > math.max(0.15, math.min(trunk.Size.X, trunk.Size.Z) * 0.15) then
-        return false, "Aim shifted from center"
-    end
+    -- A small shift on the same trunk is still a valid touch.
     local inset = game:GetService("GuiService"):GetGuiInset()
     local p = frame.AbsolutePosition + inset
     local size = frame.AbsoluteSize
@@ -1203,6 +1208,14 @@ hitButton.Activated:Connect(function()
                         end
                     end
                 end
+                if preferredTree and stillMarked(preferredTree) and not treeDead(preferredTree) then
+                    local retryAt = cooldown[preferredTree] or 0
+                    if retryAt > os.clock() then
+                        walkStatus.Text = "Retrying same tree"
+                        task.wait(0.15)
+                        continue
+                    end
+                end
                 if #targets == 0 then
                     if living == 0 then
                         walkStatus.Text = #markedSpots == 0 and "Waiting for marked trees" or "Waiting / respawn..."
@@ -1220,7 +1233,7 @@ hitButton.Activated:Connect(function()
                     local d = point and flat(root.Position - point).Magnitude or math.huge
                     if d < best then index, best = i, d end
                 end
-                if preferredTree and consecutiveRetries < 3 then
+                if preferredTree then
                     for i, candidate in ipairs(targets) do
                         if candidate == preferredTree then index = i; break end
                     end
@@ -1242,6 +1255,7 @@ hitButton.Activated:Connect(function()
                     clearSupport()
                     humanoid.Jump = false
                     if not arrived and stillMarked(tree) then
+                        reportIssue(reason or "Approach failed")
                         skipped += 1
                         lastBlocked = reason or "Approach failed"
                         cooldown[tree] = os.clock() + 1.5
@@ -1377,6 +1391,7 @@ hitButton.Activated:Connect(function()
                         if not foundSurface then
                             skipped += 1
                             lastBlocked = "No surface: " .. strikeTrunk.Name
+                            reportIssue(lastBlocked)
                             cooldown[tree] = os.clock() + 3
                             walkStatus.Text = lastBlocked
                             if restoreAim then restoreAim(); restoreAim = nil end
@@ -1397,6 +1412,7 @@ hitButton.Activated:Connect(function()
                             end
                             if not valid() then return end
                             if currentTool.Parent ~= character or not currentTool.Enabled then
+                                reportIssue("Tool not ready")
                                 walkStatus.Text = "Tool not ready; retrying"
                                 if restoreAim then restoreAim(); restoreAim = nil end
                                 clearAimMarker()
@@ -1405,6 +1421,7 @@ hitButton.Activated:Connect(function()
                             end
                             local function attemptTouch(retry)
                                 walkStatus.Text = retry and "Retry: initial tap" or "Initial tap..."
+                                local lastHP, lastSource, lastKey = treeHealth(tree, strikeTrunk)
                                 local pressed, method = pressAt(point, tree, strikeTrunk)
                                 if not pressed then return method end
                                 activeHitTool = currentTool
@@ -1420,10 +1437,11 @@ hitButton.Activated:Connect(function()
                                 local started = os.clock()
                                 local confirmed = false
                                 local failure
-                                local lastHP, lastSource, lastKey = treeHealth(tree, strikeTrunk)
                                 local lastDamage = os.clock()
+                                local lastRenew = lastDamage
                                 local hadDamage = false
                                 local restarts = 0
+                                local lastToolEnabled = currentTool.Enabled
                                 walkStatus.Text = "Touch sent; checking..."
                                 while valid() and stillMarked(tree) and not broken()
                                     and currentTool.Parent == character do
@@ -1439,21 +1457,26 @@ hitButton.Activated:Connect(function()
                                         if hp <= 0 and broken() then break end
                                     end
                                     if hp ~= nil then lastHP, lastSource, lastKey = hp, source, key end
+                                    if lastToolEnabled ~= currentTool.Enabled then
+                                        lastToolEnabled = currentTool.Enabled
+                                    end
                                     if state and state.ended then
                                         -- Renew an unexpectedly released finger at the same point.
                                         releaseHeldInput()
                                         task.wait(0.01)
                                         if not valid() or not stillMarked(tree) or broken() then return nil end
                                         restarts += 1
+                                        reportIssue("Touch released; renewing")
                                         if restarts > 3 then failure = "Touch repeatedly released"; break end
                                         pressed, method = pressAt(point, tree, strikeTrunk)
                                         if not pressed then failure = method; break end
                                         activeHitTool = currentTool
+                                        lastRenew = os.clock()
                                         confirmed = false
                                         walkStatus.Text = "Resuming touch..."
                                     elseif state and state.started and state.processed then
                                         -- UI flags alone are not proof of failure if damage continues.
-                                        if not hadDamage and elapsed >= 2 then failure = "Touch consumed by UI"; break end
+                                        if not hadDamage and os.clock() - lastRenew >= 2 then failure = "Touch consumed by UI"; break end
                                     elseif state and state.started then
                                         if not confirmed then
                                             confirmed = true
@@ -1467,7 +1490,23 @@ hitButton.Activated:Connect(function()
                                     end
                                     if hp ~= nil and (hp > 0 or healthSeen[tree]) then
                                         walkStatus.Text = string.format("Tree HP: %g", hp)
-                                        if hadDamage and os.clock() - lastDamage >= 12 then failure = "HP unchanged"; break end
+                                    end
+                                    -- A held input can silently stop without a TouchEnded event.
+                                    -- Renew if no damage has been observed for several seconds.
+                                    local stallLimit = hp ~= nil and 5 or 8
+                                    if os.clock() - math.max(lastDamage, lastRenew) >= stallLimit then
+                                        reportIssue(hp ~= nil and "HP stalled; renewing touch" or "HP unavailable; renewing touch")
+                                        releaseHeldInput()
+                                        task.wait(0.01)
+                                        if not valid() or not stillMarked(tree) or broken() then return nil end
+                                        if currentTool.Parent ~= character then return "Tool unequipped" end
+                                        pressed, method = pressAt(point, tree, strikeTrunk)
+                                        if not pressed then failure = method; break end
+                                        activeHitTool = currentTool
+                                        lastRenew = os.clock()
+                                        confirmed = false
+                                        restarts += 1
+                                        if restarts >= 4 then failure = "No damage confirmed"; break end
                                     end
                                     task.wait(0.1)
                                 end
@@ -1504,9 +1543,10 @@ hitButton.Activated:Connect(function()
                             if not valid() then return end
                             if failure and not broken() then
                                 lastBlocked = failure
+                                reportIssue(failure)
                                 walkStatus.Text = failure .. "; retrying"
                                 consecutiveRetries += 1
-                                cooldown[tree] = os.clock() + (consecutiveRetries < 3 and 0.25 or 3)
+                                cooldown[tree] = os.clock() + 0.5
                                 if restoreAim then restoreAim(); restoreAim = nil end
                                 clearAimMarker()
                                 task.wait(0.3)
@@ -1515,6 +1555,7 @@ hitButton.Activated:Connect(function()
                             if not valid() then return end
                             if broken() then
                                 count += 1
+                                diagnostic.Text = "Tree broken"
                                 preferredTree = nil
                                 consecutiveRetries = 0
                                 -- The spawn mark survives cutting; only the live target is removed.
@@ -1533,7 +1574,7 @@ hitButton.Activated:Connect(function()
             end
         end)
         if alive and hitting and hitToken == token then
-            if not ok then warn("GYAT hit: " .. tostring(err)) end
+            if not ok then reportIssue("Error: " .. tostring(err)) end
             local result = skipped > 0 and string.format("Broken: %d | Blocked: %d", count, skipped) or ("Trees broken: " .. tostring(count))
             if skipped > 0 and count == 0 and lastBlocked then result = lastBlocked end
             stopHit(ok and result or ("Error: " .. tostring(err)), not ok)
