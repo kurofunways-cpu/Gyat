@@ -1,11 +1,11 @@
--- GYAT HUB v0.23 | Local visual effects
+-- GYAT HUB v0.24 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.23"
+local VERSION = "0.24"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -639,6 +639,14 @@ toolButton.Activated:Connect(function()
     walkStatus.Text = "Tool: " .. settings.tool
 end)
 
+local function verticalBounds(part)
+    local cf, half = part.CFrame, part.Size * 0.5
+    local height = math.abs(cf.RightVector.Y) * half.X
+        + math.abs(cf.UpVector.Y) * half.Y
+        + math.abs(cf.LookVector.Y) * half.Z
+    return part.Position.Y - height, part.Position.Y + height
+end
+
 local function treeBase(tree)
     local parts = {}
     if tree:IsA("BasePart") then table.insert(parts, tree) end
@@ -661,16 +669,18 @@ local function treeBase(tree)
                 rank = 1
             end
             local size = part.Size
-            local vertical = math.abs(part.CFrame.UpVector.Y)
-            local score = size.Y * vertical / math.max(0.1, size.X, size.Z)
+            local low, high = verticalBounds(part)
+            local score = (high - low) / math.max(0.1, size.X * math.abs(part.CFrame.RightVector.X) + size.Z * math.abs(part.CFrame.LookVector.X), size.X * math.abs(part.CFrame.RightVector.Z) + size.Z * math.abs(part.CFrame.LookVector.Z))
             if rank > bestRank or (rank == bestRank and score > bestScore) then
                 trunk, bestRank, bestScore = part, rank, score
             end
         end
     end
     if not trunk then return nil end
-    -- Use the middle of the trunk, rather than a fixed low-height offset.
-    return trunk.Position, trunk
+    -- Aim low in world space, independent of the part local axis.
+    local low, high = verticalBounds(trunk)
+    local y = low + math.min(1.5, (high - low) * 0.2)
+    return Vector3.new(trunk.Position.X, y, trunk.Position.Z), trunk
 end
 
 -- Client-only crosshair at the calculated target point.
@@ -964,7 +974,7 @@ hitButton.Activated:Connect(function()
                             local params = RaycastParams.new()
                             params.FilterType = Enum.RaycastFilterType.Exclude
                             params.FilterDescendantsInstances = {character}
-                            local center, visible = camera:WorldToViewportPoint(strikeTrunk.Position)
+                            local center, visible = camera:WorldToViewportPoint(point)
                             if not visible then return nil end
                             local half = strikeTrunk.Size * 0.5
                             local left, right, top, bottom = center.X, center.X, center.Y, center.Y
@@ -989,7 +999,10 @@ hitButton.Activated:Connect(function()
                             local function cast(x, y)
                                 local ray = camera:ViewportPointToRay(x, y)
                                 local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
-                                if hit and hit.Instance == strikeTrunk then return hit end
+                                if hit and hit.Instance == strikeTrunk then
+                                    local low, high = verticalBounds(strikeTrunk)
+                                    if hit.Position.Y <= low + (high - low) * 0.35 and math.abs(hit.Position.Y - point.Y) <= math.max(0.35, math.min(1, (high - low) * 0.12)) then return hit end
+                                end
                             end
                             local function midpoint(lo, hi, test)
                                 local step = math.max(1, math.ceil((hi - lo) / 100))
@@ -1016,26 +1029,21 @@ hitButton.Activated:Connect(function()
                                 end
                                 return math.floor((l + r) / 2 + 0.5), r - l
                             end
-                            -- Pick a visible row near mid-height, then center both
-                            -- axes against the actual raycast silhouette.
-                            local row, column, bestScore
-                            for _, fraction in ipairs({0.5, 0.45, 0.55, 0.4, 0.6, 0.3, 0.7}) do
-                                local y = math.floor(top + (bottom - top) * fraction + 0.5)
-                                local x, width = midpoint(left, right, function(v) return cast(v, y) end)
-                                if x then
-                                    local score = width - math.abs(fraction - 0.5) * math.max(10, right - left)
-                                    if not bestScore or score > bestScore then
-                                        column, row, bestScore = x, y, score
+                            -- Search around the projected low point, never recenter vertically.
+                            local row, column
+                            local preferred = math.floor(center.Y + 0.5)
+                            local range = math.max(2, math.min(24, math.floor((bottom - top) * 0.08)))
+                            for offset = 0, range do
+                                for _, sign in ipairs({1, -1}) do
+                                    local y = preferred + offset * sign
+                                    if y >= top and y <= bottom then
+                                        local x = midpoint(left, right, function(v) return cast(v, y) end)
+                                        if x then column, row = x, y; break end
                                     end
                                 end
+                                if column then break end
                             end
                             if not column then return nil end
-                            for _ = 1, 2 do
-                                local y = midpoint(top, bottom, function(v) return cast(column, v) end)
-                                if y then row = y end
-                                local x = midpoint(left, right, function(v) return cast(v, row) end)
-                                if x then column = x end
-                            end
                             local hit = cast(column, row)
                             return hit and hit.Position or nil
                         end
