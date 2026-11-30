@@ -1,11 +1,11 @@
--- GYAT HUB v0.34 | Local visual effects
+-- GYAT HUB v0.35 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.34"
+local VERSION = "0.35"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -533,19 +533,20 @@ local support
 local supportCharacter
 local lastGroundY
 local lastJump = 0
+local stalledSince
 local function clearSupport()
     if support then support:Destroy(); support = nil end
     lastGroundY = nil
     supportCharacter = nil
     lastJump = 0
+    stalledSince = nil
 end
 
 table.insert(connections, game:GetService("RunService").Heartbeat:Connect(function()
     if not alive then return end
     local moving = walking or approaching
-    local active = moving or hitting
-    if not active and not support then
-        lastGroundY = nil
+    if not moving then
+        if support then clearSupport() end
         return
     end
     local character = player.Character
@@ -578,7 +579,7 @@ table.insert(connections, game:GetService("RunService").Heartbeat:Connect(functi
             if support then support:Destroy(); support = nil end
             lastGroundY = ground.Position.Y
         end
-    elseif active and not support then
+    elseif moving and not support then
         local top = math.min(feetY - 0.05, lastGroundY or (feetY - 0.2))
         support = Instance.new("Part")
         support.Name = "GyatAntiVoid"
@@ -597,15 +598,23 @@ table.insert(connections, game:GetService("RunService").Heartbeat:Connect(functi
     end
 end))
 
--- Jump independently of the anti-void update. A platform can support
--- the character even when FloorMaterial is temporarily reported as Air.
+-- Jump only when horizontal movement stalls during the approach.
 table.insert(connections, game:GetService("RunService").Heartbeat:Connect(function()
-    if not alive or not (walking or approaching) then return end
+    if not alive or not (walking or approaching) then
+        stalledSince = nil
+        return
+    end
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local root = character and character:FindFirstChild("HumanoidRootPart")
     if not root or not humanoid or humanoid.Health <= 0 then return end
-    if os.clock() - lastJump < 0.35 then return end
+    local now = os.clock()
+    if flat(root.AssemblyLinearVelocity).Magnitude > 0.8 then
+        stalledSince = nil
+        return
+    end
+    stalledSince = stalledSince or now
+    if now - stalledSince < 0.12 or now - lastJump < 0.35 then return end
     local state = humanoid:GetState()
     local grounded = humanoid.FloorMaterial ~= Enum.Material.Air
         or state == Enum.HumanoidStateType.Landed
@@ -628,7 +637,8 @@ table.insert(connections, game:GetService("RunService").Heartbeat:Connect(functi
         end
     end
     if grounded then
-        lastJump = os.clock()
+        lastJump = now
+        stalledSince = nil
         humanoid.Jump = true
         humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
     end
@@ -673,14 +683,9 @@ local function finishApproach(humanoid, root, trunk, point, distance)
     local y = root.Position.Y
     if ground and ground.Normal.Y > 0.35 then
         y = ground.Position.Y + footOffset + 0.1
-        if support then support:Destroy(); support = nil end
-        lastGroundY = ground.Position.Y
-    elseif support then
-        y = support.Position.Y + support.Size.Y * 0.5 + footOffset + 0.1
-        support.CFrame = CFrame.new(goal.X, support.Position.Y, goal.Z)
-    else
-        lastGroundY = nil
     end
+    -- Never carry or recreate the travel platform during the strike.
+    clearSupport()
     local destination = Vector3.new(goal.X, y, goal.Z)
     humanoid:MoveTo(root.Position)
     root.AssemblyLinearVelocity = Vector3.zero
@@ -694,6 +699,7 @@ end
 local function stopWalk(message)
     walkToken += 1
     walking = false
+    clearSupport()
     if activeHumanoid and activeHumanoid.Parent then
         activeHumanoid.Jump = false
         local root = activeHumanoid.Parent:FindFirstChild("HumanoidRootPart")
@@ -754,6 +760,7 @@ walk.Activated:Connect(function()
     end
     walking = true
     lastJump = 0
+    stalledSince = nil
     walkToken += 1
     local token = walkToken
     activeHumanoid = humanoid
@@ -1070,6 +1077,7 @@ local function stopHit(message, keepMarker)
     hitToken += 1
     hitting = false
     approaching = false
+    clearSupport()
     if keepMarker and alive and aimBillboard and aimAttachment then
         local ring = aimBillboard:FindFirstChild("Ring")
         if ring then
@@ -1147,7 +1155,7 @@ hitButton.Activated:Connect(function()
         humanoid:MoveTo(goal)
         while valid() and stillMarked(tree) and trunk:IsDescendantOf(workspace) do
             remaining = gap()
-            walkStatus.Text = string.format("Jumping: %.1f / 20 studs", remaining)
+            walkStatus.Text = string.format("Approach: %.1f / 20 studs", remaining)
             if remaining <= TELEPORT_RANGE then
                 approaching = false
                 finishApproach(humanoid, root, trunk, point, distance)
@@ -1212,9 +1220,11 @@ hitButton.Activated:Connect(function()
                     walkStatus.Text = "Approaching green tree..."
                     approaching = true
                     lastJump = 0
+                    stalledSince = nil
                     local arrived, reason = approach(tree, point)
                     if not valid() then return end
                     approaching = false
+                    clearSupport()
                     humanoid.Jump = false
                     if not arrived and stillMarked(tree) then
                         skipped += 1
