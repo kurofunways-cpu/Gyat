@@ -1,11 +1,11 @@
--- GYAT HUB v0.24 | Local visual effects
+-- GYAT HUB v0.25 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.24"
+local VERSION = "0.25"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -779,11 +779,25 @@ local function pressAt(point, tree, trunk)
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = player.Character and {player.Character} or {}
     local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
-    if not hit or hit.Instance ~= trunk then
-        return false, "Trunk center blocked"
-    end
-    if (hit.Position - point).Magnitude > math.max(0.15, math.min(trunk.Size.X, trunk.Size.Z) * 0.15) then
-        return false, "Aim shifted from center"
+    local cameraLocal = trunk.CFrame:PointToObjectSpace(camera.CFrame.Position)
+    local half = trunk.Size * 0.5
+    local inside = math.abs(cameraLocal.X) < half.X
+        and math.abs(cameraLocal.Y) < half.Y
+        and math.abs(cameraLocal.Z) < half.Z
+    -- Roblox raycasts may not report the part containing their origin.
+    -- In the inside-camera mode, validate the camera and intended point
+    -- geometrically instead of requiring an exterior surface hit.
+    if inside then
+        local targetLocal = trunk.CFrame:PointToObjectSpace(point)
+        if math.abs(targetLocal.X) > half.X or math.abs(targetLocal.Y) > half.Y
+            or math.abs(targetLocal.Z) > half.Z then
+            return false, "Aim outside trunk"
+        end
+    else
+        if not hit or hit.Instance ~= trunk then return false, "Trunk center blocked" end
+        if (hit.Position - point).Magnitude > math.max(0.15, math.min(trunk.Size.X, trunk.Size.Z) * 0.15) then
+            return false, "Aim shifted from center"
+        end
     end
     local inset = game:GetService("GuiService"):GetGuiInset()
     local p = frame.AbsolutePosition + inset
@@ -953,108 +967,46 @@ hitButton.Activated:Connect(function()
                         task.wait(0.2)
                         if not valid() then return end
                         local strikePoint, strikeTrunk = treeBase(tree)
-                        point = strikePoint
-                        showAimMarker(tree, true)
                         local camera = workspace.CurrentCamera
-                        if point and camera and (camera.CFrame.Position - point).Magnitude > 0.01 then
-                            local oldType, oldFrame = camera.CameraType, camera.CFrame
-                            restoreAim = function()
-                                if camera.Parent then
-                                    camera.CFrame = oldFrame
-                                    camera.CameraType = oldType
-                                end
-                            end
-                            camera.CameraType = Enum.CameraType.Scriptable
-                            camera.CFrame = CFrame.lookAt(oldFrame.Position, point)
-                            task.wait(0.1)
+                        if not strikePoint or not strikeTrunk or not camera then
+                            stopHit("Trunk or camera unavailable", true)
+                            return
                         end
-                        -- Verify a real visible surface, not just an overlay inside the trunk.
-                        local function findSurface()
-                            if not camera or not strikeTrunk or not point then return nil end
-                            local params = RaycastParams.new()
-                            params.FilterType = Enum.RaycastFilterType.Exclude
-                            params.FilterDescendantsInstances = {character}
-                            local center, visible = camera:WorldToViewportPoint(point)
-                            if not visible then return nil end
-                            local half = strikeTrunk.Size * 0.5
-                            local left, right, top, bottom = center.X, center.X, center.Y, center.Y
-                            for _, sx in ipairs({-1, 1}) do
-                                for _, sy in ipairs({-1, 1}) do
-                                    for _, sz in ipairs({-1, 1}) do
-                                        local corner = strikeTrunk.CFrame:PointToWorldSpace(
-                                            Vector3.new(sx * half.X, sy * half.Y, sz * half.Z))
-                                        local p = camera:WorldToViewportPoint(corner)
-                                        if p.Z > 0 then
-                                            left, right = math.min(left, p.X), math.max(right, p.X)
-                                            top, bottom = math.min(top, p.Y), math.max(bottom, p.Y)
-                                        end
-                                    end
-                                end
+                        local oldType, oldFrame, oldFocus = camera.CameraType, camera.CFrame, camera.Focus
+                        restoreAim = function()
+                            if camera.Parent then
+                                camera.CFrame = oldFrame
+                                camera.Focus = oldFocus
+                                camera.CameraType = oldType
                             end
-                            left = math.max(0, math.floor(left) - 2)
-                            right = math.min(camera.ViewportSize.X - 1, math.ceil(right) + 2)
-                            top = math.max(0, math.floor(top) - 2)
-                            bottom = math.min(camera.ViewportSize.Y - 1, math.ceil(bottom) + 2)
-                            if right < left or bottom < top then return nil end
-                            local function cast(x, y)
-                                local ray = camera:ViewportPointToRay(x, y)
-                                local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
-                                if hit and hit.Instance == strikeTrunk then
-                                    local low, high = verticalBounds(strikeTrunk)
-                                    if hit.Position.Y <= low + (high - low) * 0.35 and math.abs(hit.Position.Y - point.Y) <= math.max(0.35, math.min(1, (high - low) * 0.12)) then return hit end
-                                end
-                            end
-                            local function midpoint(lo, hi, test)
-                                local step = math.max(1, math.ceil((hi - lo) / 100))
-                                local first, last, bestFirst, bestLast
-                                local function finishRun()
-                                    if first and (not bestFirst or last - first > bestLast - bestFirst) then
-                                        bestFirst, bestLast = first, last
-                                    end
-                                    first, last = nil, nil
-                                end
-                                for v = lo, hi, step do
-                                    if test(v) then first = first or v; last = v else finishRun() end
-                                end
-                                finishRun()
-                                if not bestFirst then return nil end
-                                local l, r = bestFirst, bestLast
-                                for v = l - 1, math.max(lo, l - step), -1 do
-                                    if not test(v) then break end
-                                    l = v
-                                end
-                                for v = r + 1, math.min(hi, r + step) do
-                                    if not test(v) then break end
-                                    r = v
-                                end
-                                return math.floor((l + r) / 2 + 0.5), r - l
-                            end
-                            -- Search around the projected low point, never recenter vertically.
-                            local row, column
-                            local preferred = math.floor(center.Y + 0.5)
-                            local range = math.max(2, math.min(24, math.floor((bottom - top) * 0.08)))
-                            for offset = 0, range do
-                                for _, sign in ipairs({1, -1}) do
-                                    local y = preferred + offset * sign
-                                    if y >= top and y <= bottom then
-                                        local x = midpoint(left, right, function(v) return cast(v, y) end)
-                                        if x then column, row = x, y; break end
-                                    end
-                                end
-                                if column then break end
-                            end
-                            if not column then return nil end
-                            local hit = cast(column, row)
-                            return hit and hit.Position or nil
                         end
-                        walkStatus.Text = "Checking aim..."
-                        local surface = findSurface()
-                        if not valid() then return end
-                        if not surface then stopHit("Trunk center not visible", true); return end
-                        point = surface
-                        -- Keep the same camera projection used for the edge scan.
+                        -- Place only the camera inside the lower trunk bounding box.
+                        local half = strikeTrunk.Size * 0.5
+                        local cf = strikeTrunk.CFrame
+                        local raw = cf:PointToObjectSpace(strikePoint)
+                        local inside = Vector3.new(
+                            math.clamp(raw.X, -half.X * 0.75, half.X * 0.75),
+                            math.clamp(raw.Y, -half.Y * 0.75, half.Y * 0.75),
+                            math.clamp(raw.Z, -half.Z * 0.75, half.Z * 0.75))
+                        local toward = cf:VectorToObjectSpace(flat(strikeTrunk.Position - root.Position))
+                        local axis = math.abs(toward.X) * half.Z >= math.abs(toward.Z) * half.X and "X" or "Z"
+                        local side = toward[axis] < 0 and -1 or 1
+                        local eyeLocal, aimLocal
+                        if axis == "X" then
+                            eyeLocal = Vector3.new(-half.X * 0.65 * side, inside.Y, inside.Z)
+                            aimLocal = Vector3.new(half.X * 0.85 * side, inside.Y, inside.Z)
+                        else
+                            eyeLocal = Vector3.new(inside.X, inside.Y, -half.Z * 0.65 * side)
+                            aimLocal = Vector3.new(inside.X, inside.Y, half.Z * 0.85 * side)
+                        end
+                        local eye = cf:PointToWorldSpace(eyeLocal)
+                        point = cf:PointToWorldSpace(aimLocal)
+                        camera.CameraType = Enum.CameraType.Scriptable
+                        camera.CFrame = CFrame.lookAt(eye, point)
+                        camera.Focus = CFrame.new(point)
+                        walkStatus.Text = "Camera inside trunk"
                         showAimMarker(tree, true, point)
-                        task.wait()
+                        task.wait(0.15)
                         if not valid() then return end
                         local function broken()
                             return not tree:IsDescendantOf(workspace)
