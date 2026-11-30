@@ -1,11 +1,11 @@
--- GYAT HUB v0.11 | Local visual effects
+-- GYAT HUB v0.12 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.11"
+local VERSION = "0.12"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -378,6 +378,7 @@ local hitting = false
 local hitToken = 0
 local hitHumanoid
 local activeHitTool
+local releaseInput
 local restoreAim
 
 local function readDistance()
@@ -614,11 +615,60 @@ local function showAimMarker(tree, striking)
     end
 end
 
+local function releaseHeldInput()
+    local release = releaseInput
+    releaseInput = nil
+    activeHitTool = nil
+    if release then
+        local ok, err = pcall(release)
+        if not ok then warn("GYAT release: " .. tostring(err)) end
+    end
+end
+
+local function pressAt(point)
+    local camera = workspace.CurrentCamera
+    if not camera or not point then return false, "No aim point" end
+    local projected, visible = camera:WorldToViewportPoint(point)
+    if not visible then return false, "Target off screen" end
+    local x, y = math.floor(projected.X + 0.5), math.floor(projected.Y + 0.5)
+    local inset = game:GetService("GuiService"):GetGuiInset()
+    local p = frame.AbsolutePosition + inset
+    local size = frame.AbsoluteSize
+    if x >= p.X and x <= p.X + size.X and y >= p.Y and y <= p.Y + size.Y then
+        return false, "Move HUD away from aim"
+    end
+    local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+    if ok and vim then
+        local down = function()
+            vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
+        end
+        local up = function()
+            vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end
+        if pcall(down) then releaseInput = up; return true, "Mouse" end
+        if UserInputService.TouchEnabled then
+            local touchId = 8731
+            local touchDown = function() vim:SendTouchEvent(touchId, 0, x, y) end
+            local touchUp = function() vim:SendTouchEvent(touchId, 2, x, y) end
+            if pcall(touchDown) then releaseInput = touchUp; return true, "Touch" end
+        end
+    end
+    if type(mouse1press) == "function" and type(mouse1release) == "function"
+        and type(mousemoveabs) == "function" then
+        local moved = pcall(mousemoveabs, x, y)
+        if moved and pcall(mouse1press) then
+            releaseInput = mouse1release
+            return true, "Executor mouse"
+        end
+    end
+    return false, "Hold input unsupported"
+end
+
 local function stopHit(message)
     hitToken += 1
     hitting = false
     clearAimMarker()
-    if activeHitTool then pcall(function() activeHitTool:Deactivate() end); activeHitTool = nil end
+    releaseHeldInput()
     if restoreAim then restoreAim(); restoreAim = nil end
     if hitHumanoid and hitHumanoid.Parent then
         local root = hitHumanoid.Parent:FindFirstChild("HumanoidRootPart")
@@ -634,6 +684,9 @@ end
 hitButton.Activated:Connect(function()
     if hitting then stopHit("Stopped"); return end
     if walking then stopWalk("Stopped") end
+    selectingGreen = false
+    greenButton.Text = "Mark tree"
+    updateStatus()
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -726,17 +779,17 @@ hitButton.Activated:Connect(function()
                                 stopHit("Tool not ready")
                                 return
                             end
+                            local pressed, method = pressAt(point)
+                            if not pressed then stopHit(method); return end
                             activeHitTool = currentTool
-                            walkStatus.Text = "Holding until tree breaks..."
-                            currentTool:Activate()
-                            -- Hold once: no repeated Activate calls or timed release.
+                            walkStatus.Text = "Holding (" .. method .. ")..."
+                            -- One input-down event, one input-up event; no auto-clicking.
                             while valid() and stillMarked(tree) and not broken()
                                 and currentTool.Parent == character do
                                 task.wait(0.1)
                             end
                             if hitToken == token and activeHitTool == currentTool then
-                                currentTool:Deactivate()
-                                activeHitTool = nil
+                                releaseHeldInput()
                             end
                             if not valid() then return end
                             if broken() then
