@@ -1,11 +1,11 @@
--- GYAT HUB v0.13 | Local visual effects
+-- GYAT HUB v0.14 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.13"
+local VERSION = "0.14"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -768,17 +768,29 @@ hitButton.Activated:Connect(function()
                                 stopHit("Tool not ready")
                                 return
                             end
+                            walkStatus.Text = "Initial tap..."
                             local pressed, method = pressAt(point)
                             if not pressed then stopHit(method); return end
                             activeHitTool = currentTool
-                            walkStatus.Text = "Holding (" .. method .. ")..."
-                            -- One input-down event, one input-up event; no auto-clicking.
-                            while valid() and stillMarked(tree) and not broken()
-                                and currentTool.Parent == character do
-                                task.wait(0.1)
-                            end
-                            if hitToken == token and activeHitTool == currentTool then
-                                releaseHeldInput()
+                            -- Keep the initial tap down for one scheduler frame.
+                            task.wait()
+                            if hitToken ~= token then return end
+                            releaseHeldInput()
+                            -- Requested gap starts after the first touch is released.
+                            task.wait(0.01)
+                            if not valid() then return end
+                            if stillMarked(tree) and not broken() and currentTool.Parent == character then
+                                pressed, method = pressAt(point)
+                                if not pressed then stopHit(method); return end
+                                activeHitTool = currentTool
+                                walkStatus.Text = "Holding (" .. method .. ")..."
+                                while valid() and stillMarked(tree) and not broken()
+                                    and currentTool.Parent == character do
+                                    task.wait(0.1)
+                                end
+                                if hitToken == token and activeHitTool == currentTool then
+                                    releaseHeldInput()
+                                end
                             end
                             if not valid() then return end
                             if broken() then
