@@ -1,11 +1,11 @@
--- GYAT HUB v0.22 | Local visual effects
+-- GYAT HUB v0.23 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.22"
+local VERSION = "0.23"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -669,8 +669,8 @@ local function treeBase(tree)
         end
     end
     if not trunk then return nil end
-    -- Horizontal center, at 20% of the trunk height from its bottom.
-    return trunk.CFrame:PointToWorldSpace(Vector3.new(0, -trunk.Size.Y * 0.30, 0)), trunk
+    -- Use the middle of the trunk, rather than a fixed low-height offset.
+    return trunk.Position, trunk
 end
 
 -- Client-only crosshair at the calculated target point.
@@ -964,62 +964,79 @@ hitButton.Activated:Connect(function()
                             local params = RaycastParams.new()
                             params.FilterType = Enum.RaycastFilterType.Exclude
                             params.FilterDescendantsInstances = {character}
-                            -- Find the visible trunk edges at the requested lower
-                            -- height, then aim midway between those edges on screen.
-                            local center, visible = camera:WorldToViewportPoint(point)
+                            local center, visible = camera:WorldToViewportPoint(strikeTrunk.Position)
                             if not visible then return nil end
                             local half = strikeTrunk.Size * 0.5
-                            local left, right = center.X, center.X
-                            for _, xSign in ipairs({-1, 1}) do
-                                for _, zSign in ipairs({-1, 1}) do
-                                    local corner = strikeTrunk.CFrame:PointToWorldSpace(
-                                        Vector3.new(xSign * half.X, -strikeTrunk.Size.Y * 0.30, zSign * half.Z))
-                                    local projected = camera:WorldToViewportPoint(corner)
-                                    if projected.Z > 0 then
-                                        left = math.min(left, projected.X)
-                                        right = math.max(right, projected.X)
+                            local left, right, top, bottom = center.X, center.X, center.Y, center.Y
+                            for _, sx in ipairs({-1, 1}) do
+                                for _, sy in ipairs({-1, 1}) do
+                                    for _, sz in ipairs({-1, 1}) do
+                                        local corner = strikeTrunk.CFrame:PointToWorldSpace(
+                                            Vector3.new(sx * half.X, sy * half.Y, sz * half.Z))
+                                        local p = camera:WorldToViewportPoint(corner)
+                                        if p.Z > 0 then
+                                            left, right = math.min(left, p.X), math.max(right, p.X)
+                                            top, bottom = math.min(top, p.Y), math.max(bottom, p.Y)
+                                        end
                                     end
                                 end
                             end
-                            local row = math.floor(center.Y + 0.5)
-                            left = math.max(0, math.floor(left) - 3)
-                            right = math.min(camera.ViewportSize.X - 1, math.ceil(right) + 3)
-                            if right < left then return nil end
-                            local function cast(x)
-                                local ray = camera:ViewportPointToRay(x, row)
+                            left = math.max(0, math.floor(left) - 2)
+                            right = math.min(camera.ViewportSize.X - 1, math.ceil(right) + 2)
+                            top = math.max(0, math.floor(top) - 2)
+                            bottom = math.min(camera.ViewportSize.Y - 1, math.ceil(bottom) + 2)
+                            if right < left or bottom < top then return nil end
+                            local function cast(x, y)
+                                local ray = camera:ViewportPointToRay(x, y)
                                 local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
                                 if hit and hit.Instance == strikeTrunk then return hit end
                             end
-                            local runs = {}
-                            local runStart, lastHit
-                            local step = math.max(1, math.ceil((right - left) / 100))
-                            for x = left, right, step do
-                                if cast(x) then
-                                    runStart = runStart or x
-                                    lastHit = x
-                                elseif runStart then
-                                    table.insert(runs, {runStart, lastHit})
-                                    runStart, lastHit = nil, nil
+                            local function midpoint(lo, hi, test)
+                                local step = math.max(1, math.ceil((hi - lo) / 100))
+                                local first, last, bestFirst, bestLast
+                                local function finishRun()
+                                    if first and (not bestFirst or last - first > bestLast - bestFirst) then
+                                        bestFirst, bestLast = first, last
+                                    end
+                                    first, last = nil, nil
+                                end
+                                for v = lo, hi, step do
+                                    if test(v) then first = first or v; last = v else finishRun() end
+                                end
+                                finishRun()
+                                if not bestFirst then return nil end
+                                local l, r = bestFirst, bestLast
+                                for v = l - 1, math.max(lo, l - step), -1 do
+                                    if not test(v) then break end
+                                    l = v
+                                end
+                                for v = r + 1, math.min(hi, r + step) do
+                                    if not test(v) then break end
+                                    r = v
+                                end
+                                return math.floor((l + r) / 2 + 0.5), r - l
+                            end
+                            -- Pick a visible row near mid-height, then center both
+                            -- axes against the actual raycast silhouette.
+                            local row, column, bestScore
+                            for _, fraction in ipairs({0.5, 0.45, 0.55, 0.4, 0.6, 0.3, 0.7}) do
+                                local y = math.floor(top + (bottom - top) * fraction + 0.5)
+                                local x, width = midpoint(left, right, function(v) return cast(v, y) end)
+                                if x then
+                                    local score = width - math.abs(fraction - 0.5) * math.max(10, right - left)
+                                    if not bestScore or score > bestScore then
+                                        column, row, bestScore = x, y, score
+                                    end
                                 end
                             end
-                            if runStart then table.insert(runs, {runStart, lastHit}) end
-                            local best, bestWidth = nil, -1
-                            for _, run in ipairs(runs) do
-                                local width = run[2] - run[1]
-                                if width > bestWidth then best, bestWidth = run, width end
+                            if not column then return nil end
+                            for _ = 1, 2 do
+                                local y = midpoint(top, bottom, function(v) return cast(column, v) end)
+                                if y then row = y end
+                                local x = midpoint(left, right, function(v) return cast(v, row) end)
+                                if x then column = x end
                             end
-                            if not best then return nil end
-                            -- Refine each edge to individual pixels.
-                            local l, r = best[1], best[2]
-                            for x = l - 1, math.max(left, l - step), -1 do
-                                if not cast(x) then break end
-                                l = x
-                            end
-                            for x = r + 1, math.min(right, r + step) do
-                                if not cast(x) then break end
-                                r = x
-                            end
-                            local hit = cast(math.floor((l + r) / 2 + 0.5))
+                            local hit = cast(column, row)
                             return hit and hit.Position or nil
                         end
                         walkStatus.Text = "Checking aim..."
