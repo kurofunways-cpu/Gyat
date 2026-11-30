@@ -1,11 +1,11 @@
--- GYAT HUB v0.35 | Local visual effects
+-- GYAT HUB v0.36 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.35"
+local VERSION = "0.36"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -1240,8 +1240,15 @@ hitButton.Activated:Connect(function()
                         local currentTool = chosenTool()
                         if not currentTool then walkStatus.Text = "Waiting for tool"; task.wait(1); continue end
                         humanoid:EquipTool(currentTool)
-                        task.wait(0.2)
-                        if not valid() then return end
+                        local equipUntil = os.clock() + 2
+                        repeat
+                            task.wait(0.05)
+                            if not valid() then return end
+                            if currentTool.Parent == character and currentTool.Enabled then break end
+                            if currentTool.Parent ~= character and currentTool.Parent == player:FindFirstChildOfClass("Backpack") then
+                                humanoid:EquipTool(currentTool)
+                            end
+                        until os.clock() >= equipUntil
                         local strikePoint, strikeTrunk = treeBase(tree)
                         local camera = workspace.CurrentCamera
                         if not strikePoint or not strikeTrunk or not camera then
@@ -1285,6 +1292,8 @@ hitButton.Activated:Connect(function()
                                 local hit = workspace:Raycast(eye, delta.Unit * (delta.Magnitude + 0.6), worldParams)
                                 if not hit or not belongs(hit.Instance) then return false end
                                 if expected and hit.Instance ~= expected then return false end
+                                -- Reject a camera too close to the near clipping plane.
+                                if (hit.Position - eye).Magnitude < 0.35 then return false end
                                 strikeTrunk = hit.Instance
                                 point = hit.Position
                                 camera.CFrame = CFrame.lookAt(eye, point)
@@ -1315,7 +1324,16 @@ hitButton.Activated:Connect(function()
                             for _, part in ipairs(parts) do
                                 local low, high = verticalBounds(part)
                                 local extent = part.Size.Magnitude + 3
-                                local heights = {math.min(1.5 / math.max(high-low,0.01),0.25),0.35,0.5,0.65}
+                                local heights = {math.min(1.5 / math.max(high-low,0.01),0.25),0.12,0.2,0.35,0.5,0.65,0.8}
+                                onlyTree.FilterDescendantsInstances = {part}
+                                -- Try from the player's actual side first; this also
+                                -- handles meshes whose bounding-box center is empty.
+                                for _, fraction in ipairs(heights) do
+                                    local target = Vector3.new(part.Position.X, low+(high-low)*fraction, part.Position.Z)
+                                    local head = character:FindFirstChild("Head")
+                                    if head and accept(head.Position, target, nil) then return true end
+                                    if accept(oldFrame.Position, target, nil) then return true end
+                                end
                                 for _, fraction in ipairs(heights) do
                                     local target = Vector3.new(part.Position.X, low+(high-low)*fraction, part.Position.Z)
                                     -- Isolate geometry only to locate the real surface;
@@ -1333,12 +1351,21 @@ hitButton.Activated:Connect(function()
                             return false
                         end
                         walkStatus.Text = "Finding visible trunk..."
-                        if not aimOutside(false) then
+                        local foundSurface = false
+                        for attempt = 1, 3 do
+                            if not valid() then return end
+                            if not stillMarked(tree) then break end
+                            walkStatus.Text = string.format("Finding trunk: %d/3", attempt)
+                            if aimOutside(attempt > 1) then foundSurface = true; break end
+                            task.wait(0.2)
+                        end
+                        if not foundSurface then
                             skipped += 1
                             lastBlocked = "No surface: " .. strikeTrunk.Name
-                            cooldown[tree] = os.clock() + 2
+                            cooldown[tree] = os.clock() + 3
                             walkStatus.Text = lastBlocked
                             if restoreAim then restoreAim(); restoreAim = nil end
+                            task.wait(0.75)
                             clearAimMarker()
                             continue
                         end
@@ -1417,22 +1444,26 @@ hitButton.Activated:Connect(function()
                             end
                             local failure = attemptTouch(false)
                             if not valid() then return end
-                            if failure and stillMarked(tree) and not broken() and currentTool.Parent == character then
-                                walkStatus.Text = "Retry: another angle"
-                                if not aimOutside(true) then
-                                    skipped += 1
-                                    lastBlocked = failure .. " / blocked"
-                                    cooldown[tree] = os.clock() + 2
-                                    if restoreAim then restoreAim(); restoreAim = nil end
-                                    clearAimMarker()
-                                    continue
+                            for retryIndex = 1, 3 do
+                                if not failure or not stillMarked(tree) or broken() then break end
+                                if currentTool.Parent ~= character then
+                                    humanoid:EquipTool(currentTool)
+                                    task.wait(0.2)
                                 end
-                                task.wait(0.15)
                                 if not valid() then return end
-                                if stillMarked(tree) and not broken() then
-                                    failure = attemptTouch(true)
+                                if currentTool.Parent ~= character then break end
+                                walkStatus.Text = "Retry: another angle"
+                                if aimOutside(true) then
+                                    task.wait(0.15)
+                                    if not valid() then return end
+                                    if stillMarked(tree) and not broken() then
+                                        failure = attemptTouch(true)
+                                    else
+                                        failure = nil
+                                    end
                                 else
-                                    failure = nil
+                                    lastBlocked = failure .. " / blocked"
+                                    task.wait(0.25)
                                 end
                             end
                             if not valid() then return end
