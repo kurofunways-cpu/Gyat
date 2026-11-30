@@ -1,18 +1,18 @@
--- GYAT HUB v0.7 | Local visual effects
+-- GYAT HUB v0.8 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.7"
+local VERSION = "0.8"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
 if previous then previous:Destroy() end
 
 local CONFIG_FILE = "GyatHubSettings.json"
-local defaults = {distance = 8, red = true, green = false, minimized = false}
+local defaults = {distance = 8, minimized = false}
 local session = shared
 if type(getgenv) == "function" then
     local ok, env = pcall(getgenv)
@@ -28,7 +28,7 @@ if type(saved) ~= "table" and type(readfile) == "function" then
 end
 local settings = table.clone(defaults)
 if type(saved) == "table" then
-    for _, key in ipairs({"red", "green", "minimized"}) do
+    for _, key in ipairs({"minimized"}) do
         if type(saved[key]) == "boolean" then settings[key] = saved[key] end
     end
     if type(saved.distance) == "number" and saved.distance == saved.distance then
@@ -56,7 +56,7 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-local WIDTH, HEIGHT, HEADER = 182, 220, 30
+local WIDTH, HEIGHT, HEADER = 182, 162, 30
 frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
 frame.Position = UDim2.new(1, -WIDTH - 8, 0.2, 0)
 frame.ClipsDescendants = true
@@ -102,23 +102,21 @@ local title = label("GYAT v" .. VERSION, 4, 13, Color3.fromRGB(240, 240, 245))
 title.Size = UDim2.new(1, -64, 0, 24)
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Active = true
-local toggle = button("Red Trees", 32)
-local greenButton = button("Green: OFF", 32)
-local refresh = button("Refresh trees", 62)
-local update = button("Update Script", 62)
-for _, item in ipairs({toggle, greenButton, refresh, update}) do
+local greenButton = button("Mark tree green", 32)
+local update = button("Update Script", 32)
+for _, item in ipairs({greenButton, update}) do
     item.Size = UDim2.fromOffset(82, 27)
     item.TextSize = 10
 end
-greenButton.Position = UDim2.fromOffset(94, 32)
-update.Position = UDim2.fromOffset(94, 62)
-local walk = button("Walk to nearest tree", 92)
-local distanceLabel = label("Distance (studs)", 122, 11, Color3.fromRGB(180, 184, 196))
+greenButton.BackgroundColor3 = Color3.fromRGB(30, 116, 63)
+update.Position = UDim2.fromOffset(94, 32)
+local walk = button("Walk to nearest tree", 62)
+local distanceLabel = label("Distance (studs)", 92, 11, Color3.fromRGB(180, 184, 196))
 distanceLabel.Size = UDim2.new(1, -65, 0, 25)
 distanceLabel.TextXAlignment = Enum.TextXAlignment.Left
 local distanceBox = Instance.new("TextBox")
 distanceBox.Size = UDim2.fromOffset(48, 25)
-distanceBox.Position = UDim2.new(1, -54, 0, 122)
+distanceBox.Position = UDim2.new(1, -54, 0, 92)
 distanceBox.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
 distanceBox.TextColor3 = Color3.new(1, 1, 1)
 distanceBox.Font = Enum.Font.GothamBold
@@ -127,9 +125,8 @@ distanceBox.Text = tostring(settings.distance)
 distanceBox.ClearTextOnFocus = false
 distanceBox.Parent = frame
 round(distanceBox, 8)
-local selectionStatus = label("Tap a tree to select", 150, 10, Color3.fromRGB(180, 184, 196))
-local walkStatus = label("Ready", 170, 10, Color3.fromRGB(180, 184, 196))
-local status = label("", 190, 10, Color3.fromRGB(180, 184, 196))
+local selectionStatus = label("0 trees marked green", 118, 10, Color3.fromRGB(180, 184, 196))
+local walkStatus = label("Ready", 138, 10, Color3.fromRGB(180, 184, 196))
 
 local close = Instance.new("TextButton")
 close.Size = UDim2.fromOffset(24, 24)
@@ -142,9 +139,12 @@ close.Parent = frame
 
 local RED = Color3.fromRGB(255, 0, 0)
 local GREEN = Color3.fromRGB(0, 255, 0)
-local enabled = settings.red
-local greenEnabled = settings.green
-local selectedTree = nil
+local selectingGreen = false
+if session.GyatMarkedWorkspace ~= workspace or type(session.GyatMarkedTrees) ~= "table" then
+    session.GyatMarkedWorkspace = workspace
+    session.GyatMarkedTrees = setmetatable({}, {__mode = "k"})
+end
+local markedTrees = session.GyatMarkedTrees
 local originals = setmetatable({}, { __mode = "k" })
 local connections = {}
 local alive = true
@@ -161,7 +161,7 @@ minimize.Text = "-"
 minimize.Parent = frame
 round(minimize, 6)
 
-local body = {toggle, greenButton, refresh, update, walk, distanceLabel, distanceBox, selectionStatus, walkStatus, status}
+local body = {greenButton, update, walk, distanceLabel, distanceBox, selectionStatus, walkStatus}
 local function clampPosition(x, y)
     local viewport = gui.AbsoluteSize
     if viewport.X <= 0 or viewport.Y <= 0 then return end
@@ -178,8 +178,13 @@ local function applyMinimized()
     minimize.Text = minimized and "+" or "-"
 end
 local function savePosition()
-    local p = frame.AbsolutePosition - gui.AbsolutePosition
-    settings.x, settings.y = p.X, p.Y
+    local viewport = gui.AbsoluteSize
+    if viewport.X > 0 and viewport.Y > 0 then
+        local p = frame.Position
+        local x = p.X.Scale * viewport.X + p.X.Offset
+        local y = p.Y.Scale * viewport.Y + p.Y.Offset
+        settings.x, settings.y = x, y
+    end
     saveSettings()
 end
 applyMinimized()
@@ -264,19 +269,8 @@ local function paint(object)
     if not object:IsA("BasePart") then return end
     local root = treeRoot(object)
     if not root then return end
-    local color
-    if greenEnabled and selectedTree and (object == selectedTree or object:IsDescendantOf(selectedTree)) then
-        color = GREEN
-    elseif enabled then
-        color = RED
-    end
-    if color then
-        if originals[object] == nil then originals[object] = object.Color end
-        object.Color = color
-    elseif originals[object] ~= nil then
-        object.Color = originals[object]
-        originals[object] = nil
-    end
+    if originals[object] == nil then originals[object] = object.Color end
+    object.Color = markedTrees[root] and GREEN or RED
 end
 
 local function restore()
@@ -288,12 +282,10 @@ end
 
 local function updateStatus()
     local count = 0
-    for _ in pairs(originals) do count += 1 end
-    toggle.Text = "Red Trees: " .. (enabled and "ON" or "OFF")
-    toggle.BackgroundColor3 = enabled and Color3.fromRGB(158, 37, 48) or Color3.fromRGB(49, 51, 61)
-    greenButton.Text = "Green: " .. (greenEnabled and "ON" or "OFF")
-    greenButton.BackgroundColor3 = greenEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
-    status.Text = tostring(count) .. " parts colored"
+    for tree in pairs(markedTrees) do
+        if tree:IsDescendantOf(workspace) then count += 1 end
+    end
+    selectionStatus.Text = selectingGreen and "Tap a tree in the world" or (tostring(count) .. " trees marked green")
 end
 
 local function queueStatus()
@@ -306,43 +298,45 @@ local function queueStatus()
 end
 
 local function scan()
-    if enabled or greenEnabled or next(originals) then
-        for _, object in ipairs(workspace:GetDescendants()) do paint(object) end
-    end
+    for _, object in ipairs(workspace:GetDescendants()) do paint(object) end
     updateStatus()
 end
 
 local function selectTree(object)
     local tree = object and treeRoot(object)
     if not tree then return false end
-    selectedTree = tree
-    selectionStatus.Text = "Selected: " .. tree.Name
-    selectionStatus.TextTruncate = Enum.TextTruncate.AtEnd
-    scan()
+    markedTrees[tree] = true
+    selectingGreen = false
+    greenButton.Text = "Mark tree green"
+    greenButton.BackgroundColor3 = Color3.fromRGB(30, 116, 63)
+    paint(tree)
+    for _, child in ipairs(tree:GetDescendants()) do paint(child) end
+    updateStatus()
     return true
 end
 
 local function selectAt(position)
+    if not selectingGreen then return end
     local camera = workspace.CurrentCamera
     if not camera then return end
     local ray = camera:ScreenPointToRay(position.X, position.Y)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = player.Character and {player.Character} or {}
-    local hit = workspace:Raycast(ray.Origin, ray.Direction * 1500, params)
+    local hit = workspace:Raycast(ray.Origin, ray.Direction * 15000, params)
     if hit then selectTree(hit.Instance) end
 end
 table.insert(connections, UserInputService.TouchTapInWorld:Connect(function(position, processed)
-    if not processed and alive then selectAt(position) end
+    if not processed and alive and selectingGreen then selectAt(position) end
 end))
 table.insert(connections, UserInputService.InputBegan:Connect(function(input, processed)
-    if not processed and alive and input.UserInputType == Enum.UserInputType.MouseButton1 then
+    if not processed and alive and selectingGreen and input.UserInputType == Enum.UserInputType.MouseButton1 then
         selectAt(input.Position)
     end
 end))
 
 table.insert(connections, workspace.DescendantAdded:Connect(function(object)
-    if enabled or greenEnabled then
+    if object:IsA("BasePart") then
         paint(object)
         queueStatus()
     end
@@ -359,22 +353,13 @@ end))
 
 for _, tag in ipairs({"Tree", "Trees"}) do
     table.insert(connections, CollectionService:GetInstanceAddedSignal(tag):Connect(function(object)
-        if (enabled or greenEnabled) and object:IsDescendantOf(workspace) then
+        if object:IsDescendantOf(workspace) then
             paint(object)
             for _, child in ipairs(object:GetDescendants()) do paint(child) end
             queueStatus()
         end
     end))
 end
-
-toggle.Activated:Connect(function()
-    enabled = not enabled
-    settings.red = enabled
-    saveSettings()
-    scan()
-end)
-refresh.Activated:Connect(scan)
-
 
 local stopDistance = settings.distance
 local walking = false
@@ -426,21 +411,10 @@ local function nearestTree(position)
 end
 
 greenButton.Activated:Connect(function()
-    if greenEnabled then
-        greenEnabled = false
-    else
-        if not selectedTree or not selectedTree:IsDescendantOf(workspace) then
-            local character = player.Character
-            local root = character and character:FindFirstChild("HumanoidRootPart")
-            local target = root and nearestTree(root.Position)
-            if not target then selectionStatus.Text = "No tree found"; return end
-            selectTree(target)
-        end
-        greenEnabled = true
-    end
-    settings.green = greenEnabled
-    saveSettings()
-    scan()
+    selectingGreen = true
+    greenButton.Text = "Tap a tree..."
+    greenButton.BackgroundColor3 = Color3.fromRGB(45, 145, 80)
+    updateStatus()
 end)
 
 walk.Activated:Connect(function()
@@ -455,7 +429,6 @@ walk.Activated:Connect(function()
     local distance = readDistance()
     local target = nearestTree(root.Position)
     if not target then walkStatus.Text = "No tree found"; return end
-    selectTree(target)
     local offset = flat(root.Position - target.Position)
     if offset.Magnitude <= distance + 0.5 then
         walkStatus.Text = "Already in range"
@@ -583,7 +556,11 @@ update.Activated:Connect(function()
         end)
     end
 end)
-close.Activated:Connect(function() gui:Destroy() end)
+close.Activated:Connect(function()
+    readDistance()
+    savePosition()
+    gui:Destroy()
+end)
 
 gui.Destroying:Connect(function()
     saveSettings()
