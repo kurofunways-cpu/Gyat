@@ -1,11 +1,11 @@
--- GYAT HUB v0.20 | Local visual effects
+-- GYAT HUB v0.21 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.20"
+local VERSION = "0.21"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -157,7 +157,10 @@ local selectingGreen = false
 if session.GyatMarkedWorkspace ~= workspace or type(session.GyatMarkedTrees) ~= "table" then
     session.GyatMarkedWorkspace = workspace
     session.GyatMarkedTrees = {}
+    session.GyatMarkedSpots = {}
 end
+if type(session.GyatMarkedSpots) ~= "table" then session.GyatMarkedSpots = {} end
+local markedSpots = session.GyatMarkedSpots
 local oldMarks = session.GyatMarkedTrees
 local markedTrees = {}
 session.GyatMarkedTrees = markedTrees
@@ -295,11 +298,66 @@ local function hasTreeParts(tree)
     return tree:FindFirstChildWhichIsA("BasePart", true) ~= nil
 end
 
+-- Keep a mark by spawn position as well as by live instance.
+local treeSpots = setmetatable({}, {__mode = "k"})
+local function spawnPosition(tree)
+    if tree:IsA("Model") then return tree:GetPivot().Position end
+    if tree:IsA("BasePart") then return tree.Position end
+end
+local function findSpot(tree)
+    local pos = spawnPosition(tree)
+    if not pos then return nil end
+    local best, bestDistance = nil, 3
+    for _, spot in ipairs(markedSpots) do
+        local delta = pos - spot.position
+        local distance = Vector3.new(delta.X, 0, delta.Z).Magnitude
+        if distance <= bestDistance and math.abs(delta.Y) <= 8 then
+            best, bestDistance = spot, distance
+        end
+    end
+    return best
+end
+local function rememberTree(tree)
+    local spot = findSpot(tree)
+    if not spot then
+        local pos = spawnPosition(tree)
+        if not pos then return end
+        spot = {position = pos}
+        table.insert(markedSpots, spot)
+    end
+    treeSpots[tree] = spot
+    markedTrees[tree] = true
+end
+local function recoverTree(tree)
+    if markedTrees[tree] then return true end
+    local spot = findSpot(tree)
+    if not spot then return false end
+    for liveTree, liveSpot in pairs(treeSpots) do
+        if liveSpot == spot and liveTree ~= tree and markedTrees[liveTree]
+            and liveTree:IsDescendantOf(workspace) then return false end
+    end
+    treeSpots[tree] = spot
+    markedTrees[tree] = true
+    return true
+end
+local function forgetTree(tree)
+    local spot = treeSpots[tree] or findSpot(tree)
+    if spot then
+        for i = #markedSpots, 1, -1 do
+            if markedSpots[i] == spot then table.remove(markedSpots, i) end
+        end
+        for other, otherSpot in pairs(treeSpots) do
+            if otherSpot == spot then markedTrees[other] = nil; treeSpots[other] = nil end
+        end
+    end
+    markedTrees[tree] = nil
+end
+
 for tree in pairs(oldMarks) do
     if hasTreeParts(tree) then
         local part = tree:IsA("BasePart") and tree or tree:FindFirstChildWhichIsA("BasePart", true)
         local canonical = treeRoot(part) or tree
-        if hasTreeParts(canonical) then markedTrees[canonical] = true end
+        if hasTreeParts(canonical) then rememberTree(canonical) end
     end
 end
 oldMarks = nil
@@ -313,7 +371,7 @@ local function paint(object)
     local root = treeRoot(object)
     if not root then return end
     if originals[object] == nil then originals[object] = object.Color end
-    object.Color = markedTrees[root] and GREEN or RED
+    object.Color = recoverTree(root) and GREEN or RED
 end
 
 local function restore()
@@ -351,7 +409,7 @@ local function selectTree(object)
         selectionStatus.Text = "Tree not identified"
         return false
     end
-    markedTrees[tree] = not markedTrees[tree] and true or nil
+    if recoverTree(tree) then forgetTree(tree) else rememberTree(tree) end
     selectingGreen = false
     greenButton.Text = "Mark tree"
     greenButton.BackgroundColor3 = Color3.fromRGB(30, 116, 63)
@@ -383,6 +441,9 @@ table.insert(connections, workspace.DescendantAdded:Connect(function(object)
     if object:IsA("BasePart") then
         paint(object)
         queueStatus()
+        task.defer(function()
+            if alive and object:IsDescendantOf(workspace) then paint(object); queueStatus() end
+        end)
     end
 end))
 
@@ -997,7 +1058,8 @@ hitButton.Activated:Connect(function()
                             if not valid() then return end
                             if broken() then
                                 count += 1
-                                markedTrees[tree] = nil
+                                -- The spawn mark survives cutting; only the live target is removed.
+                                if not hasTreeParts(tree) then markedTrees[tree] = nil end
                                 updateStatus()
                             elseif currentTool.Parent ~= character then
                                 stopHit("Tool unequipped")
