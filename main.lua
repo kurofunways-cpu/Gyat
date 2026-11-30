@@ -1,11 +1,11 @@
--- GYAT HUB v0.25 | Local visual effects
+-- GYAT HUB v0.26 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.25"
+local VERSION = "0.26"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -1008,6 +1008,27 @@ hitButton.Activated:Connect(function()
                         showAimMarker(tree, true, point)
                         task.wait(0.15)
                         if not valid() then return end
+                        local function aimOutside()
+                            local center, trunk = treeBase(tree)
+                            if not center or trunk ~= strikeTrunk then return false end
+                            local direction = flat(root.Position - center)
+                            if direction.Magnitude < 0.01 then direction = flat(-oldFrame.LookVector) end
+                            if direction.Magnitude < 0.01 then direction = Vector3.new(1, 0, 0) end
+                            direction = direction.Unit
+                            local params = RaycastParams.new()
+                            params.FilterType = Enum.RaycastFilterType.Exclude
+                            params.FilterDescendantsInstances = {character}
+                            local reach = strikeTrunk.Size.Magnitude + 2
+                            local origin = center + direction * reach
+                            local hit = workspace:Raycast(origin, -direction * (reach + 1), params)
+                            if not hit or hit.Instance ~= strikeTrunk then return false end
+                            point = hit.Position
+                            local eye = point + direction * 1.5
+                            camera.CFrame = CFrame.lookAt(eye, point)
+                            camera.Focus = CFrame.new(point)
+                            showAimMarker(tree, true, point)
+                            return true
+                        end
                         local function broken()
                             return not tree:IsDescendantOf(workspace)
                                 or not strikeTrunk
@@ -1027,48 +1048,71 @@ hitButton.Activated:Connect(function()
                                 stopHit("Tool not ready", true)
                                 return
                             end
-                            walkStatus.Text = "Initial tap..."
-                            local pressed, method = pressAt(point, tree, strikeTrunk)
-                            if not pressed then stopHit(method, true); return end
-                            activeHitTool = currentTool
-                            -- Allow the touch begin to be processed before releasing.
-                            task.wait(0.06)
-                            if hitToken ~= token then return end
-                            releaseHeldInput()
-                            -- Requested gap starts after the first touch is released.
-                            task.wait(0.01)
-                            if not valid() then return end
-                            if stillMarked(tree) and not broken() and currentTool.Parent == character then
-                                pressed, method = pressAt(point, tree, strikeTrunk)
-                                if not pressed then stopHit(method, true); return end
+                            local function attemptTouch(retry)
+                                walkStatus.Text = retry and "Retry: initial tap" or "Initial tap..."
+                                local pressed, method = pressAt(point, tree, strikeTrunk)
+                                if not pressed then return method end
                                 activeHitTool = currentTool
-                                walkStatus.Text = "Touch sent; checking..."
+                                task.wait(0.06)
+                                if hitToken ~= token then return nil end
+                                releaseHeldInput()
+                                task.wait(0.01)
+                                if not valid() or not stillMarked(tree) or broken() then return nil end
+                                if currentTool.Parent ~= character then return "Tool unequipped" end
+                                pressed, method = pressAt(point, tree, strikeTrunk)
+                                if not pressed then return method end
+                                activeHitTool = currentTool
                                 local started = os.clock()
                                 local confirmed = false
+                                local failure
+                                walkStatus.Text = "Touch sent; checking..."
                                 while valid() and stillMarked(tree) and not broken()
                                     and currentTool.Parent == character do
                                     local state = touchObserved
+                                    local elapsed = os.clock() - started
                                     if state and state.ended then
-                                        stopHit("Touch released early", true)
-                                        return
-                                    end
-                                    if state and state.started and not state.processed then
+                                        failure = "Touch released early"
+                                        break
+                                    elseif state and state.started and state.processed then
+                                        failure = "Touch consumed by UI"
+                                        break
+                                    elseif state and state.started then
                                         if not confirmed then
                                             confirmed = true
                                             showAimMarker(tree, "confirmed", point)
                                         end
-                                        walkStatus.Text = os.clock() - started >= 8 and "Held; tree not broken" or "Touch held (confirmed)"
-                                    elseif state and state.started and state.processed then
-                                        walkStatus.Text = "Touch consumed by UI"
-                                    elseif os.clock() - started >= 1 then
+                                        walkStatus.Text = elapsed >= 8 and "Held; tree not broken" or "Touch held (confirmed)"
+                                    elseif elapsed >= 4 then
                                         walkStatus.Text = "No touch event detected"
+                                    end
+                                    if not retry and elapsed >= 8 then
+                                        failure = "Inside camera: no break"
+                                        break
+                                    end
+                                    if retry and not confirmed and elapsed >= 8 then
+                                        failure = "No touch event detected"
+                                        break
                                     end
                                     task.wait(0.1)
                                 end
-                                if hitToken == token and activeHitTool == currentTool then
-                                    releaseHeldInput()
+                                if hitToken == token and activeHitTool == currentTool then releaseHeldInput() end
+                                return failure
+                            end
+                            local failure = attemptTouch(false)
+                            if not valid() then return end
+                            if failure and stillMarked(tree) and not broken() and currentTool.Parent == character then
+                                walkStatus.Text = "Retry: outside trunk"
+                                if not aimOutside() then stopHit(failure .. " / outside blocked", true); return end
+                                task.wait(0.15)
+                                if not valid() then return end
+                                if stillMarked(tree) and not broken() then
+                                    failure = attemptTouch(true)
+                                else
+                                    failure = nil
                                 end
                             end
+                            if not valid() then return end
+                            if failure and not broken() then stopHit(failure, true); return end
                             if not valid() then return end
                             if broken() then
                                 count += 1
