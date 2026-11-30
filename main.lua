@@ -1,11 +1,11 @@
--- GYAT HUB v0.12 | Local visual effects
+-- GYAT HUB v0.13 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.12"
+local VERSION = "0.13"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -638,30 +638,19 @@ local function pressAt(point)
         return false, "Move HUD away from aim"
     end
     local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
-    if ok and vim then
-        local down = function()
-            vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
-        end
-        local up = function()
-            vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
-        end
-        if pcall(down) then releaseInput = up; return true, "Mouse" end
-        if UserInputService.TouchEnabled then
-            local touchId = 8731
-            local touchDown = function() vim:SendTouchEvent(touchId, 0, x, y) end
-            local touchUp = function() vim:SendTouchEvent(touchId, 2, x, y) end
-            if pcall(touchDown) then releaseInput = touchUp; return true, "Touch" end
-        end
+    if not ok or not vim then return false, "Touch input unsupported" end
+    local touchId = 8731
+    local pressed, err = pcall(function()
+        vim:SendTouchEvent(touchId, 0, x, y)
+    end)
+    if not pressed then
+        warn("GYAT touch begin: " .. tostring(err))
+        return false, "Touch input unsupported"
     end
-    if type(mouse1press) == "function" and type(mouse1release) == "function"
-        and type(mousemoveabs) == "function" then
-        local moved = pcall(mousemoveabs, x, y)
-        if moved and pcall(mouse1press) then
-            releaseInput = mouse1release
-            return true, "Executor mouse"
-        end
+    releaseInput = function()
+        vim:SendTouchEvent(touchId, 2, x, y)
     end
-    return false, "Hold input unsupported"
+    return true, "Touch"
 end
 
 local function stopHit(message)
