@@ -1,11 +1,11 @@
--- GYAT HUB v0.36 | Local visual effects
+-- GYAT HUB v0.37 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.36"
+local VERSION = "0.37"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -1057,6 +1057,7 @@ local function treeHealth(tree, trunk)
 end
 
 local healthSeen = setmetatable({}, {__mode = "k"})
+local damageSeen = setmetatable({}, {__mode = "k"})
 local function treeDead(tree)
     if not tree:IsDescendantOf(workspace) or not hasTreeParts(tree) then return true end
     if tree:GetAttribute("Broken") == true or tree:GetAttribute("Destroyed") == true then return true end
@@ -1064,6 +1065,10 @@ local function treeDead(tree)
     local hp, source, key = treeHealth(tree, trunk)
     if hp == nil then return false end
     if hp > 0 then
+        local seen = healthSeen[tree]
+        if not seen or seen.source ~= source or seen.key ~= key then
+            damageSeen[tree] = nil
+        end
         healthSeen[tree] = {source = source, key = key}
         return false
     end
@@ -1071,6 +1076,7 @@ local function treeDead(tree)
     -- A zero read before any positive health may be a default or
     -- unrelated field, rather than evidence of a destroyed tree.
     return hp <= 0 and seen ~= nil and seen.source == source and seen.key == key
+        and damageSeen[tree] == source
 end
 
 local function stopHit(message, keepMarker)
@@ -1176,6 +1182,8 @@ hitButton.Activated:Connect(function()
         local count, skipped = 0, 0
         local lastBlocked
         local cooldown = setmetatable({}, {__mode = "k"})
+        local preferredTree
+        local consecutiveRetries = 0
         local ok, err = pcall(function()
             while valid() do
                 table.clear(targets)
@@ -1212,7 +1220,14 @@ hitButton.Activated:Connect(function()
                     local d = point and flat(root.Position - point).Magnitude or math.huge
                     if d < best then index, best = i, d end
                 end
+                if preferredTree and consecutiveRetries < 3 then
+                    for i, candidate in ipairs(targets) do
+                        if candidate == preferredTree then index = i; break end
+                    end
+                end
                 local tree = table.remove(targets, index)
+                if tree ~= preferredTree then consecutiveRetries = 0 end
+                preferredTree = tree
                 cooldown[tree] = os.clock() + 2
                 local point = stillMarked(tree) and treeBase(tree)
                 if point then
@@ -1405,23 +1420,40 @@ hitButton.Activated:Connect(function()
                                 local started = os.clock()
                                 local confirmed = false
                                 local failure
-                                local lastHP = treeHealth(tree, strikeTrunk)
+                                local lastHP, lastSource, lastKey = treeHealth(tree, strikeTrunk)
                                 local lastDamage = os.clock()
+                                local hadDamage = false
+                                local restarts = 0
                                 walkStatus.Text = "Touch sent; checking..."
                                 while valid() and stillMarked(tree) and not broken()
                                     and currentTool.Parent == character do
                                     local state = touchObserved
                                     local elapsed = os.clock() - started
                                     if not strikeTrunk:IsDescendantOf(workspace) then failure = "Trunk changed"; break end
-                                    local hp = treeHealth(tree, strikeTrunk)
-                                    if hp ~= nil and (lastHP == nil or hp < lastHP) then lastDamage = os.clock() end
-                                    lastHP = hp or lastHP
+                                    local hp, source, key = treeHealth(tree, strikeTrunk)
+                                    if hp ~= nil and lastHP ~= nil and source == lastSource and key == lastKey and hp < lastHP then
+                                        lastDamage = os.clock()
+                                        hadDamage = true
+                                        damageSeen[tree] = source
+                                        restarts = 0
+                                        if hp <= 0 and broken() then break end
+                                    end
+                                    if hp ~= nil then lastHP, lastSource, lastKey = hp, source, key end
                                     if state and state.ended then
-                                        failure = "Touch released early"
-                                        break
+                                        -- Renew an unexpectedly released finger at the same point.
+                                        releaseHeldInput()
+                                        task.wait(0.01)
+                                        if not valid() or not stillMarked(tree) or broken() then return nil end
+                                        restarts += 1
+                                        if restarts > 3 then failure = "Touch repeatedly released"; break end
+                                        pressed, method = pressAt(point, tree, strikeTrunk)
+                                        if not pressed then failure = method; break end
+                                        activeHitTool = currentTool
+                                        confirmed = false
+                                        walkStatus.Text = "Resuming touch..."
                                     elseif state and state.started and state.processed then
-                                        failure = "Touch consumed by UI"
-                                        break
+                                        -- UI flags alone are not proof of failure if damage continues.
+                                        if not hadDamage and elapsed >= 2 then failure = "Touch consumed by UI"; break end
                                     elseif state and state.started then
                                         if not confirmed then
                                             confirmed = true
@@ -1435,11 +1467,14 @@ hitButton.Activated:Connect(function()
                                     end
                                     if hp ~= nil and (hp > 0 or healthSeen[tree]) then
                                         walkStatus.Text = string.format("Tree HP: %g", hp)
-                                        if os.clock() - lastDamage >= 12 then failure = "HP unchanged"; break end
+                                        if hadDamage and os.clock() - lastDamage >= 12 then failure = "HP unchanged"; break end
                                     end
                                     task.wait(0.1)
                                 end
                                 if hitToken == token and activeHitTool == currentTool then releaseHeldInput() end
+                                if valid() and stillMarked(tree) and not broken() and currentTool.Parent ~= character then
+                                    return "Tool unequipped"
+                                end
                                 return failure
                             end
                             local failure = attemptTouch(false)
@@ -1470,15 +1505,18 @@ hitButton.Activated:Connect(function()
                             if failure and not broken() then
                                 lastBlocked = failure
                                 walkStatus.Text = failure .. "; retrying"
-                                cooldown[tree] = os.clock() + 2
+                                consecutiveRetries += 1
+                                cooldown[tree] = os.clock() + (consecutiveRetries < 3 and 0.25 or 3)
                                 if restoreAim then restoreAim(); restoreAim = nil end
                                 clearAimMarker()
-                                task.wait(0.5)
+                                task.wait(0.3)
                                 continue
                             end
                             if not valid() then return end
                             if broken() then
                                 count += 1
+                                preferredTree = nil
+                                consecutiveRetries = 0
                                 -- The spawn mark survives cutting; only the live target is removed.
                                 if not hasTreeParts(tree) then markedTrees[tree] = nil end
                                 updateStatus()
