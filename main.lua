@@ -1,11 +1,11 @@
--- GYAT HUB v0.18 | Local visual effects
+-- GYAT HUB v0.19 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.18"
+local VERSION = "0.19"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -644,7 +644,8 @@ local function showAimMarker(tree, striking, surfacePoint)
         end
     end
     aimAttachment.Position = trunk.CFrame:PointToObjectSpace(point)
-    local color = striking == "confirmed" and Color3.fromRGB(60, 180, 255)
+    local color = striking == "error" and Color3.fromRGB(255, 45, 45)
+        or striking == "confirmed" and Color3.fromRGB(60, 180, 255)
         or striking and Color3.fromRGB(255, 100, 35) or Color3.fromRGB(255, 225, 30)
     local ring = aimBillboard:FindFirstChild("Ring")
     for _, child in ipairs(ring:GetChildren()) do
@@ -721,10 +722,21 @@ local function pressAt(point, tree)
     return true, "Touch"
 end
 
-local function stopHit(message)
+local function stopHit(message, keepMarker)
     hitToken += 1
     hitting = false
-    clearAimMarker()
+    if keepMarker and alive and aimBillboard and aimAttachment then
+        local ring = aimBillboard:FindFirstChild("Ring")
+        if ring then
+            for _, child in ipairs(ring:GetChildren()) do
+                if child:IsA("UIStroke") then child.Color = Color3.fromRGB(255, 45, 45) end
+                if child:IsA("Frame") then child.BackgroundColor3 = Color3.fromRGB(255, 45, 45) end
+            end
+        end
+        -- Keep the failed target visible until the next attempt.
+    else
+        clearAimMarker()
+    end
     releaseHeldInput()
     if restoreAim then restoreAim(); restoreAim = nil end
     if hitHumanoid and hitHumanoid.Parent then
@@ -740,6 +752,7 @@ end
 
 hitButton.Activated:Connect(function()
     if hitting then stopHit("Stopped"); return end
+    clearAimMarker()
     if walking then stopWalk("Stopped") end
     selectingGreen = false
     greenButton.Text = "Mark tree"
@@ -873,23 +886,25 @@ hitButton.Activated:Connect(function()
                             local params = RaycastParams.new()
                             params.FilterType = Enum.RaycastFilterType.Exclude
                             params.FilterDescendantsInstances = {character}
-                            for _, height in ipairs({0, 0.08, 0.16, 0.25}) do
+                            for _, height in ipairs({0, 0.04, 0.08, 0.16, 0.25, 0.35}) do
                                 local candidate = point + strikeTrunk.CFrame.UpVector * (strikeTrunk.Size.Y * height)
                                 local delta = candidate - camera.CFrame.Position
                                 if delta.Magnitude > 0.01 then
                                     local hit = workspace:Raycast(camera.CFrame.Position, delta.Unit * (delta.Magnitude + 2), params)
-                                    if hit and hit.Instance == strikeTrunk then return hit.Position end
+                                    if hit and (hit.Instance == strikeTrunk or hit.Instance:IsDescendantOf(tree)) then return hit.Position end
                                 end
                             end
                             return nil
                         end
                         walkStatus.Text = "Checking aim..."
                         local surface = findSurface()
-                        if not surface then stopHit("Trunk not visible"); return end
+                        if not valid() then return end
+                        if not surface then stopHit("Trunk not visible", true); return end
                         point = surface
                         camera.CFrame = CFrame.lookAt(camera.CFrame.Position, point)
                         showAimMarker(tree, true, point)
                         task.wait()
+                        if not valid() then return end
                         local function broken()
                             return not tree:IsDescendantOf(workspace)
                                 or not strikeTrunk
@@ -906,12 +921,12 @@ hitButton.Activated:Connect(function()
                             end
                             if not valid() then return end
                             if currentTool.Parent ~= character or not currentTool.Enabled then
-                                stopHit("Tool not ready")
+                                stopHit("Tool not ready", true)
                                 return
                             end
                             walkStatus.Text = "Initial tap..."
                             local pressed, method = pressAt(point, tree)
-                            if not pressed then stopHit(method); return end
+                            if not pressed then stopHit(method, true); return end
                             activeHitTool = currentTool
                             -- Allow the touch begin to be processed before releasing.
                             task.wait(0.06)
@@ -922,7 +937,7 @@ hitButton.Activated:Connect(function()
                             if not valid() then return end
                             if stillMarked(tree) and not broken() and currentTool.Parent == character then
                                 pressed, method = pressAt(point, tree)
-                                if not pressed then stopHit(method); return end
+                                if not pressed then stopHit(method, true); return end
                                 activeHitTool = currentTool
                                 walkStatus.Text = "Touch sent; checking..."
                                 local started = os.clock()
@@ -931,7 +946,7 @@ hitButton.Activated:Connect(function()
                                     and currentTool.Parent == character do
                                     local state = touchObserved
                                     if state and state.ended then
-                                        stopHit("Touch released early")
+                                        stopHit("Touch released early", true)
                                         return
                                     end
                                     if state and state.started and not state.processed then
@@ -971,7 +986,7 @@ hitButton.Activated:Connect(function()
             if not ok then warn("GYAT hit: " .. tostring(err)) end
             local result = skipped > 0 and string.format("Broken: %d | Blocked: %d", count, skipped) or ("Trees broken: " .. tostring(count))
             if skipped > 0 and count == 0 and lastBlocked then result = lastBlocked end
-            stopHit(ok and result or "Hit failed")
+            stopHit(ok and result or ("Error: " .. tostring(err)), not ok)
         end
     end)
 end)
