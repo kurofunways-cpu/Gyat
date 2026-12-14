@@ -1,5 +1,5 @@
--- GYAT HUB v0.60 | Mob aim, Stable camera and corpse-loot status
-local VERSION = "0.60"
+-- GYAT HUB v0.61 | Mob aim and neutral-state camera reset
+local VERSION = "0.61"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -85,7 +85,7 @@ local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
 local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
-local driftButton = button("Anti-Drift: 35%", 6, 184, 178, 26)
+local driftButton = button(game.PlaceId == 107065386554237 and "Anti-Drift: Reset" or "Anti-Drift: 35%", 6, 184, 178, 26)
 local hpDebugButton = button("HP: Diagnostic", 6, 214, 178, 26)
 local update = button("Update Script", 6, 244, 178, 26)
 local status = Instance.new("TextLabel")
@@ -1063,16 +1063,22 @@ end)
 -- Camera anti-drift: preserve orientation AND orbit around the current focus.
 -- Read connected gamepads even if the last-input device changed briefly.
 local DRIFT_KEY = "GyatCameraAntiDrift"
-local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1, "Direct", "Stable"}
+local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1, "Direct", "Stable", "Reset"}
+local resetMode = game.PlaceId == 107065386554237
+local neutralCamera, neutralRoot, neutralPad, neutralRotation, neutralOffset
+local neutralTurning = false
+local neutralResetTried = false
+local neutralPauseUntil = 0
+local nativeCameraInput, nativeModuleChecked
 local directMode = false
 local stableMode = false
 local stableCamera, stableType, stableAnchor, stableDistance
 local lastStickEvent = -math.huge
 local eventStick = Vector2.zero
 local DIRECT_TURN_RATE = math.rad(120)
-local driftLevel = 3
-local STICK_RELEASE = 0.30
-local STICK_RESUME = 0.35
+local driftLevel = resetMode and #driftLevels or 3
+local STICK_RELEASE = resetMode and 0.15 or 0.30
+local STICK_RESUME = resetMode and 0.20 or 0.35
 local driftCamera, driftSubject, driftPad, driftRotation, driftOrbit
 local stickTurning = false
 local lastStickPad
@@ -1082,6 +1088,8 @@ driftParams.FilterType = Enum.RaycastFilterType.Exclude
 driftParams.RespectCanCollide = true
 
 local function resetDrift()
+    neutralCamera, neutralRoot, neutralPad, neutralRotation, neutralOffset = nil, nil, nil, nil, nil
+    neutralTurning, neutralResetTried = false, false
     if stableCamera and stableCamera.Parent and stableCamera.CameraType == Enum.CameraType.Scriptable and stableType then
         stableCamera.CameraType = stableType
     end
@@ -1094,12 +1102,15 @@ driftButton.Activated:Connect(function()
     driftLevel = driftLevel % #driftLevels + 1
     local level = driftLevels[driftLevel]
     stableMode = level == "Stable"
+    resetMode = level == "Reset"
     directMode = level == "Direct" or stableMode
     -- Direct integrates only intentional right-stick input, independently
     -- of the native camera's residual rotation.
-    STICK_RESUME = stableMode and 0.98 or (directMode and 0.90 or (level == 1 and 0.98 or level))
+    STICK_RESUME = resetMode and 0.20 or (stableMode and 0.98 or (directMode and 0.90 or (level == 1 and 0.98 or level)))
     STICK_RELEASE = math.max(0, STICK_RESUME - 0.05)
-    if stableMode then
+    if resetMode then
+        driftButton.Text = "Anti-Drift: Reset"
+    elseif stableMode then
         driftButton.Text = "Anti-Drift: Stable"
     elseif directMode then
         driftButton.Text = "Anti-Drift: Direct"
@@ -1128,6 +1139,9 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input)
         lastStickPad = input.UserInputType
         eventStick = Vector2.new(input.Position.X, input.Position.Y)
         lastStickEvent = os.clock()
+    elseif resetMode and (input.KeyCode == Enum.KeyCode.ButtonR3 or input.KeyCode == Enum.KeyCode.B) then
+        neutralPauseUntil = os.clock() + 0.4
+        resetDrift()
     elseif stableMode and stableCamera and input.KeyCode == Enum.KeyCode.ButtonR3 then
         -- Cycle distance without requiring the native camera controller.
         stableDistance = stableDistance > 16 and 6 or math.min(stableDistance + 6, 24)
@@ -1165,6 +1179,95 @@ local function readStick()
     return chosen, magnitude, stick
 end
 
+-- Reset residual camera state on focus changes, disconnection and menu transitions.
+local function clearResidualInput()
+    eventStick = Vector2.zero
+    lastStickEvent = -math.huge
+    lastStickPad = nil
+    resetDrift()
+    neutralPauseUntil = os.clock() + 0.15
+end
+table.insert(connections, UserInputService.WindowFocusReleased:Connect(clearResidualInput))
+table.insert(connections, UserInputService.WindowFocused:Connect(clearResidualInput))
+table.insert(connections, UserInputService.GamepadDisconnected:Connect(clearResidualInput))
+table.insert(connections, UserInputService.TextBoxFocusReleased:Connect(clearResidualInput))
+local guiService = game:GetService("GuiService")
+table.insert(connections, guiService.MenuOpened:Connect(clearResidualInput))
+table.insert(connections, guiService.MenuClosed:Connect(clearResidualInput))
+
+-- The stock Roblox CameraInput module resets device state on input-enable changes.
+-- Use its exposed functions only when present and only once per neutral interval.
+local function resetNativeCameraInput()
+    if not nativeModuleChecked then
+        nativeModuleChecked = true
+        local scripts = player:FindFirstChild("PlayerScripts")
+        local module = scripts and scripts:FindFirstChild("PlayerModule")
+        local cameras = module and module:FindFirstChild("CameraModule")
+        local input = cameras and cameras:FindFirstChild("CameraInput")
+        if input and input:IsA("ModuleScript") then
+            local ok, api = pcall(require, input)
+            if ok and type(api) == "table" and type(api.getInputEnabled) == "function"
+                and type(api.setInputEnabled) == "function" then nativeCameraInput = api end
+        end
+    end
+    local api = nativeCameraInput
+    if not alive or not resetMode or enabled or neutralTurning or not api then return end
+    local ok, active = pcall(api.getInputEnabled)
+    if ok and active then
+        local disabled = pcall(api.setInputEnabled, false)
+        if disabled then pcall(api.setInputEnabled, true) end
+    end
+end
+
+-- Preserve the game's native camera while the stick is moving; when neutral,
+-- retain the last intentional pose relative to the avatar, not the world.
+-- No CameraType takeover and no forced turn-rate or 100% deadzone.
+local function applyNeutralReset(camera, character, root, pad, magnitude)
+    if os.clock() < neutralPauseUntil then resetDrift(); return end
+    local current = camera.CFrame
+    local function remember()
+        neutralRotation = current.Rotation
+        neutralOffset = current.Position - root.Position
+    end
+    if neutralCamera ~= camera or neutralRoot ~= root or neutralPad ~= pad then
+        resetDrift()
+        neutralCamera, neutralRoot, neutralPad = camera, root, pad
+        remember()
+    end
+    local wasTurning = neutralTurning
+    neutralTurning = magnitude > (wasTurning and STICK_RELEASE or STICK_RESUME)
+    if neutralTurning then
+        neutralResetTried = false
+        remember()
+        driftButton.Text = "Reset | Turning"
+        return
+    end
+    if wasTurning then
+        eventStick = Vector2.zero
+        lastStickEvent = -math.huge
+    end
+    local deviation = math.acos(math.clamp(current.LookVector:Dot(neutralRotation.LookVector), -1, 1))
+    if deviation > math.rad(0.35) and not neutralResetTried then
+        neutralResetTried = true
+        -- The stock module may not exist in custom-camera experiences.
+        if camera.CameraType == Enum.CameraType.Custom or camera.CameraType == Enum.CameraType.Follow then
+            task.spawn(resetNativeCameraInput)
+        end
+    end
+    local focus = root.Position + Vector3.new(0, 2, 0)
+    local position = root.Position + neutralOffset
+    local offset = position - focus
+    if offset.Magnitude > 1 then
+        driftParams.FilterDescendantsInstances = {character}
+        local hit = workspace:Raycast(focus, offset, driftParams)
+        if hit then position = focus + offset.Unit * math.max(0.1, hit.Distance - 0.25) end
+    end
+    -- Avoid replacing the native eye position in first person.
+    if neutralOffset.Magnitude <= 3 then position = current.Position end
+    camera.CFrame = CFrame.new(position) * neutralRotation
+    driftButton.Text = string.format("Reset | Stick %.0f%%", math.clamp(magnitude, 0, 1) * 100)
+end
+
 RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(dt)
     if not alive or STICK_RESUME == 0 or enabled or UserInputService:GetFocusedTextBox()
         or os.clock() - lastManualCamera < 0.5 then
@@ -1176,7 +1279,7 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
     local subject = camera and camera.CameraSubject
     local root = character and character:FindFirstChild("HumanoidRootPart")
     local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local nearbyCustom = stableMode and game.PlaceId == 107065386554237 and camera
+    local nearbyCustom = (stableMode or resetMode) and game.PlaceId == 107065386554237 and camera
         and camera.CameraType == Enum.CameraType.Scriptable and root and root:IsA("BasePart")
         and ownHumanoid and ownHumanoid.Health > 0
         and (camera.CFrame.Position - root.Position).Magnitude <= 50
@@ -1186,13 +1289,20 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
     if not camera or not character or not (nativeCamera or ownedStable or nearbyCustom)
         or (not nearbyCustom and not ownedStable and (not subject or not subject:IsDescendantOf(character))) then
         resetDrift()
-        if stableMode then driftButton.Text = "Stable | Camera not eligible" end
+        if stableMode then driftButton.Text = "Stable | Camera not eligible"
+        elseif resetMode then driftButton.Text = "Reset | Camera not eligible" end
         return
     end
     local pad, magnitude, stick = readStick()
     if not pad then
         resetDrift()
-        if stableMode then driftButton.Text = "Stable | No gamepad" end
+        if stableMode then driftButton.Text = "Stable | No gamepad"
+        elseif resetMode then driftButton.Text = "Reset | No gamepad" end
+        return
+    end
+    if resetMode then
+        if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then resetDrift(); return end
+        applyNeutralReset(camera, character, root, pad, magnitude)
         return
     end
     local current = camera.CFrame
