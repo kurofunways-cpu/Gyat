@@ -1,5 +1,5 @@
--- GYAT HUB v0.69 | Extended range and local settings persistence
-local VERSION = "0.69"
+-- GYAT HUB v0.70 | Preserve settings and resume features after respawn
+local VERSION = "0.70"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -15,7 +15,7 @@ local alive = true
 local enabled = false
 local AIM_MODES = {"OFF", "Mobs", "Players", "Hybrid"}
 local aimModeIndex = 1
-local initialAimPending = false
+local lastAimCharacter
 local espEnabled = false
 local ESP_MODES = {"OFF", "Mobs", "Players", "Hybrid"}
 local espModeIndex = 1
@@ -496,7 +496,7 @@ table.insert(connections, player.CharacterAdded:Connect(function(character)
     restoreSpeed()
     removingCharacter = nil
     nextSpeedCheck = 0
-    if speedBonus > 0 then showSpeed(nil) end
+    if speedBonus > 0 then applySpeed(currentHumanoid()) end
 end))
 
 local function sampleSpeed(humanoid)
@@ -1157,7 +1157,6 @@ local function setEnabled(value)
     local wasActive = enabled or espEnabled
     enabled = value
     if not enabled then
-        initialAimPending = false
         aimModeIndex = 1
     elseif aimModeIndex == 1 then
         aimModeIndex = 2
@@ -1167,14 +1166,13 @@ local function setEnabled(value)
     nextSearch = 0
     nextStatus = 0
     fovCircle.Visible = false
-    if enabled and workspace.CurrentCamera then updateFovCircle(workspace.CurrentCamera) end
+    if enabled and workspace.CurrentCamera and lastAimCharacter then updateFovCircle(workspace.CurrentCamera) end
     toggle.Text = "Aimbot: " .. AIM_MODES[aimModeIndex]
     toggle.BackgroundColor3 = enabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
     status.Text = enabled and ("Searching | " .. AIM_MODES[aimModeIndex]) or "Aim OFF | Ready"
     syncIndex(wasActive)
 end
 toggle.Activated:Connect(function()
-    initialAimPending = false
     aimModeIndex = aimModeIndex % #AIM_MODES + 1
     settings.aimMode = AIM_MODES[aimModeIndex]
     saveSettings()
@@ -1194,14 +1192,33 @@ espButton.Activated:Connect(function()
     clearEsp()
     syncIndex(wasActive)
 end)
+-- Resolve the current live rig each time; never reuse an avatar being removed.
+local function currentAimRig()
+    local nativeCharacter = player.Character
+    if removingCharacter and nativeCharacter == removingCharacter then return end
+    refreshProxyOwners()
+    local character = activeProxy[player] or nativeCharacter
+    if not character or character == removingCharacter or not character:IsDescendantOf(workspace) then return end
+    local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or aimPart(character)
+    local ownHumanoid = character:FindFirstChildOfClass("Humanoid")
+    if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then return end
+    return character, root
+end
+
+local function pauseAim()
+    lastAimCharacter = nil
+    fovCircle.Visible = false
+    setTarget(nil)
+    nextSearch = 0
+    nextStatus = 0
+    if enabled then status.Text = "Waiting for respawn | " .. AIM_MODES[aimModeIndex] end
+end
+
 table.insert(connections, RunService.Heartbeat:Connect(function()
     if not alive or not espEnabled or os.clock() < nextEsp then return end
     nextEsp = os.clock() + 0.2
-    refreshProxyOwners()
-    local character = activeProxy[player] or player.Character
-    local root = character and (character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or aimPart(character))
-    local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then
+    local character, root = currentAimRig()
+    if not character then
         clearEsp()
         return
     end
@@ -1222,32 +1239,39 @@ table.insert(connections, player.CharacterRemoving:Connect(function(character)
     removingCharacter = character
     restoreSpeed()
     if speedBonus > 0 then showSpeed(nil) end
-    if enabled then setEnabled(false) end
+    pauseAim()
     clearEsp()
+    nextEsp = 0
+    nextProxyScan = 0
+end))
+table.insert(connections, player.CharacterAdded:Connect(function()
+    pauseAim()
+    clearEsp()
+    nextEsp = 0
+    nextProxyScan = 0
 end))
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, function(dt)
     if not alive or not enabled then return end
-    refreshProxyOwners()
-    local character = activeProxy[player] or player.Character
-    local root = character and (character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or aimPart(character))
-    local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local character, root = currentAimRig()
     local camera = workspace.CurrentCamera
-    if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then
-        if initialAimPending then
-            fovCircle.Visible = false
-            setTarget(nil)
-            status.Text = "Waiting for character"
-            return
-        end
-        setEnabled(false)
-        status.Text = "Character unavailable"
+    if not character then
+        pauseAim()
         return
     end
-    initialAimPending = false
-    if not camera then fovCircle.Visible = false; setTarget(nil); return end
+    if not camera then
+        pauseAim()
+        status.Text = "Waiting for camera | " .. AIM_MODES[aimModeIndex]
+        return
+    end
+    if lastAimCharacter ~= character then
+        setTarget(nil)
+        lastAimCharacter = character
+        nextSearch = 0
+        nextStatus = 0
+    end
     updateFovCircle(camera)
     local nativeCharacter = player.Character
     rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character and {character, nativeCharacter} or {character}
@@ -1293,7 +1317,8 @@ table.insert(connections, RunService.PreSimulation:Connect(function(dt)
     local character = player.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not root or not root:IsA("BasePart") or root.Anchored or not humanoid
+    if not character or character == removingCharacter or not character:IsDescendantOf(workspace)
+        or not root or not root:IsA("BasePart") or root.Anchored or not humanoid
         or humanoid.Health <= 0 or humanoid.SeatPart then return end
     local velocity = root.AssemblyLinearVelocity
     local speed = -velocity.Y
@@ -1324,11 +1349,9 @@ table.insert(connections, RunService.PreSimulation:Connect(function(dt)
 end))
 
 -- Restore explicit user preferences only after all runtime handlers exist.
--- A transient death still turns off the current aim session; the saved
--- preference is not overwritten by that automatic safety reset.
+-- Missing/dead characters pause targeting, never overwrite selected modes.
 aimModeIndex = table.find(AIM_MODES, settings.aimMode) or 1
-initialAimPending = aimModeIndex ~= 1
-setEnabled(initialAimPending)
+setEnabled(aimModeIndex ~= 1)
 local wasActiveAtRestore = enabled or espEnabled
 espModeIndex = table.find(ESP_MODES, settings.espMode) or 1
 espEnabled = espModeIndex ~= 1
