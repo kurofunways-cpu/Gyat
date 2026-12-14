@@ -1,5 +1,5 @@
--- GYAT HUB v0.42 | Mob aim and ESP
-local VERSION = "0.42"
+-- GYAT HUB v0.43 | Mob aim, ESP and Anti-Fall
+local VERSION = "0.43"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -383,6 +383,49 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
         nextStatus = now + 0.15
     end
 end)
+
+-- Always-on Anti-Fall: brake rapid descent just before predicted ground contact.
+-- No HUD toggle, no platform, no teleport, and no server damage hooks.
+local fallParams = RaycastParams.new()
+fallParams.FilterType = Enum.RaycastFilterType.Exclude
+fallParams.RespectCanCollide = true
+local MIN_FALL_SPEED = 38
+local SAFE_FALL_SPEED = 12
+
+table.insert(connections, RunService.PreSimulation:Connect(function(dt)
+    if not alive then return end
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not root or not root:IsA("BasePart") or root.Anchored or not humanoid
+        or humanoid.Health <= 0 or humanoid.SeatPart then return end
+    local velocity = root.AssemblyLinearVelocity
+    local speed = -velocity.Y
+    if speed < MIN_FALL_SPEED or humanoid.FloorMaterial ~= Enum.Material.Air then return end
+    local state = humanoid:GetState()
+    if state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Climbing then return end
+
+    local footOffset = root.Size.Y * 0.5 + humanoid.HipHeight
+    if humanoid.RigType == Enum.HumanoidRigType.R6 then
+        local leg = character:FindFirstChild("Left Leg")
+        footOffset += leg and leg:IsA("BasePart") and leg.Size.Y or 2
+    end
+    local horizon = math.clamp(dt * 2 + 0.06, 0.12, 0.30)
+    local reach = math.max(3, speed * horizon + 0.5 * workspace.Gravity * horizon * horizon)
+    local horizontal = Vector3.new(velocity.X, 0, velocity.Z)
+    fallParams.FilterDescendantsInstances = {character}
+    fallParams.CollisionGroup = root.CollisionGroup
+
+    -- Check beneath the avatar and its predicted horizontal position.
+    for _, lead in ipairs({0, horizon * 0.5, horizon}) do
+        local origin = root.Position + horizontal * lead
+        local ground = workspace:Raycast(origin, Vector3.new(0, -(footOffset + reach), 0), fallParams)
+        if ground and ground.Normal.Y > 0.35 and ground.Position.Y <= root.Position.Y then
+            root.AssemblyLinearVelocity = Vector3.new(velocity.X, -SAFE_FALL_SPEED, velocity.Z)
+            return
+        end
+    end
+end))
 
 local updating = false
 
