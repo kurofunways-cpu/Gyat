@@ -1,5 +1,5 @@
--- GYAT HUB v0.48 | Mob aim, multi-mode ESP, Anti-Fall and Motion speed
-local VERSION = "0.48"
+-- GYAT HUB v0.49 | Mob aim, multi-mode ESP, Anti-Fall and respawn speed
+local VERSION = "0.49"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -84,7 +84,7 @@ local rangeButton = button("Range: 150 studs", 6, 94, 178, 26)
 local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
-local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
+local speedModeButton = button("Speed mode: WalkSpeed", 6, 154, 178, 26)
 local update = button("Update Script", 6, 184, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
@@ -143,7 +143,11 @@ task.defer(function() if alive then clampCurrent() end end)
 -- WalkSpeed controls: add steps to the character's original speed.
 -- Retry transient resets a few times, but do not continuously override the game.
 local speedBonus = 0
-local speedMode = "Motion"
+local speedMode = "WalkSpeed"
+local RESPAWN_SETTLE = 1.5
+local speedCharacter = player.Character
+local removingCharacter
+local speedReadyAt = 0
 local measuredSpeed = 0
 local measuredRoot, measuredPosition, measuredAt
 local SPEED_STEP = 8
@@ -169,16 +173,23 @@ end
 
 local function currentHumanoid()
     local character = player.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if humanoid and humanoid.Health > 0 then return humanoid end
+    if not character or character == removingCharacter or character ~= speedCharacter
+        or os.clock() < speedReadyAt or not character:IsDescendantOf(workspace) then return end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then return humanoid end
 end
 
 local function showSpeed(humanoid)
+    speedModeButton.Text = speedBonus > 0 and humanoid
+        and string.format("%s | Move: %.0f", speedMode, measuredSpeed)
+        or "Speed mode: " .. speedMode
     local color = Color3.fromRGB(49, 51, 61)
     if speedBonus == 0 then
         speedReset.Text = "Speed: Normal"
     elseif not humanoid then
-        speedReset.Text = string.format("Speed: +%d", speedBonus)
+        speedReset.Text = string.format("Wait: +%d", speedBonus)
+        color = Color3.fromRGB(145, 95, 40)
     elseif speedMode == "Motion" and humanoid.WalkSpeed > 0 then
         speedReset.Text = string.format("Motion: %.0f/+%d", measuredSpeed, speedBonus)
         color = Color3.fromRGB(30, 116, 63)
@@ -248,27 +259,41 @@ speedModeButton.Activated:Connect(function()
 end)
 
 local nextSpeedCheck = 0
+table.insert(connections, player.CharacterAdded:Connect(function(character)
+    restoreSpeed()
+    speedCharacter = character
+    removingCharacter = nil
+    speedReadyAt = os.clock() + RESPAWN_SETTLE
+    nextSpeedCheck = 0
+    if speedBonus > 0 then showSpeed(nil) end
+end))
+
+local function sampleSpeed(humanoid)
+    local root = humanoid and humanoid.Parent:FindFirstChild("HumanoidRootPart")
+    local now = os.clock()
+    if root and root:IsA("BasePart") then
+        if measuredRoot == root and measuredPosition and measuredAt and now > measuredAt then
+            local delta = root.Position - measuredPosition
+            measuredSpeed = Vector3.new(delta.X, 0, delta.Z).Magnitude / (now - measuredAt)
+        else
+            measuredSpeed = 0
+        end
+        measuredRoot, measuredPosition, measuredAt = root, root.Position, now
+    else
+        measuredRoot, measuredPosition, measuredAt = nil, nil, nil
+        measuredSpeed = 0
+    end
+end
+
 table.insert(connections, RunService.Heartbeat:Connect(function()
     if not alive or speedBonus == 0 or os.clock() < nextSpeedCheck then return end
     nextSpeedCheck = os.clock() + 0.25
     local humanoid = currentHumanoid()
     if humanoid ~= speedHumanoid then
         applySpeed(humanoid)
-    elseif humanoid and speedMode == "Motion" then
-        local root = humanoid.Parent:FindFirstChild("HumanoidRootPart")
-        local now = os.clock()
-        if root and root:IsA("BasePart") then
-            if measuredRoot == root and measuredPosition and measuredAt and now > measuredAt then
-                local delta = root.Position - measuredPosition
-                measuredSpeed = Vector3.new(delta.X, 0, delta.Z).Magnitude / (now - measuredAt)
-            else
-                measuredSpeed = 0
-            end
-            measuredRoot, measuredPosition, measuredAt = root, root.Position, now
-        else
-            measuredRoot, measuredPosition, measuredAt = nil, nil, nil
-            measuredSpeed = 0
-        end
+    end
+    sampleSpeed(humanoid)
+    if humanoid and speedMode == "Motion" then
         showSpeed(humanoid)
     elseif humanoid then
         local actual = humanoid.WalkSpeed
@@ -635,8 +660,11 @@ rangeButton.Activated:Connect(function()
     clearEsp()
 end)
 
-table.insert(connections, player.CharacterRemoving:Connect(function()
+table.insert(connections, player.CharacterRemoving:Connect(function(character)
+    removingCharacter = character
+    if speedCharacter == character then speedCharacter = nil end
     restoreSpeed()
+    if speedBonus > 0 then showSpeed(nil) end
     if enabled then setEnabled(false) end
     clearEsp()
 end))
