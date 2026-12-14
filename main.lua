@@ -1,5 +1,5 @@
--- GYAT HUB v0.47 | Mob aim, multi-mode ESP, Anti-Fall and WalkSpeed
-local VERSION = "0.47"
+-- GYAT HUB v0.48 | Mob aim, multi-mode ESP, Anti-Fall and Motion speed
+local VERSION = "0.48"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -27,7 +27,7 @@ local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
-local WIDTH, HEIGHT, HEADER = 190, 216, 30
+local WIDTH, HEIGHT, HEADER = 190, 246, 30
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -84,10 +84,11 @@ local rangeButton = button("Range: 150 studs", 6, 94, 178, 26)
 local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
-local update = button("Update Script", 6, 154, 178, 26)
+local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
+local update = button("Update Script", 6, 184, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 183)
+status.Position = UDim2.fromOffset(6, 213)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
@@ -97,7 +98,7 @@ status.Text = "NPCs only | Ready"
 status.Parent = frame
 
 local minimized = false
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, update, status}
 local function clampPosition(x, y)
     local size = gui.AbsoluteSize
     if size.X <= 0 or size.Y <= 0 then return end
@@ -142,6 +143,9 @@ task.defer(function() if alive then clampCurrent() end end)
 -- WalkSpeed controls: add steps to the character's original speed.
 -- Retry transient resets a few times, but do not continuously override the game.
 local speedBonus = 0
+local speedMode = "Motion"
+local measuredSpeed = 0
+local measuredRoot, measuredPosition, measuredAt
 local SPEED_STEP = 8
 local MAX_SPEED_BONUS = 80
 local SPEED_RETRIES = 3
@@ -159,6 +163,8 @@ local function restoreSpeed()
     originalSpeed = nil
     appliedSpeed = nil
     retriesLeft = SPEED_RETRIES
+    measuredRoot, measuredPosition, measuredAt = nil, nil, nil
+    measuredSpeed = 0
 end
 
 local function currentHumanoid()
@@ -173,6 +179,9 @@ local function showSpeed(humanoid)
         speedReset.Text = "Speed: Normal"
     elseif not humanoid then
         speedReset.Text = string.format("Speed: +%d", speedBonus)
+    elseif speedMode == "Motion" and humanoid.WalkSpeed > 0 then
+        speedReset.Text = string.format("Motion: %.0f/+%d", measuredSpeed, speedBonus)
+        color = Color3.fromRGB(30, 116, 63)
     elseif humanoid.WalkSpeed <= 0 then
         speedReset.Text = "Speed: Paused"
         color = Color3.fromRGB(145, 95, 40)
@@ -195,6 +204,10 @@ local function applySpeed(humanoid)
     if not humanoid then showSpeed(nil); return end
     if speedBonus == 0 then
         restoreSpeed()
+        showSpeed(humanoid)
+        return
+    end
+    if speedMode == "Motion" then
         showSpeed(humanoid)
         return
     end
@@ -227,6 +240,13 @@ speedReset.Activated:Connect(function()
     showSpeed(currentHumanoid())
 end)
 
+speedModeButton.Activated:Connect(function()
+    restoreSpeed()
+    speedMode = speedMode == "Motion" and "WalkSpeed" or "Motion"
+    speedModeButton.Text = "Speed mode: " .. speedMode
+    applySpeed(currentHumanoid())
+end)
+
 local nextSpeedCheck = 0
 table.insert(connections, RunService.Heartbeat:Connect(function()
     if not alive or speedBonus == 0 or os.clock() < nextSpeedCheck then return end
@@ -234,6 +254,22 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
     local humanoid = currentHumanoid()
     if humanoid ~= speedHumanoid then
         applySpeed(humanoid)
+    elseif humanoid and speedMode == "Motion" then
+        local root = humanoid.Parent:FindFirstChild("HumanoidRootPart")
+        local now = os.clock()
+        if root and root:IsA("BasePart") then
+            if measuredRoot == root and measuredPosition and measuredAt and now > measuredAt then
+                local delta = root.Position - measuredPosition
+                measuredSpeed = Vector3.new(delta.X, 0, delta.Z).Magnitude / (now - measuredAt)
+            else
+                measuredSpeed = 0
+            end
+            measuredRoot, measuredPosition, measuredAt = root, root.Position, now
+        else
+            measuredRoot, measuredPosition, measuredAt = nil, nil, nil
+            measuredSpeed = 0
+        end
+        showSpeed(humanoid)
     elseif humanoid then
         local actual = humanoid.WalkSpeed
         if actual <= 0 then
@@ -254,6 +290,33 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
     else
         showSpeed(nil)
     end
+end))
+
+-- Alternative movement mode. Only assist intentional, grounded walking.
+-- Do not teleport, alter collisions, or alter vertical velocity.
+table.insert(connections, RunService.PreSimulation:Connect(function(dt)
+    if not alive or speedMode ~= "Motion" or speedBonus <= 0 then return end
+    local humanoid = currentHumanoid()
+    if not humanoid or humanoid.WalkSpeed <= 0 or humanoid.SeatPart
+        or humanoid.PlatformStand or humanoid.FloorMaterial == Enum.Material.Air
+        or humanoid:GetState() ~= Enum.HumanoidStateType.Running then return end
+    local root = humanoid.Parent:FindFirstChild("HumanoidRootPart")
+    if not root or not root:IsA("BasePart") or root.Anchored then return end
+    local input = humanoid.MoveDirection
+    local direction = Vector3.new(input.X, 0, input.Z)
+    local magnitude = direction.Magnitude
+    if magnitude < 0.05 then return end
+    direction = direction.Unit
+    local velocity = root.AssemblyLinearVelocity
+    local horizontal = Vector3.new(velocity.X, 0, velocity.Z)
+    local forward = horizontal:Dot(direction)
+    -- Avoid pushing a stationary avatar into a wall or amplifying knockback.
+    if forward < 0.5 then return end
+    local desired = (humanoid.WalkSpeed + speedBonus) * math.min(magnitude, 1)
+    if forward >= desired then return end
+    local gain = math.min(desired - forward, 140 * math.clamp(dt, 0, 0.05))
+    local nextVelocity = horizontal + direction * gain
+    root.AssemblyLinearVelocity = Vector3.new(nextVelocity.X, velocity.Y, nextVelocity.Z)
 end))
 
 local highlight = Instance.new("Highlight")
