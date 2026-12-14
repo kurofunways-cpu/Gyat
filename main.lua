@@ -1,5 +1,5 @@
--- GYAT HUB v0.76 | Independent FOV overlay visibility
-local VERSION = "0.76"
+-- GYAT HUB v0.77 | Head reference compatibility for custom NPC rigs
+local VERSION = "0.77"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -791,7 +791,7 @@ end
 
 local function headPoint(model, strict)
     local direct = model:FindFirstChild("Head")
-    if not strict and direct and direct:IsA("BasePart") and direct.Transparency < 0.98 then return direct.Position, "Head part" end
+    if not strict and direct and direct:IsA("BasePart") and direct.Transparency < 0.98 then return direct.Position, "Head part", direct end
     local now = os.clock()
     local cached = headCache[model]
     if not cached or cached.strict ~= strict or now >= cached.expires
@@ -833,25 +833,25 @@ local function headPoint(model, strict)
             end
         end
         if tip and not ambiguous then
-            return (point + tip.TransformedWorldCFrame.Position) * 0.5, "Head bone midpoint"
+            return (point + tip.TransformedWorldCFrame.Position) * 0.5, "Head bone midpoint", head
         end
-        return point, "Head bone pivot"
+        return point, "Head bone pivot", head
     end
     if head:IsA("Attachment") then
         -- Attachments under bones need the animated parent transform.
         if head.Parent and head.Parent:IsA("Bone") then
-            return (head.Parent.TransformedWorldCFrame * head.CFrame).Position, "Head center"
+            return (head.Parent.TransformedWorldCFrame * head.CFrame).Position, "Head center", head
         end
-        return head.WorldPosition, "Head center"
+        return head.WorldPosition, "Head center", head
     end
-    return head.Position, "Head part"
+    return head.Position, "Head part", head
 end
 
 local function candidate(humanoid, camera, character, root, params)
     local model, _, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
-    local point, source = headPoint(model, owner == nil)
-    if not point then return end
+    local point, source, headNode = headPoint(model, owner == nil)
+    if not point then return nil, nil, nil, "No head reference" end
     local center = camera.ViewportSize * 0.5
     local radius = fovRadius(camera.ViewportSize)
     local eye = camera.CFrame.Position
@@ -871,13 +871,24 @@ local function candidate(humanoid, camera, character, root, params)
 
     local offset, hit = inspectPoint(point)
     if not offset then return end
-    -- Never correct an NPC head point toward its torso. A collision on an
-    -- arbitrary part of a skinned model cannot establish a head hit.
+    -- A named head collision is preferred, but some rigs expose only a
+    -- head reference, with no separate queryable collision geometry.
+    -- Keep the actual head reference; never move it toward the torso.
     if owner then return point, distance, offset, source end
     if hit and hit.Instance:IsA("BasePart") and validHeadNode(hit.Instance, model) then
         return point, distance, offset, "Head verified"
     end
-    return nil, nil, nil, "Head unverified"
+    if not hit then
+        return point, distance, offset, "Head reference (no hit)"
+    end
+    -- A single skinned mesh can carry the animated head bone and its
+    -- collision together. This does not verify a headshot.
+    local carrier = headNode and headNode:FindFirstAncestorWhichIsA("BasePart")
+    if headNode and headNode:IsA("Attachment") and carrier
+        and carrier:IsA("MeshPart") and hit.Instance == carrier then
+        return point, distance, offset, "Head reference (mesh)"
+    end
+    return nil, nil, nil, "Head obstructed"
 end
 
 local function removeEsp(humanoid)
@@ -1394,7 +1405,7 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
         local best, bestOffset, bestDistance = nil, math.huge, math.huge
         for humanoid in pairs(humanoids) do
             local p, d, offset, kind = candidate(humanoid, camera, character, root, rayParams)
-            if not p and kind == "Head unverified" then source = kind end
+            if not p and not best and kind then source = kind end
             if p and (offset < bestOffset or (offset == bestOffset and d < bestDistance)) then
                 best, bestOffset, bestDistance = humanoid, offset, d
                 point, distance, source = p, d, kind
@@ -1412,8 +1423,7 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
-        status.Text = source == "Head unverified" and "Head unverified | " .. AIM_MODES[aimModeIndex]
-            or "No target in circle | " .. AIM_MODES[aimModeIndex]
+        status.Text = (source or "No target in circle") .. " | " .. AIM_MODES[aimModeIndex]
         nextStatus = now + 0.15
     end
 end)
