@@ -1,5 +1,5 @@
--- GYAT HUB v0.71 | Direct head tracking and respawn-safe settings
-local VERSION = "0.71"
+-- GYAT HUB v0.72 | Head tracking for custom animal rigs
+local VERSION = "0.72"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -748,14 +748,63 @@ local function mobInfo(humanoid, character, root, mode)
     return model, part, distance, owner
 end
 
+-- Custom animal rigs may have a nested head part or an animated head bone.
+-- Do not estimate a head from the torso or the bounding box.
+local headCache = {}
+local function headNameRank(node, model)
+    local name = node.Name:lower():gsub("[^%w]", "")
+    if name == "head" then return 3 end
+    if name == "skull" or name == "cranium" or name == "headhitbox"
+        or name == "hitboxhead" or name == "headbone" or name == "bonehead"
+        or name == "mixamorighead" or name == "bip001head" or name == "bip01head"
+        or name == model.Name:lower():gsub("[^%w]", "") .. "head" then return 2 end
+    local raw = node.Name:lower()
+    if raw:match("[_%.:%- ]head$") or raw:match("^head[_%.:%- ]bone$") then return 1 end
+end
+
+local function validHeadNode(node, model)
+    if not node or not (node:IsA("BasePart") or node:IsA("Bone")) then return false end
+    if not node:IsDescendantOf(model) or not headNameRank(node, model) then return false end
+    local ancestor = node.Parent
+    while ancestor and ancestor ~= model do
+        if ancestor:IsA("Accessory") or ancestor:IsA("Tool")
+            or (ancestor:IsA("Model") and ancestor:FindFirstChildOfClass("Humanoid")) then return false end
+        ancestor = ancestor.Parent
+    end
+    return ancestor == model
+end
+
+local function headPoint(model)
+    local direct = model:FindFirstChild("Head")
+    if direct and direct:IsA("BasePart") then return direct.Position end
+    local now = os.clock()
+    local cached = headCache[model]
+    if not cached or now >= cached.expires or (cached.node and not validHeadNode(cached.node, model)) then
+        local best, score, ambiguous = nil, 0, false
+        for _, node in ipairs(model:GetDescendants()) do
+            if (node:IsA("BasePart") or node:IsA("Bone")) and validHeadNode(node, model) then
+                local rank = headNameRank(node, model) * 2 + (node:IsA("BasePart") and 1 or 0)
+                if rank > score then
+                    best, score, ambiguous = node, rank, false
+                elseif rank == score then
+                    ambiguous = true
+                end
+            end
+        end
+        cached = {node = not ambiguous and best or nil, expires = now + 1}
+        headCache[model] = cached
+    end
+    local head = cached.node
+    if not head then return end
+    if head:IsA("Bone") then return head.TransformedWorldCFrame.Position end
+    return head.Position
+end
+
 local function candidate(humanoid, camera, character, root, params)
     local model, _, distance = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
-    -- Head-only camera aim; never fall back to the torso or root.
-    -- Keep the shared ESP anchor and classification unchanged.
-    local head = model:FindFirstChild("Head")
-    if not head or not head:IsA("BasePart") then return end
-    local point = head.Position
+    local point = headPoint(model)
+    if not point then return end
     local screen, onScreen = camera:WorldToViewportPoint(point)
     if not onScreen or screen.Z <= 0 then return end
     local center = camera.ViewportSize * 0.5
@@ -1132,6 +1181,7 @@ local function syncIndex(wasActive)
         refreshProxyOwners()
     elseif not active then
         table.clear(humanoids)
+        table.clear(headCache)
         table.clear(proxyOwners)
         table.clear(proxyAmbiguous)
         table.clear(activeProxy)
@@ -1148,6 +1198,7 @@ table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     if object:IsA("BillboardGui") then indexedBillboards[object] = nil end
     if object:IsA("Humanoid") then
         humanoids[object] = nil
+        if object.Parent then headCache[object.Parent] = nil end
         removeEsp(object)
         if object == target then setTarget(nil) end
     end
@@ -1441,6 +1492,7 @@ gui.Destroying:Connect(function()
     clearEsp()
     RunService:UnbindFromRenderStep(RENDER_KEY)
     fovGui:Destroy()
+    table.clear(headCache)
     table.clear(humanoids)
     table.clear(indexedBillboards)
     table.clear(externalHealthBillboards)
