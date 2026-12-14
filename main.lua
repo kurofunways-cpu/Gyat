@@ -1,5 +1,5 @@
--- GYAT HUB v0.51 | Mob aim, ESP, speed, Anti-Fall and camera anti-drift
-local VERSION = "0.51"
+-- GYAT HUB v0.52 | Mob aim, ESP health and improved camera anti-drift
+local VERSION = "0.52"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -438,6 +438,45 @@ local function readMaxHealth(node, kind)
     end
 end
 
+-- Read explicit, replicated health text from the game's own NPC billboard.
+-- Percentages remain percentages; do not infer an absolute HP value.
+local function readGuiHealth(label, model)
+    if not label:IsDescendantOf(model) or not label.Visible then return end
+    local textValue = label.Text:gsub("<[^>]*>", ""):lower()
+    local explicit = false
+    for _, prefix in ipairs({"health", "hp", "vida"}) do
+        local stripped, count = textValue:gsub("^%s*" .. prefix .. "%s*[:=]?%s*", "", 1)
+        if count > 0 then textValue = stripped; explicit = true; break end
+    end
+    local node, billboard = label, nil
+    while node and node ~= model do
+        local name = node.Name:lower():gsub("[^%w]", "")
+        if name:find("damage", 1, true) or name:find("maxhealth", 1, true)
+            or name:find("maxhp", 1, true) or name:find("level", 1, true) then return end
+        if name:find("health", 1, true) or name:find("hitpoints", 1, true)
+            or name == "hp" or name:find("hptext", 1, true) or name:find("hpbar", 1, true)
+            or name == "vida" then explicit = true end
+        if node:IsA("GuiObject") and not node.Visible then return end
+        if node:IsA("BillboardGui") then billboard = node; break end
+        node = node.Parent
+    end
+    if not explicit or not billboard or not billboard.Enabled then return end
+    local adornee = billboard.Adornee
+    if adornee and adornee ~= model and not adornee:IsDescendantOf(model) then return end
+    local hp, maxHP = textValue:match("^%s*([%d%.]+)%s*/%s*([%d%.]+)%s*$")
+    if hp then
+        hp, maxHP = tonumber(hp), tonumber(maxHP)
+        if validHealth(hp) and validHealth(maxHP) and maxHP > 0 and hp <= maxHP then
+            return hp, maxHP, false
+        end
+        return
+    end
+    local percent = tonumber(textValue:match("^%s*([%d%.]+)%s*%%%s*$"))
+    if validHealth(percent) and percent <= 100 then return percent, nil, true end
+    hp = tonumber(textValue:match("^%s*([%d%.]+)%s*$"))
+    if validHealth(hp) then return hp, nil, false end
+end
+
 local function healthLabel(entry, model, humanoid, part)
     local now = os.clock()
     if not entry.healthSources or entry.healthModel ~= model or now >= (entry.nextHealthScan or 0) then
@@ -472,6 +511,15 @@ local function healthLabel(entry, model, humanoid, part)
                 end
             end
         end
+        -- Discover nested health labels even when Humanoid.Health is a placeholder.
+        local guiCount = 0
+        for _, node in ipairs(model:GetDescendants()) do
+            if node:IsA("TextLabel") and readGuiHealth(node, model) ~= nil then
+                table.insert(sources, {node = node, key = "text", kind = "gui"})
+                guiCount += 1
+                if guiCount >= 12 then break end
+            end
+        end
         entry.healthSources = sources
         -- Prune sources that vanished, while retaining change evidence for live ones.
         local old = entry.healthHistory or {}
@@ -487,22 +535,25 @@ local function healthLabel(entry, model, humanoid, part)
     end
 
     local best, bestRank
-    local function consider(node, id, hp, maxHP, custom)
+    local function consider(node, id, hp, maxHP, custom, percent, fromGui)
         if not validHealth(hp) then return end
         if not validHealth(maxHP) or maxHP <= 0 or hp > maxHP then maxHP = nil end
         local record = entry.healthHistory[node][id]
         if record.last ~= nil and record.last ~= hp then record.changed = true end
         record.last = hp
         -- Prefer a field that actually changes over a constant default.
-        local rank = (record.changed and 10 or 0) + (custom and 2 or 0) + (maxHP and 1 or 0)
+        local rank = (record.changed and 10 or 0) + (fromGui and 3 or custom and 2 or 0) + (maxHP and 1 or 0)
         if not bestRank or rank > bestRank then
             bestRank = rank
-            best = {hp = hp, maxHP = maxHP, changed = record.changed, custom = custom}
+            best = {hp = hp, maxHP = maxHP, changed = record.changed, custom = custom, percent = percent}
         end
     end
     for _, source in ipairs(entry.healthSources) do
         local node, kind, key = source.node, source.kind, source.key
-        if node == model or node:IsDescendantOf(model) then
+        if kind == "gui" then
+            local hp, maxHP, percent = readGuiHealth(node, model)
+            consider(node, kind .. ":" .. key, hp, maxHP, true, percent, true)
+        elseif node == model or node:IsDescendantOf(model) then
             local hp = readHealthField(node, key, kind)
             local maxHP = readMaxHealth(node, kind)
                 or readMaxHealth(node, kind == "attribute" and "value" or "attribute")
@@ -516,6 +567,7 @@ local function healthLabel(entry, model, humanoid, part)
     consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false)
     if not best then return "HP: unavailable" end
     local prefix = best.changed and "HP" or "HP?"
+    if best.percent then return string.format("%s: %g%%", prefix, best.hp) end
     if best.maxHP then
         return string.format("%s: %g / %g", prefix, best.hp, best.maxHP)
     end
@@ -705,47 +757,77 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
     end
 end)
 
--- Camera anti-drift: only lock orientation while the right stick is neutral.
--- Leave native position, zoom, touch/mouse, scripted cameras and Aimbot alone.
+-- Camera anti-drift: preserve orientation AND orbit around the current focus.
+-- Read connected gamepads even if the last-input device changed briefly.
 local DRIFT_KEY = "GyatCameraAntiDrift"
-local STICK_RELEASE = 0.18
-local STICK_RESUME = 0.22
+local STICK_RELEASE = 0.20
+local STICK_RESUME = 0.25
 local driftCamera, driftSubject, driftPad, driftRotation
 local stickTurning = false
+local lastStickPad
+local lastManualCamera = -math.huge
+local driftParams = RaycastParams.new()
+driftParams.FilterType = Enum.RaycastFilterType.Exclude
+driftParams.RespectCanCollide = true
 
 local function resetDrift()
     driftCamera, driftSubject, driftPad, driftRotation = nil, nil, nil, nil
     stickTurning = false
 end
 
-RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Camera.Value + 2, function()
-    if not alive or enabled or UserInputService:GetFocusedTextBox() then
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.Thumbstick2 then
+        lastStickPad = input.UserInputType
+        lastManualCamera = -math.huge
+    elseif input.UserInputType == Enum.UserInputType.MouseMovement then
+        if input.Delta.Magnitude > 0 then lastManualCamera = os.clock(); lastStickPad = nil end
+    elseif input.UserInputType == Enum.UserInputType.Touch then
+        if input.Delta.Magnitude > 0 then lastManualCamera = os.clock(); lastStickPad = nil end
+    end
+end))
+table.insert(connections, UserInputService.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
+        lastManualCamera = os.clock()
+        lastStickPad = nil
+    end
+end))
+
+local function readStick()
+    local last = UserInputService:GetLastInputType()
+    local pads = UserInputService:GetConnectedGamepads()
+    local chosen, magnitude
+    for _, pad in ipairs(pads) do
+        for _, input in ipairs(UserInputService:GetGamepadState(pad)) do
+            if input.KeyCode == Enum.KeyCode.Thumbstick2 then
+                local value = Vector2.new(input.Position.X, input.Position.Y).Magnitude
+                if pad == lastStickPad or pad == last or value >= STICK_RESUME
+                    or (#pads == 1 and os.clock() - lastManualCamera > 0.5) then
+                    if not chosen or value > magnitude then chosen, magnitude = pad, value end
+                end
+                break
+            end
+        end
+    end
+    return chosen, magnitude
+end
+
+RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Camera.Value + 10, function()
+    if not alive or enabled or UserInputService:GetFocusedTextBox()
+        or os.clock() - lastManualCamera < 0.5 then
         resetDrift()
         return
     end
     local camera = workspace.CurrentCamera
-    local pad = UserInputService:GetLastInputType()
-    if not camera or camera.CameraType ~= Enum.CameraType.Custom
-        or not camera.CameraSubject or not pad.Name:match("^Gamepad%d+$")
-        or not UserInputService:GetGamepadConnected(pad) then
-        resetDrift()
-        return
-    end
     local character = player.Character
-    local subject = camera.CameraSubject
-    if not character or not subject:IsDescendantOf(character) then
+    local subject = camera and camera.CameraSubject
+    if not camera or (camera.CameraType ~= Enum.CameraType.Custom and camera.CameraType ~= Enum.CameraType.Follow)
+        or not character or not subject or not subject:IsDescendantOf(character) then
         resetDrift()
         return
     end
-    local magnitude
-    for _, input in ipairs(UserInputService:GetGamepadState(pad)) do
-        if input.KeyCode == Enum.KeyCode.Thumbstick2 then
-            magnitude = Vector2.new(input.Position.X, input.Position.Y).Magnitude
-            break
-        end
-    end
-    if magnitude == nil then resetDrift(); return end
-
+    local pad, magnitude = readStick()
+    if not pad then resetDrift(); return end
     local current = camera.CFrame
     if driftCamera ~= camera or driftSubject ~= subject or driftPad ~= pad then
         resetDrift()
@@ -765,10 +847,20 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Camera.Value + 2, fun
         return
     end
 
-    -- Keep the last intentional look direction, not a frozen world position.
-    if driftRotation then
-        camera.CFrame = CFrame.new(current.Position) * driftRotation
+    if not driftRotation then return end
+    local focus = camera.Focus.Position
+    local distance = (current.Position - focus).Magnitude
+    -- First person: keep native eye position. Third person: keep the orbit
+    -- on the last intentional heading while still following the moving focus.
+    local position = current.Position
+    if distance > 1 then
+        local offset = -driftRotation.LookVector * distance
+        driftParams.FilterDescendantsInstances = {character}
+        local hit = workspace:Raycast(focus, offset, driftParams)
+        if hit then offset = offset.Unit * math.max(0.1, hit.Distance - 0.25) end
+        position = focus + offset
     end
+    camera.CFrame = CFrame.new(position) * driftRotation
 end)
 
 -- Always-on Anti-Fall: brake rapid descent just before predicted ground contact.
