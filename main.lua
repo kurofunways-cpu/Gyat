@@ -1,5 +1,5 @@
--- GYAT HUB v0.67 | Head-only camera aim and gamepad cursor centering
-local VERSION = "0.67"
+-- GYAT HUB v0.68 | Gamepad cursor and mouse-ray diagnostic
+local VERSION = "0.68"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -129,8 +129,10 @@ local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
 local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
-local padCenterEnabled = UserInputService.TouchEnabled
+local padCenterEnabled = false
 local padCenterButton = button(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF", 6, 184, 178, 26)
+padCenterButton.TextSize = 10
+padCenterButton.TextWrapped = true
 local update = button("Update Script", 6, 214, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
@@ -270,6 +272,35 @@ end))
 table.insert(connections, player.CharacterRemoving:Connect(function()
     table.clear(activeTouches)
     releasePadCenter()
+end))
+
+-- Read-only diagnostic: compare the legacy mouse ray with the camera center.
+-- On touch hardware GetMouseLocation may be undefined, so show the ray
+-- deviation separately. Neither measurement proves how the weapon fires.
+local diagnosticMouse = player:GetMouse()
+local nextPadSample = 0
+table.insert(connections, RunService.Heartbeat:Connect(function()
+    if not alive or os.clock() < nextPadSample then return end
+    nextPadSample = os.clock() + 0.25
+    local prefix = padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF"
+    local camera = workspace.CurrentCamera
+    if not camera or not UserInputService.GamepadEnabled or next(activeTouches) ~= nil
+        or not isGamepadInput(UserInputService:GetLastInputType()) then
+        padCenterButton.Text = prefix
+        return
+    end
+    local lock = UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter and "Lock" or "Free"
+    local ok, angle, pixels = pcall(function()
+        local direction = diagnosticMouse.UnitRay.Direction
+        local deviation = math.deg(math.acos(math.clamp(direction.Unit:Dot(camera.CFrame.LookVector), -1, 1)))
+        local offset = (UserInputService:GetMouseLocation() - camera.ViewportSize * 0.5).Magnitude
+        return deviation, offset
+    end)
+    if ok then
+        padCenterButton.Text = string.format("%s | %s\nRay: %.1f° | Pos: %.0fpx", prefix, lock, angle, pixels)
+    else
+        padCenterButton.Text = prefix .. " | " .. lock .. "\nRay unavailable"
+    end
 end))
 
 -- WalkSpeed controls: add steps to the character's original speed.
