@@ -1,5 +1,5 @@
--- GYAT HUB v0.57 | Mob aim, HP field diagnostics and custom camera support
-local VERSION = "0.57"
+-- GYAT HUB v0.58 | Mob aim, centered Stable camera and copyable HP report
+local VERSION = "0.58"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -838,11 +838,55 @@ hpDebugButton.Activated:Connect(function()
     end
     closestEntry.hpProbe = fields
     table.insert(report, string.format("Numeric probe: %d fields, %d changed since previous sample on this mob", fieldCount, differences))
-    print(table.concat(report, "\n"))
+    local reportText = table.concat(report, "\n")
+    print(reportText)
+    -- Use the local clipboard only when the runtime exposes it.
+    local copied = false
+    if type(setclipboard) == "function" then
+        copied = pcall(setclipboard, reportText)
+    elseif type(toclipboard) == "function" then
+        copied = pcall(toclipboard, reportText)
+    end
     hpDebugButton.TextSize = 10
     hpDebugButton.Text = previousFields
         and string.format("HP: %d/%d | Fields: %d changed", changed, #sources + 1, differences)
         or string.format("HP: %d/%d | Sample saved", changed, #sources + 1)
+    hpDebugButton.Text = hpDebugButton.Text .. (copied and "\nCopied!" or "\nSee report")
+    if not copied then
+        -- Fallback: selectable local text, without a network request.
+        local existing = gui:FindFirstChild("HPReport")
+        if existing then existing:Destroy() end
+        local panel = Instance.new("Frame")
+        panel.Name = "HPReport"
+        panel.Size = UDim2.fromScale(0.8, 0.7)
+        panel.Position = UDim2.fromScale(0.1, 0.15)
+        panel.BackgroundColor3 = Color3.fromRGB(25, 26, 32)
+        panel.ZIndex = 20
+        panel.Parent = gui
+        local closeReport = Instance.new("TextButton")
+        closeReport.Size = UDim2.new(1, -12, 0, 30)
+        closeReport.Position = UDim2.fromOffset(6, 6)
+        closeReport.Text = "Close | Copy report below"
+        closeReport.TextColor3 = Color3.new(1, 1, 1)
+        closeReport.BackgroundColor3 = Color3.fromRGB(50, 51, 60)
+        closeReport.ZIndex = 21
+        closeReport.Parent = panel
+        closeReport.Activated:Connect(function() panel:Destroy() end)
+        local box = Instance.new("TextBox")
+        box.Size = UDim2.new(1, -12, 1, -48)
+        box.Position = UDim2.fromOffset(6, 42)
+        box.BackgroundColor3 = Color3.fromRGB(35, 36, 42)
+        box.TextColor3 = Color3.new(1, 1, 1)
+        box.TextSize = 13
+        box.TextWrapped = true
+        box.MultiLine = true
+        box.ClearTextOnFocus = false
+        box.TextXAlignment = Enum.TextXAlignment.Left
+        box.TextYAlignment = Enum.TextYAlignment.Top
+        box.Text = reportText
+        box.ZIndex = 21
+        box.Parent = panel
+    end
     if not enabled then
         status.Text = previousFields
             and (firstChange and ("Changed: " .. firstChange) or "No numeric field changed")
@@ -981,7 +1025,7 @@ local DRIFT_KEY = "GyatCameraAntiDrift"
 local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1, "Direct", "Stable"}
 local directMode = false
 local stableMode = false
-local stableCamera, stableType, stableAnchor, stableFocusOffset, stableDistance, stableEyeOffset
+local stableCamera, stableType, stableAnchor, stableDistance
 local lastStickEvent = -math.huge
 local eventStick = Vector2.zero
 local DIRECT_TURN_RATE = math.rad(120)
@@ -1000,7 +1044,7 @@ local function resetDrift()
     if stableCamera and stableCamera.Parent and stableCamera.CameraType == Enum.CameraType.Scriptable and stableType then
         stableCamera.CameraType = stableType
     end
-    stableCamera, stableType, stableAnchor, stableFocusOffset, stableDistance, stableEyeOffset = nil, nil, nil, nil, nil, nil
+    stableCamera, stableType, stableAnchor, stableDistance = nil, nil, nil, nil
     driftCamera, driftSubject, driftPad, driftRotation, driftOrbit = nil, nil, nil, nil, nil
     stickTurning = false
 end
@@ -1126,18 +1170,15 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
         if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then resetDrift(); return end
         if not stableCamera then
             stableCamera, stableType, stableAnchor = camera, camera.CameraType, root
-            local initialFocus = camera.Focus.Position
-            if (initialFocus - root.Position).Magnitude > 15 then
-                -- A custom camera may not maintain Camera.Focus. Recover a
-                -- local focus along the current viewing direction.
-                local projected = (root.Position + Vector3.new(0, 2, 0) - current.Position):Dot(current.LookVector)
-                initialFocus = current.Position + current.LookVector * math.clamp(projected, 0.1, 50)
-            end
-            stableFocusOffset = initialFocus - root.Position
-            local offset = current.Position - initialFocus
-            stableDistance = offset.Magnitude
-            driftOrbit = stableDistance > 1 and offset.Unit or nil
-            stableEyeOffset = current.Position - root.Position
+            -- Anchor the orbit to the avatar, never to the game's stale Focus.
+            local center = root.Position + Vector3.new(0, 2, 0)
+            local offset = current.Position - center
+            stableDistance = math.clamp(offset.Magnitude, 4, 24)
+            local heading = offset.Magnitude > 0.1 and -offset.Unit or current.LookVector
+            local pitch = math.clamp(math.asin(math.clamp(heading.Y, -1, 1)), math.rad(-80), math.rad(80))
+            local yaw = math.atan2(-heading.X, -heading.Z)
+            driftRotation = CFrame.fromOrientation(pitch, yaw, 0)
+            driftOrbit = nil
             camera.CameraType = Enum.CameraType.Scriptable
         elseif stableAnchor ~= root then
             resetDrift()
@@ -1179,20 +1220,24 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
     end
 
     if not driftRotation then return end
-    local focus = stableMode and (stableAnchor.Position + stableFocusOffset) or camera.Focus.Position
+    local focus = stableMode and (stableAnchor.Position + Vector3.new(0, 2, 0)) or camera.Focus.Position
     local distance = stableMode and stableDistance or (current.Position - focus).Magnitude
     -- First person: keep native eye position. Third person: keep the orbit
     -- on the last intentional heading while still following the moving focus.
-    local position = stableMode and (stableAnchor.Position + stableEyeOffset) or current.Position
+    local position = current.Position
     if distance > 1 then
-        local offset = (driftOrbit or -driftRotation.LookVector) * distance
+        local offset = (stableMode and -driftRotation.LookVector or (driftOrbit or -driftRotation.LookVector)) * distance
         driftParams.FilterDescendantsInstances = {character}
         local hit = workspace:Raycast(focus, offset, driftParams)
         if hit then offset = offset.Unit * math.max(0.1, hit.Distance - 0.25) end
         position = focus + offset
     end
-    if stableMode then camera.Focus = CFrame.new(focus) end
-    camera.CFrame = CFrame.new(position) * driftRotation
+    if stableMode then
+        camera.Focus = CFrame.new(focus)
+        camera.CFrame = CFrame.lookAt(position, focus)
+    else
+        camera.CFrame = CFrame.new(position) * driftRotation
+    end
 end)
 
 -- Always-on Anti-Fall: brake rapid descent just before predicted ground contact.
