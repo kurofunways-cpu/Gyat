@@ -7,11 +7,12 @@ Este arquivo é o registro de continuidade solicitado pelo dono do projeto. Leia
 
 ## 2. Estado de referência
 - Repositório: `kurofunways-cpu/Gyat`; branch `main`; script `main.lua`.
-- Versão atual verificada em 30/11/2026: **0.39**.
-- Último commit de código conhecido: `8cf13fd8736ce9172bcbbab72bd16f3ba76a7438`; blob de main.lua: `29ecc44993f93bb069fbd635070c6d81753aed88`.
-- A última alteração evita ficar pulando perto dos 20 studs: desliga pulos a até 22 studs, TP normalmente a 20, com fallback até 22 após 0,35 s sem progresso.
+- Versão atual verificada no GitHub em 14/12/2026: **0.40**.
+- Último commit de código conhecido: `d76b3fac9ed777407ae1f2b3b3402392824156a1`; blob de main.lua: `8ef6c9d1555d9c1de0739bb0e64e242db4a5989f`.
+- A v0.40 verifica o cancelamento após as tentativas de encontrar superfície, limpa a mira antes da espera de 0,75 s e preserva o último diagnóstico laranja mesmo após um corte bem-sucedido. Escolha de manutenção por revisão estática, sem novo relato do usuário.
+- A v0.39 evita ficar pulando perto dos 20 studs: desliga pulos a até 22 studs, TP normalmente a 20, com fallback até 22 após 0,35 s sem progresso.
 - O usuário aprovou expressamente o equipar direto de ferramentas fora dos slots da hotbar. Preserve essa função.
-- As mudanças foram gravadas no GitHub, mas não foram executadas pelo assistente no Delta. Não há confirmação do usuário sobre a correção v0.39.
+- As mudanças foram gravadas no GitHub. Revisão estática do fluxo de cancelamento, das cinco substituições pontuais e verificação do novo blob; sem compilação Luau ou execução no Delta. Não há confirmação do usuário sobre v0.39 ou v0.40.
 
 Loader:
 ```lua
@@ -48,7 +49,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/
 - Histórico de mensagens: No visible trunk surface, No surface: trunk, Waiting / respawn apesar de árvore viva. Não confundir cooldown de tentativa com respawn.
 - Mira vermelha/erro: investigar texto exato do HUD e vídeo, não assumir que é falha de HP ou de toque. O usuário relatou que v0.37 não corrigiu. Próximo passo se persistir: usar diagnóstico real da v0.38+, identificar se falha ocorre em aproximação, equipar, raycast, input, perda de alvo, vida ou reset.
 - Suspeitas a verificar, não fatos confirmados: malha visual diferente da colisão, árvore/peça substituída, streaming, coordenadas de viewport/inset, toque virtual não reconhecido pelo Delta/jogo, campos HP não replicados. `TouchStarted` não prova dano e ausência dele não prova falta de dano.
-- Validar v0.39 no percurso: não pular entre 20–22; executar TP no limite/fallback; plataforma desaparece; distância final correta. Confirmar que uma árvore difícil recebe golpes sem mudar de alvo prematuramente.
+- Validar v0.40: parar/reiniciar durante a busca de superfície ou a pausa de 0,75 s; confirmar que a rotina anterior não apaga a mira nova e que uma árvore quebrada não substitui o último erro. Não considerar os problemas de corte anteriores resolvidos.
+- Validar comportamento da v0.39 no percurso: não pular entre 20–22; executar TP no limite/fallback; plataforma desaparece; distância final correta. Confirmar que uma árvore difícil recebe golpes sem mudar de alvo prematuramente.
 - Revisar riscos atuais: se HP não está disponível, watchdog renova toque mesmo que dano real esteja ocorrendo; prioridade de alvo pode atrasar outras árvores; alvo sem tronco ou com flags de morte erradas pode não ser escolhido; plataforma local não garante proteção real; erro fatal ou respawn do personagem pode desativar o modo.
 - Sem Roblox Studio/Delta acessível ao assistente: revisão estática e commits não equivalem a teste de execução. Informe isso.
 
@@ -60,8 +62,9 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/
 - 0.30–0.33: pulos, anti-void, leitura HP, retries e respawn, distância mais precisa.
 - 0.34–0.35: TP a partir de 20 studs para distância escolhida; pulo só quando travado; remover plataforma no TP.
 - 0.36–0.38: equipar/verificar ferramenta, busca por peça, retry, evidência de dano, recuperar toque e diagnóstico persistente.
-- 0.39: fallback de TP perto do limite e suprimir pulos a 22 studs; última versão atual.
+- 0.39: fallback de TP perto do limite e suprimir pulos a 22 studs.
 - Após 0.39: usuário confirmou que gosta de equipar ferramenta que não está no slot. Nenhuma mudança de código para isso.
+- 0.40: proteção de cancelamento na busca de superfície e preservação do último erro no HUD; TP, ferramenta, toque e marcas mantidos. Pendente de teste no Delta.
 
 ## 7. Fluxo de publicação
 1. Ler AGENTS.md e main.lua atuais do GitHub. Verificar SHA/versão. Fazer alteração solicitada, preservar demais recursos.
