@@ -1,5 +1,5 @@
--- GYAT HUB v0.77 | Head reference compatibility for custom NPC rigs
-local VERSION = "0.77"
+-- GYAT HUB v0.78 | Restore shared aim selection and report rejection reasons
+local VERSION = "0.78"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -791,7 +791,7 @@ end
 
 local function headPoint(model, strict)
     local direct = model:FindFirstChild("Head")
-    if not strict and direct and direct:IsA("BasePart") and direct.Transparency < 0.98 then return direct.Position, "Head part", direct end
+    if direct and direct:IsA("BasePart") then return direct.Position, "Head part", direct end
     local now = os.clock()
     local cached = headCache[model]
     if not cached or cached.strict ~= strict or now >= cached.expires
@@ -849,46 +849,24 @@ end
 
 local function candidate(humanoid, camera, character, root, params)
     local model, _, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
-    if not model then return end
-    local point, source, headNode = headPoint(model, owner == nil)
-    if not point then return nil, nil, nil, "No head reference" end
+    if not model then return nil, nil, nil, "Mode/range" end
+    local point, source = headPoint(model, owner == nil)
+    if not point then return nil, nil, nil, "No head" end
+    local screen, onScreen = camera:WorldToViewportPoint(point)
+    if not onScreen or screen.Z <= 0 then return nil, nil, nil, "Offscreen" end
     local center = camera.ViewportSize * 0.5
-    local radius = fovRadius(camera.ViewportSize)
-    local eye = camera.CFrame.Position
-
-    local function inspectPoint(position)
-        local screen, onScreen = camera:WorldToViewportPoint(position)
-        if not onScreen or screen.Z <= 0 then return end
-        local offset = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-        if offset > radius then return end
-        local direction = position - eye
-        if direction.Magnitude < 0.1 then return end
-        -- Small extension prevents an endpoint on a surface from being missed.
-        local hit = workspace:Raycast(eye, direction + direction.Unit * 0.05, params)
-        if hit and not hit.Instance:IsDescendantOf(model) then return end
-        return offset, hit
-    end
-
-    local offset, hit = inspectPoint(point)
-    if not offset then return end
-    -- A named head collision is preferred, but some rigs expose only a
-    -- head reference, with no separate queryable collision geometry.
-    -- Keep the actual head reference; never move it toward the torso.
-    if owner then return point, distance, offset, source end
+    local offset = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+    if offset > fovRadius(camera.ViewportSize) then return nil, nil, nil, "Outside FOV" end
+    local direction = point - camera.CFrame.Position
+    if direction.Magnitude < 0.1 then return nil, nil, nil, "Too close" end
+    local hit = workspace:Raycast(camera.CFrame.Position, direction, params)
+    if hit and not hit.Instance:IsDescendantOf(model) then return nil, nil, nil, "Blocked" end
+    -- Restore the original shared visibility rule. Aim at the explicit
+    -- head reference only; collision with the model does not prove a headshot.
     if hit and hit.Instance:IsA("BasePart") and validHeadNode(hit.Instance, model) then
-        return point, distance, offset, "Head verified"
+        source = "Head verified"
     end
-    if not hit then
-        return point, distance, offset, "Head reference (no hit)"
-    end
-    -- A single skinned mesh can carry the animated head bone and its
-    -- collision together. This does not verify a headshot.
-    local carrier = headNode and headNode:FindFirstAncestorWhichIsA("BasePart")
-    if headNode and headNode:IsA("Attachment") and carrier
-        and carrier:IsA("MeshPart") and hit.Instance == carrier then
-        return point, distance, offset, "Head reference (mesh)"
-    end
-    return nil, nil, nil, "Head obstructed"
+    return point, distance, offset, source
 end
 
 local function removeEsp(humanoid)
@@ -1375,8 +1353,10 @@ end))
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
--- Run after ordinary camera updates to reduce tracking lag while moving.
-RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, function()
+local nextAimReindex = 0
+local aimScanStatus = "Searching"
+local nextAimWarning = 0
+local function stepAim()
     if not alive or not enabled then return end
     local character, root = currentAimRig()
     local camera = workspace.CurrentCamera
@@ -1402,15 +1382,35 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
     if not point and target then setTarget(nil); nextSearch = 0 end
     if not point and now >= nextSearch then
         nextSearch = now + 0.15
+        -- Reconcile the shared index occasionally when no target is found.
+        if now >= nextAimReindex then
+            nextAimReindex = now + 3
+            for _, object in ipairs(workspace:GetDescendants()) do register(object) end
+            for humanoid in pairs(humanoids) do
+                if not humanoid:IsDescendantOf(workspace) then humanoids[humanoid] = nil end
+            end
+            nextProxyScan = 0
+            refreshProxyOwners()
+        end
         local best, bestOffset, bestDistance = nil, math.huge, math.huge
+        local total, eligible = 0, 0
+        local rejected = {}
         for humanoid in pairs(humanoids) do
+            total += 1
             local p, d, offset, kind = candidate(humanoid, camera, character, root, rayParams)
-            if not p and not best and kind then source = kind end
+            if kind ~= "Mode/range" then eligible += 1 end
+            if not p and kind then rejected[kind] = (rejected[kind] or 0) + 1 end
             if p and (offset < bestOffset or (offset == bestOffset and d < bestDistance)) then
                 best, bestOffset, bestDistance = humanoid, offset, d
                 point, distance, source = p, d, kind
             end
         end
+        local reason = "Mode/range"
+        local count = 0
+        for _, name in ipairs({"No head", "Offscreen", "Outside FOV", "Blocked", "Too close"}) do
+            if (rejected[name] or 0) > count then reason, count = name, rejected[name] end
+        end
+        aimScanStatus = string.format("Scan: %d | Eligible: %d\n%s", total, eligible, total == 0 and "No humanoids" or reason)
         if best then setTarget(best) end
     end
     if point and target then
@@ -1423,8 +1423,23 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
-        status.Text = (source or "No target in circle") .. " | " .. AIM_MODES[aimModeIndex]
+        status.Text = aimScanStatus
         nextStatus = now + 0.15
+    end
+end
+-- Restore the ordinary post-camera ordering used before v0.71. Isolate
+-- unexpected runtime errors so the HUD can report them instead of failing silently.
+RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, function()
+    if not alive or not enabled then return end
+    local ok, err = pcall(stepAim)
+    if not ok then
+        setTarget(nil)
+        status.Text = "Aim error | See console"
+        local now = os.clock()
+        if now >= nextAimWarning then
+            nextAimWarning = now + 3
+            warn("GYAT aim: " .. tostring(err))
+        end
     end
 end)
 
