@@ -1,5 +1,5 @@
--- GYAT HUB v0.59 | Mob aim, Stable camera and complete HP diagnostic report
-local VERSION = "0.59"
+-- GYAT HUB v0.60 | Mob aim, Stable camera and corpse-loot status
+local VERSION = "0.60"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -672,6 +672,11 @@ local function healthLabel(entry, model, humanoid, part)
     consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false)
     entry.hpObserved = best and best.changed or false
     if not best then return "HP: unavailable" end
+    -- A replicated CorpseLoot child is evidence of loot status, not a numeric HP source.
+    if game.PlaceId == 107065386554237 and not Players:GetPlayerFromCharacter(model)
+        and model:FindFirstChild("CorpseLoot") then
+        return "Corpse loot detected"
+    end
     -- RoZomboid has been observed to leave the native Humanoid at 100/100
     -- even on downed zombies. Never display that placeholder as real HP.
     if game.PlaceId == 107065386554237 and not Players:GetPlayerFromCharacter(model)
