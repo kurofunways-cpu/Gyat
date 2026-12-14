@@ -1,5 +1,5 @@
--- GYAT HUB v0.68 | Gamepad cursor and mouse-ray diagnostic
-local VERSION = "0.68"
+-- GYAT HUB v0.69 | Extended range and local settings persistence
+local VERSION = "0.69"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -15,6 +15,7 @@ local alive = true
 local enabled = false
 local AIM_MODES = {"OFF", "Mobs", "Players", "Hybrid"}
 local aimModeIndex = 1
+local initialAimPending = false
 local espEnabled = false
 local ESP_MODES = {"OFF", "Mobs", "Players", "Hybrid"}
 local espModeIndex = 1
@@ -22,7 +23,7 @@ local espEntries = {}
 local ESP_LIMIT = 30
 local nextEsp = 0
 local connections = {}
-local ranges = {75, 150, 300, 500}
+local ranges = {75, 150, 300, 500, 1000, 1500, 2000}
 local rangeIndex = 2
 local target
 local humanoids = {}
@@ -30,6 +31,54 @@ local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
 local WIDTH, HEIGHT, HEADER = 190, 276, 30
+
+-- Store only validated UI preferences, never live targets or avatar properties.
+-- File APIs are optional (executor-dependent); PlayerGui holds a session fallback.
+local SETTINGS_FILE = "GyatHubSettings.json"
+local SETTINGS_ATTRIBUTE = "GyatHubSettingsV1"
+local settings = {
+    schema = 1, range = 150, aimMode = "OFF", espMode = "OFF",
+    speedMode = "Motion", speedBonus = 0, padCenter = false, minimized = false
+}
+local function finiteNumber(value)
+    return type(value) == "number" and value == value and math.abs(value) < math.huge
+end
+local function decodeSettings(raw)
+    if type(raw) ~= "string" or #raw > 8192 then return end
+    local ok, value = pcall(function() return HttpService:JSONDecode(raw) end)
+    if ok and type(value) == "table" and value.schema == 1 then return value end
+end
+local function loadSettings()
+    local saved
+    if type(readfile) == "function" then
+        local ok, raw = pcall(readfile, SETTINGS_FILE)
+        if ok then saved = decodeSettings(raw) end
+    end
+    -- Prefer the most recent in-session copy if a disk write failed.
+    saved = decodeSettings(playerGui:GetAttribute(SETTINGS_ATTRIBUTE)) or saved
+    if not saved then return end
+    if table.find(ranges, saved.range) then settings.range = saved.range end
+    if table.find(AIM_MODES, saved.aimMode) then settings.aimMode = saved.aimMode end
+    if table.find(ESP_MODES, saved.espMode) then settings.espMode = saved.espMode end
+    if saved.speedMode == "Motion" or saved.speedMode == "WalkSpeed" then settings.speedMode = saved.speedMode end
+    if finiteNumber(saved.speedBonus) then
+        settings.speedBonus = math.round(math.clamp(saved.speedBonus, 0, 80) / 8) * 8
+    end
+    if type(saved.padCenter) == "boolean" then settings.padCenter = saved.padCenter end
+    if type(saved.minimized) == "boolean" then settings.minimized = saved.minimized end
+    if finiteNumber(saved.x) and finiteNumber(saved.y) then
+        settings.x = math.clamp(saved.x, 0, 100000)
+        settings.y = math.clamp(saved.y, 0, 100000)
+    end
+end
+local function saveSettings()
+    local ok, raw = pcall(function() return HttpService:JSONEncode(settings) end)
+    if not ok then return end
+    pcall(function() playerGui:SetAttribute(SETTINGS_ATTRIBUTE, raw) end)
+    if type(writefile) == "function" then pcall(writefile, SETTINGS_FILE, raw) end
+end
+loadSettings()
+rangeIndex = table.find(ranges, settings.range) or 2
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -81,7 +130,7 @@ end
 
 local frame = Instance.new("Frame")
 frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
-frame.Position = UDim2.new(1, -WIDTH - 8, 0.2, 0)
+frame.Position = settings.x and UDim2.fromOffset(settings.x, settings.y) or UDim2.new(1, -WIDTH - 8, 0.2, 0)
 frame.BackgroundColor3 = Color3.fromRGB(23, 24, 30)
 frame.BorderSizePixel = 0
 frame.ClipsDescendants = true
@@ -124,12 +173,12 @@ local minimize = button("-", 138, 4, 22, 22)
 local close = button("X", 164, 4, 22, 22)
 local toggle = button("Aimbot: OFF", 6, 32, 178, 28)
 local espButton = button("ESP: OFF", 6, 64, 178, 26)
-local rangeButton = button("Range: 150 studs", 6, 94, 178, 26)
+local rangeButton = button(string.format("Range: %d studs", ranges[rangeIndex]), 6, 94, 178, 26)
 local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
 local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
-local padCenterEnabled = false
+local padCenterEnabled = settings.padCenter
 local padCenterButton = button(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF", 6, 184, 178, 26)
 padCenterButton.TextSize = 10
 padCenterButton.TextWrapped = true
@@ -145,8 +194,13 @@ status.TextWrapped = true
 status.Text = "Aim OFF | Ready"
 status.Parent = frame
 
-local minimized = false
+local minimized = settings.minimized
 local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, update, status}
+if minimized then
+    for _, item in ipairs(body) do item.Visible = false end
+    frame.Size = UDim2.fromOffset(WIDTH, HEADER)
+    minimize.Text = "+"
+end
 local function clampPosition(x, y)
     local size = gui.AbsoluteSize
     if size.X <= 0 or size.Y <= 0 then return end
@@ -159,12 +213,21 @@ local function clampCurrent()
     local p = frame.AbsolutePosition - gui.AbsolutePosition
     clampPosition(p.X, p.Y)
 end
+local function saveHudPosition()
+    local p = frame.Position
+    if p.X.Scale == 0 and p.Y.Scale == 0 then
+        settings.x, settings.y = p.X.Offset, p.Y.Offset
+    end
+    settings.minimized = minimized
+    saveSettings()
+end
 minimize.Activated:Connect(function()
     minimized = not minimized
     for _, item in ipairs(body) do item.Visible = not minimized end
     frame.Size = UDim2.fromOffset(WIDTH, minimized and HEADER or HEIGHT)
     minimize.Text = minimized and "+" or "-"
     clampCurrent()
+    saveHudPosition()
 end)
 local dragInput, dragStart, startPosition
 title.InputBegan:Connect(function(input)
@@ -183,7 +246,10 @@ table.insert(connections, UserInputService.InputChanged:Connect(function(input)
     end
 end))
 table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-    if input == dragInput then dragInput = nil end
+    if input == dragInput then
+        dragInput = nil
+        saveHudPosition()
+    end
 end))
 table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(clampCurrent))
 task.defer(function() if alive then clampCurrent() end end)
@@ -231,6 +297,8 @@ end
 
 padCenterButton.Activated:Connect(function()
     padCenterEnabled = not padCenterEnabled
+    settings.padCenter = padCenterEnabled
+    saveSettings()
     padCenterButton.Text = padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF"
     if not padCenterEnabled then
         releasePadCenter()
@@ -305,8 +373,8 @@ end))
 
 -- WalkSpeed controls: add steps to the character's original speed.
 -- Retry transient resets a few times, but do not continuously override the game.
-local speedBonus = 0
-local speedMode = "Motion"
+local speedBonus = settings.speedBonus
+local speedMode = settings.speedMode
 local removingCharacter
 local measuredSpeed = 0
 local measuredRoot, measuredPosition, measuredAt
@@ -399,6 +467,8 @@ end
 
 local function changeSpeed(delta)
     speedBonus = math.clamp(speedBonus + delta, 0, MAX_SPEED_BONUS)
+    settings.speedBonus = speedBonus
+    saveSettings()
     retriesLeft = SPEED_RETRIES
     applySpeed(currentHumanoid())
 end
@@ -406,6 +476,8 @@ speedMinus.Activated:Connect(function() changeSpeed(-SPEED_STEP) end)
 speedPlus.Activated:Connect(function() changeSpeed(SPEED_STEP) end)
 speedReset.Activated:Connect(function()
     speedBonus = 0
+    settings.speedBonus = speedBonus
+    saveSettings()
     restoreSpeed()
     showSpeed(currentHumanoid())
 end)
@@ -413,6 +485,8 @@ end)
 speedModeButton.Activated:Connect(function()
     restoreSpeed()
     speedMode = speedMode == "Motion" and "WalkSpeed" or "Motion"
+    settings.speedMode = speedMode
+    saveSettings()
     speedModeButton.Text = "Speed mode: " .. speedMode
     applySpeed(currentHumanoid())
 end)
@@ -1083,6 +1157,7 @@ local function setEnabled(value)
     local wasActive = enabled or espEnabled
     enabled = value
     if not enabled then
+        initialAimPending = false
         aimModeIndex = 1
     elseif aimModeIndex == 1 then
         aimModeIndex = 2
@@ -1099,12 +1174,17 @@ local function setEnabled(value)
     syncIndex(wasActive)
 end
 toggle.Activated:Connect(function()
+    initialAimPending = false
     aimModeIndex = aimModeIndex % #AIM_MODES + 1
+    settings.aimMode = AIM_MODES[aimModeIndex]
+    saveSettings()
     setEnabled(aimModeIndex ~= 1)
 end)
 espButton.Activated:Connect(function()
     local wasActive = enabled or espEnabled
     espModeIndex = espModeIndex % #ESP_MODES + 1
+    settings.espMode = ESP_MODES[espModeIndex]
+    saveSettings()
     espEnabled = espModeIndex ~= 1
     espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
     espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
@@ -1129,6 +1209,8 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 end))
 rangeButton.Activated:Connect(function()
     rangeIndex = rangeIndex % #ranges + 1
+    settings.range = ranges[rangeIndex]
+    saveSettings()
     rangeButton.Text = string.format("Range: %d studs", ranges[rangeIndex])
     setTarget(nil)
     nextSearch = 0
@@ -1154,10 +1236,17 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
     local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
     local camera = workspace.CurrentCamera
     if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then
+        if initialAimPending then
+            fovCircle.Visible = false
+            setTarget(nil)
+            status.Text = "Waiting for character"
+            return
+        end
         setEnabled(false)
         status.Text = "Character unavailable"
         return
     end
+    initialAimPending = false
     if not camera then fovCircle.Visible = false; setTarget(nil); return end
     updateFovCircle(camera)
     local nativeCharacter = player.Character
@@ -1233,6 +1322,21 @@ table.insert(connections, RunService.PreSimulation:Connect(function(dt)
         end
     end
 end))
+
+-- Restore explicit user preferences only after all runtime handlers exist.
+-- A transient death still turns off the current aim session; the saved
+-- preference is not overwritten by that automatic safety reset.
+aimModeIndex = table.find(AIM_MODES, settings.aimMode) or 1
+initialAimPending = aimModeIndex ~= 1
+setEnabled(initialAimPending)
+local wasActiveAtRestore = enabled or espEnabled
+espModeIndex = table.find(ESP_MODES, settings.espMode) or 1
+espEnabled = espModeIndex ~= 1
+espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
+espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+syncIndex(wasActiveAtRestore)
+applySpeed(currentHumanoid())
+saveSettings()
 
 local updating = false
 
