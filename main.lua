@@ -1,5 +1,5 @@
--- GYAT HUB v0.49 | Mob aim, multi-mode ESP, Anti-Fall and respawn speed
-local VERSION = "0.49"
+-- GYAT HUB v0.50 | Mob aim, multi-mode ESP, Anti-Fall and live speed
+local VERSION = "0.50"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -84,7 +84,7 @@ local rangeButton = button("Range: 150 studs", 6, 94, 178, 26)
 local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
-local speedModeButton = button("Speed mode: WalkSpeed", 6, 154, 178, 26)
+local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
 local update = button("Update Script", 6, 184, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
@@ -143,11 +143,8 @@ task.defer(function() if alive then clampCurrent() end end)
 -- WalkSpeed controls: add steps to the character's original speed.
 -- Retry transient resets a few times, but do not continuously override the game.
 local speedBonus = 0
-local speedMode = "WalkSpeed"
-local RESPAWN_SETTLE = 1.5
-local speedCharacter = player.Character
+local speedMode = "Motion"
 local removingCharacter
-local speedReadyAt = 0
 local measuredSpeed = 0
 local measuredRoot, measuredPosition, measuredAt
 local SPEED_STEP = 8
@@ -173,8 +170,7 @@ end
 
 local function currentHumanoid()
     local character = player.Character
-    if not character or character == removingCharacter or character ~= speedCharacter
-        or os.clock() < speedReadyAt or not character:IsDescendantOf(workspace) then return end
+    if not character or character == removingCharacter or not character:IsDescendantOf(workspace) then return end
     local root = character:FindFirstChild("HumanoidRootPart")
     local humanoid = character:FindFirstChildOfClass("Humanoid")
     if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then return humanoid end
@@ -192,7 +188,7 @@ local function showSpeed(humanoid)
         color = Color3.fromRGB(145, 95, 40)
     elseif speedMode == "Motion" and humanoid.WalkSpeed > 0 then
         speedReset.Text = string.format("Motion: %.0f/+%d", measuredSpeed, speedBonus)
-        color = Color3.fromRGB(30, 116, 63)
+        color = measuredSpeed > humanoid.WalkSpeed + 1 and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(145, 95, 40)
     elseif humanoid.WalkSpeed <= 0 then
         speedReset.Text = "Speed: Paused"
         color = Color3.fromRGB(145, 95, 40)
@@ -261,9 +257,7 @@ end)
 local nextSpeedCheck = 0
 table.insert(connections, player.CharacterAdded:Connect(function(character)
     restoreSpeed()
-    speedCharacter = character
     removingCharacter = nil
-    speedReadyAt = os.clock() + RESPAWN_SETTLE
     nextSpeedCheck = 0
     if speedBonus > 0 then showSpeed(nil) end
 end))
@@ -317,9 +311,9 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
     end
 end))
 
--- Alternative movement mode. Only assist intentional, grounded walking.
+-- Motion: apply a bounded target speed after the physics step.
 -- Do not teleport, alter collisions, or alter vertical velocity.
-table.insert(connections, RunService.PreSimulation:Connect(function(dt)
+table.insert(connections, RunService.PostSimulation:Connect(function()
     if not alive or speedMode ~= "Motion" or speedBonus <= 0 then return end
     local humanoid = currentHumanoid()
     if not humanoid or humanoid.WalkSpeed <= 0 or humanoid.SeatPart
@@ -339,8 +333,7 @@ table.insert(connections, RunService.PreSimulation:Connect(function(dt)
     if forward < 0.5 then return end
     local desired = (humanoid.WalkSpeed + speedBonus) * math.min(magnitude, 1)
     if forward >= desired then return end
-    local gain = math.min(desired - forward, 140 * math.clamp(dt, 0, 0.05))
-    local nextVelocity = horizontal + direction * gain
+    local nextVelocity = horizontal + direction * (desired - forward)
     root.AssemblyLinearVelocity = Vector3.new(nextVelocity.X, velocity.Y, nextVelocity.Z)
 end))
 
@@ -662,7 +655,6 @@ end)
 
 table.insert(connections, player.CharacterRemoving:Connect(function(character)
     removingCharacter = character
-    if speedCharacter == character then speedCharacter = nil end
     restoreSpeed()
     if speedBonus > 0 then showSpeed(nil) end
     if enabled then setEnabled(false) end
