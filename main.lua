@@ -1,5 +1,5 @@
--- GYAT HUB v0.41 | Mob aim
-local VERSION = "0.41"
+-- GYAT HUB v0.42 | Mob aim and ESP
+local VERSION = "0.42"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -13,6 +13,10 @@ if previous then previous:Destroy() end
 
 local alive = true
 local enabled = false
+local espEnabled = false
+local espEntries = {}
+local ESP_LIMIT = 30
+local nextEsp = 0
 local connections = {}
 local ranges = {75, 150, 300, 500}
 local rangeIndex = 2
@@ -21,7 +25,7 @@ local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
-local WIDTH, HEIGHT, HEADER = 190, 156, 30
+local WIDTH, HEIGHT, HEADER = 190, 186, 30
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -73,11 +77,12 @@ title.Parent = frame
 local minimize = button("-", 138, 4, 22, 22)
 local close = button("X", 164, 4, 22, 22)
 local toggle = button("Aimbot: OFF", 6, 32, 178, 28)
-local rangeButton = button("Range: 150 studs", 6, 64, 178, 26)
-local update = button("Update Script", 6, 94, 178, 26)
+local espButton = button("ESP: OFF", 6, 64, 178, 26)
+local rangeButton = button("Range: 150 studs", 6, 94, 178, 26)
+local update = button("Update Script", 6, 124, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 123)
+status.Position = UDim2.fromOffset(6, 153)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
@@ -87,7 +92,7 @@ status.Text = "NPCs only | Ready"
 status.Parent = frame
 
 local minimized = false
-local body = {toggle, rangeButton, update, status}
+local body = {toggle, espButton, rangeButton, update, status}
 local function clampPosition(x, y)
     local size = gui.AbsoluteSize
     if size.X <= 0 or size.Y <= 0 then return end
@@ -163,7 +168,7 @@ local function aimPart(model)
     if model.PrimaryPart then return model.PrimaryPart end
 end
 
-local function candidate(humanoid, camera, character, root, params, acquiring)
+local function mobInfo(humanoid, character, root)
     if not humanoid or not humanoid:IsDescendantOf(workspace) or humanoid.Health <= 0 then return end
     local model = humanoid.Parent
     if not model or not model:IsA("Model") or model == character or model:IsDescendantOf(character) or isPlayerModel(model) then return end
@@ -171,6 +176,12 @@ local function candidate(humanoid, camera, character, root, params, acquiring)
     if not part or not part:IsDescendantOf(model) then return end
     local distance = (root.Position - part.Position).Magnitude
     if distance > ranges[rangeIndex] then return end
+    return model, part, distance
+end
+
+local function candidate(humanoid, camera, character, root, params, acquiring)
+    local model, part, distance = mobInfo(humanoid, character, root)
+    if not model then return end
     local point = part.Position
     local screen, onScreen = camera:WorldToViewportPoint(point)
     if not onScreen or screen.Z <= 0 then return end
@@ -185,42 +196,148 @@ local function candidate(humanoid, camera, character, root, params, acquiring)
     return point, distance, offset
 end
 
+local function removeEsp(humanoid)
+    local entry = espEntries[humanoid]
+    if not entry then return end
+    entry.outline:Destroy()
+    entry.billboard:Destroy()
+    espEntries[humanoid] = nil
+end
+
+local function clearEsp()
+    for humanoid in pairs(espEntries) do removeEsp(humanoid) end
+end
+
+local function updateEsp(character, root)
+    local nearby = {}
+    local seenModels = {}
+    for humanoid in pairs(humanoids) do
+        local model, part, distance = mobInfo(humanoid, character, root)
+        if model and not seenModels[model] then
+            seenModels[model] = true
+            table.insert(nearby, {humanoid = humanoid, model = model, part = part, distance = distance})
+        end
+    end
+    table.sort(nearby, function(a, b) return a.distance < b.distance end)
+    local keep = {}
+    for i = 1, math.min(ESP_LIMIT, #nearby) do
+        keep[nearby[i].humanoid] = true
+    end
+    -- Remove stale highlights before allocating new ones.
+    for humanoid in pairs(espEntries) do
+        if not keep[humanoid] then removeEsp(humanoid) end
+    end
+    for i = 1, math.min(ESP_LIMIT, #nearby) do
+        local mob = nearby[i]
+        local humanoid, model = mob.humanoid, mob.model
+        local entry = espEntries[humanoid]
+        if not entry then
+            local outline = Instance.new("Highlight")
+            outline.Name = "GyatMobESP"
+            outline.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            outline.FillTransparency = 0.85
+            outline.OutlineTransparency = 0
+            outline.FillColor = Color3.fromRGB(255, 75, 75)
+            outline.OutlineColor = Color3.fromRGB(255, 75, 75)
+            outline.Adornee = model
+            outline.Parent = gui
+
+            local billboard = Instance.new("BillboardGui")
+            billboard.Name = "GyatMobESPLabel"
+            billboard.Size = UDim2.fromOffset(155, 40)
+            billboard.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
+            billboard.AlwaysOnTop = true
+            billboard.Parent = gui
+            local label = Instance.new("TextLabel")
+            label.Size = UDim2.fromScale(1, 1)
+            label.BackgroundTransparency = 1
+            label.Font = Enum.Font.GothamBold
+            label.TextSize = 11
+            label.TextWrapped = true
+            label.TextStrokeTransparency = 0.25
+            label.Parent = billboard
+            entry = {outline = outline, billboard = billboard, label = label}
+            espEntries[humanoid] = entry
+        end
+        local color = humanoid == target and Color3.fromRGB(60, 220, 100) or Color3.fromRGB(255, 75, 75)
+        entry.outline.Adornee = model
+        entry.outline.FillColor = color
+        entry.outline.OutlineColor = color
+        entry.outline.Enabled = humanoid ~= target
+        entry.billboard.Adornee = mob.part
+        entry.label.TextColor3 = color
+        entry.label.Text = string.format("%s | %.0f studs\nHP: %.0f / %.0f", model.Name, mob.distance, humanoid.Health, humanoid.MaxHealth)
+    end
+end
+
 local function register(object)
     if object:IsA("Humanoid") then humanoids[object] = true end
 end
+local function syncIndex(wasActive)
+    local active = enabled or espEnabled
+    if active and not wasActive then
+        for _, object in ipairs(workspace:GetDescendants()) do register(object) end
+    elseif not active then
+        table.clear(humanoids)
+    end
+end
 table.insert(connections, workspace.DescendantAdded:Connect(function(object)
-    if enabled then register(object) end
+    if enabled or espEnabled then register(object) end
 end))
 table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     if object:IsA("Humanoid") then
         humanoids[object] = nil
+        removeEsp(object)
         if object == target then setTarget(nil) end
     end
 end))
 
 local function setEnabled(value)
+    local wasActive = enabled or espEnabled
     enabled = value
     setTarget(nil)
-    table.clear(humanoids)
+    nextEsp = 0
     nextSearch = 0
     nextStatus = 0
     toggle.Text = enabled and "Aimbot: ON" or "Aimbot: OFF"
     toggle.BackgroundColor3 = enabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
     status.Text = enabled and "Searching for visible NPCs..." or "NPCs only | Ready"
-    if enabled then
-        for _, object in ipairs(workspace:GetDescendants()) do register(object) end
-    end
+    syncIndex(wasActive)
 end
 toggle.Activated:Connect(function() setEnabled(not enabled) end)
+espButton.Activated:Connect(function()
+    local wasActive = enabled or espEnabled
+    espEnabled = not espEnabled
+    espButton.Text = espEnabled and "ESP: ON" or "ESP: OFF"
+    espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+    nextEsp = 0
+    if not espEnabled then clearEsp() end
+    syncIndex(wasActive)
+end)
+table.insert(connections, RunService.Heartbeat:Connect(function()
+    if not alive or not espEnabled or os.clock() < nextEsp then return end
+    nextEsp = os.clock() + 0.2
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then
+        clearEsp()
+        return
+    end
+    updateEsp(character, root)
+end))
 rangeButton.Activated:Connect(function()
     rangeIndex = rangeIndex % #ranges + 1
     rangeButton.Text = string.format("Range: %d studs", ranges[rangeIndex])
     setTarget(nil)
     nextSearch = 0
+    nextEsp = 0
+    clearEsp()
 end)
 
 table.insert(connections, player.CharacterRemoving:Connect(function()
     if enabled then setEnabled(false) end
+    clearEsp()
 end))
 
 local rayParams = RaycastParams.new()
@@ -339,6 +456,8 @@ end)
 gui.Destroying:Connect(function()
     alive = false
     enabled = false
+    espEnabled = false
+    clearEsp()
     RunService:UnbindFromRenderStep(RENDER_KEY)
     table.clear(humanoids)
     for _, connection in ipairs(connections) do connection:Disconnect() end
