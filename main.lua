@@ -1,5 +1,5 @@
--- GYAT HUB v0.45 | Mob aim, ESP, Anti-Fall and WalkSpeed
-local VERSION = "0.45"
+-- GYAT HUB v0.46 | Mob aim, multi-mode ESP, Anti-Fall and WalkSpeed
+local VERSION = "0.46"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -14,6 +14,8 @@ if previous then previous:Destroy() end
 local alive = true
 local enabled = false
 local espEnabled = false
+local ESP_MODES = {"OFF", "Mobs", "Players", "Hybrid"}
+local espModeIndex = 1
 local espEntries = {}
 local ESP_LIMIT = 30
 local nextEsp = 0
@@ -256,15 +258,21 @@ local function aimPart(model)
     if model.PrimaryPart then return model.PrimaryPart end
 end
 
-local function mobInfo(humanoid, character, root)
+local function mobInfo(humanoid, character, root, mode)
     if not humanoid or not humanoid:IsDescendantOf(workspace) or humanoid.Health <= 0 then return end
     local model = humanoid.Parent
-    if not model or not model:IsA("Model") or model == character or model:IsDescendantOf(character) or isPlayerModel(model) then return end
+    if not model or not model:IsA("Model") or model == character or model:IsDescendantOf(character) then return end
+    local owner = Players:GetPlayerFromCharacter(model)
+    if owner == player then return end
+    -- Do not classify nested humanoids inside a player character as NPCs.
+    if not owner and isPlayerModel(model) then return end
+    mode = mode or "Mobs"
+    if mode == "OFF" or (mode == "Mobs" and owner) or (mode == "Players" and not owner) then return end
     local part = aimPart(model)
     if not part or not part:IsDescendantOf(model) then return end
     local distance = (root.Position - part.Position).Magnitude
     if distance > ranges[rangeIndex] then return end
-    return model, part, distance
+    return model, part, distance, owner
 end
 
 local function candidate(humanoid, camera, character, root, params, acquiring)
@@ -405,10 +413,10 @@ local function updateEsp(character, root)
     local nearby = {}
     local seenModels = {}
     for humanoid in pairs(humanoids) do
-        local model, part, distance = mobInfo(humanoid, character, root)
+        local model, part, distance, owner = mobInfo(humanoid, character, root, ESP_MODES[espModeIndex])
         if model and not seenModels[model] then
             seenModels[model] = true
-            table.insert(nearby, {humanoid = humanoid, model = model, part = part, distance = distance})
+            table.insert(nearby, {humanoid = humanoid, model = model, part = part, distance = distance, owner = owner})
         end
     end
     table.sort(nearby, function(a, b) return a.distance < b.distance end)
@@ -452,14 +460,17 @@ local function updateEsp(character, root)
             entry = {outline = outline, billboard = billboard, label = label}
             espEntries[humanoid] = entry
         end
-        local color = humanoid == target and Color3.fromRGB(60, 220, 100) or Color3.fromRGB(255, 75, 75)
+        local color = humanoid == target and Color3.fromRGB(60, 220, 100)
+            or mob.owner and Color3.fromRGB(80, 175, 255)
+            or Color3.fromRGB(255, 75, 75)
         entry.outline.Adornee = model
         entry.outline.FillColor = color
         entry.outline.OutlineColor = color
         entry.outline.Enabled = humanoid ~= target
         entry.billboard.Adornee = mob.part
         entry.label.TextColor3 = color
-        entry.label.Text = string.format("%s | %.0f studs\n%s", model.Name, mob.distance, healthLabel(entry, model, humanoid, mob.part))
+        local displayName = mob.owner and mob.owner.Name or model.Name
+        entry.label.Text = string.format("%s | %.0f studs\n%s", displayName, mob.distance, healthLabel(entry, model, humanoid, mob.part))
     end
 end
 
@@ -500,11 +511,12 @@ end
 toggle.Activated:Connect(function() setEnabled(not enabled) end)
 espButton.Activated:Connect(function()
     local wasActive = enabled or espEnabled
-    espEnabled = not espEnabled
-    espButton.Text = espEnabled and "ESP: ON" or "ESP: OFF"
+    espModeIndex = espModeIndex % #ESP_MODES + 1
+    espEnabled = espModeIndex ~= 1
+    espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
     espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
     nextEsp = 0
-    if not espEnabled then clearEsp() end
+    clearEsp()
     syncIndex(wasActive)
 end)
 table.insert(connections, RunService.Heartbeat:Connect(function()
