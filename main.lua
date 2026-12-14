@@ -1,5 +1,5 @@
--- GYAT HUB v0.62 | Mob aim and compact HUD
-local VERSION = "0.62"
+-- GYAT HUB v0.63 | Mob aim and explicit proxy-character classification
+local VERSION = "0.63"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -352,10 +352,128 @@ local function setTarget(humanoid)
     highlight.Enabled = humanoid ~= nil
 end
 
+-- Player.Character is authoritative for the standard rig. Custom games may
+-- also replicate explicit references to an independently controlled rig.
+-- Do not infer identity from display names, nearby movement or network ownership.
+local proxyOwners, proxyAmbiguous, activeProxy = {}, {}, {}
+local nextProxyScan = 0
+local OWNER_IDS = {"PlayerUserId", "ControllerUserId", "ControllingUserId", "ControlledByUserId", "CharacterOwnerUserId", "OwnerUserId"}
+local OWNER_LINKS = {"Player", "Controller", "ControllingPlayer", "ControlledBy", "CharacterOwner", "Owner"}
+local CHARACTER_LINKS = {"ControlledCharacter", "CurrentCharacter", "ActiveCharacter", "CharacterModel", "ProxyCharacter", "ControlledModel"}
+
+local function modelFromReference(value)
+    if not value then return end
+    if value:IsA("Model") then return value end
+    if value:IsA("Humanoid") or value:IsA("BasePart") then
+        local node = value.Parent
+        while node and node ~= workspace do
+            if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then return node end
+            node = node.Parent
+        end
+    end
+end
+
+local function isRenderedRig(model)
+    local checked = 0
+    for _, node in ipairs(model:GetDescendants()) do
+        if node:IsA("BasePart") and node.Name ~= "HumanoidRootPart" then
+            checked += 1
+            if node.Transparency < 0.98 then return true end
+            if checked >= 96 then break end
+        end
+    end
+    return false
+end
+
+local function refreshProxyOwners()
+    local now = os.clock()
+    if now < nextProxyScan then return end
+    nextProxyScan = now + 0.2
+    table.clear(proxyOwners)
+    table.clear(proxyAmbiguous)
+    table.clear(activeProxy)
+    local users, explicit = {}, {}
+    local roster = Players:GetPlayers()
+    for _, member in ipairs(roster) do users[member.UserId] = member end
+    local function associate(model, owner)
+        if not model or not owner or not model:IsDescendantOf(workspace)
+            or not model:FindFirstChildOfClass("Humanoid") then return end
+        local direct = Players:GetPlayerFromCharacter(model)
+        if direct then return end
+        if proxyOwners[model] and proxyOwners[model] ~= owner then
+            proxyAmbiguous[model] = true
+        else
+            proxyOwners[model] = owner
+        end
+    end
+    for _, member in ipairs(roster) do
+        for _, container in ipairs({member, member.Character or member}) do
+            for _, name in ipairs(CHARACTER_LINKS) do
+                local link = container:FindFirstChild(name)
+                local model = link and link:IsA("ObjectValue") and modelFromReference(link.Value)
+                if model and model ~= member.Character then
+                    associate(model, member)
+                    if proxyOwners[model] == member then
+                        if explicit[member] and explicit[member] ~= model then
+                            explicit[member] = false
+                        elseif explicit[member] == nil then
+                            explicit[member] = model
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local visibleCount, visibleModel = {}, {}
+    local seen = {}
+    for humanoid in pairs(humanoids) do
+        local model = humanoid.Parent
+        if model and model:IsA("Model") and not seen[model] then
+            seen[model] = true
+            if not Players:GetPlayerFromCharacter(model) then
+                for _, node in ipairs({model, humanoid}) do
+                    for _, name in ipairs(OWNER_IDS) do
+                        local id = node:GetAttribute(name)
+                        local child = node:FindFirstChild(name)
+                        if id == nil and child and (child:IsA("IntValue") or child:IsA("NumberValue") or child:IsA("StringValue")) then
+                            id = child.Value
+                        end
+                        if type(id) == "string" then id = tonumber(id) end
+                        if type(id) == "number" then associate(model, users[id]) end
+                    end
+                    for _, name in ipairs(OWNER_LINKS) do
+                        local link = node:FindFirstChild(name)
+                        local value = link and link:IsA("ObjectValue") and link.Value
+                        if value then
+                            local owner = value:IsA("Player") and value.Parent == Players and value
+                                or (value:IsA("Model") and Players:GetPlayerFromCharacter(value))
+                            associate(model, owner)
+                        end
+                    end
+                end
+                local owner = proxyOwners[model]
+                if owner and not proxyAmbiguous[model] and humanoid.Health > 0 and isRenderedRig(model) then
+                    visibleCount[owner] = (visibleCount[owner] or 0) + 1
+                    visibleModel[owner] = model
+                end
+            end
+        end
+    end
+    for _, member in ipairs(roster) do
+        local preferred = explicit[member]
+        if preferred and proxyOwners[preferred] == member and not proxyAmbiguous[preferred]
+            and preferred:FindFirstChildOfClass("Humanoid").Health > 0 and isRenderedRig(preferred) then
+            activeProxy[member] = preferred
+        elseif visibleCount[member] == 1 and (not member.Character or not isRenderedRig(member.Character)) then
+            activeProxy[member] = visibleModel[member]
+        end
+    end
+end
+
 local function isPlayerModel(model)
     local node = model
     while node and node ~= workspace do
-        if node:IsA("Model") and Players:GetPlayerFromCharacter(node) then
+        if node:IsA("Model") and (Players:GetPlayerFromCharacter(node) or proxyOwners[node] or proxyAmbiguous[node]) then
             return true
         end
         node = node.Parent
@@ -375,8 +493,12 @@ local function mobInfo(humanoid, character, root, mode)
     if not humanoid or not humanoid:IsDescendantOf(workspace) or humanoid.Health <= 0 then return end
     local model = humanoid.Parent
     if not model or not model:IsA("Model") or model == character or model:IsDescendantOf(character) then return end
-    local owner = Players:GetPlayerFromCharacter(model)
+    local directOwner = Players:GetPlayerFromCharacter(model)
+    if proxyAmbiguous[model] then return end
+    local owner = directOwner or proxyOwners[model]
     if owner == player then return end
+    -- Suppress the original rig when an explicitly associated alternate is active.
+    if owner and activeProxy[owner] and activeProxy[owner] ~= model then return end
     -- Do not classify nested humanoids inside a player character as NPCs.
     if not owner and isPlayerModel(model) then return end
     mode = mode or "Mobs"
@@ -562,7 +684,7 @@ local function readBarHealth(fill, model)
     return math.round(math.clamp(ratio, 0, 1) * 100), nil, true
 end
 
-local function healthLabel(entry, model, humanoid, part)
+local function healthLabel(entry, model, humanoid, part, owner)
     local now = os.clock()
     if not entry.healthSources or entry.healthModel ~= model or now >= (entry.nextHealthScan or 0) then
         if entry.healthModel ~= model then entry.healthHistory = {} end
@@ -671,13 +793,13 @@ local function healthLabel(entry, model, humanoid, part)
     entry.hpObserved = best and best.changed or false
     if not best then return "HP: unavailable" end
     -- A replicated CorpseLoot child is evidence of loot status, not a numeric HP source.
-    if game.PlaceId == 107065386554237 and not Players:GetPlayerFromCharacter(model)
+    if game.PlaceId == 107065386554237 and not owner
         and model:FindFirstChild("CorpseLoot") then
         return "Corpse loot detected"
     end
     -- RoZomboid has been observed to leave the native Humanoid at 100/100
     -- even on downed zombies. Never display that placeholder as real HP.
-    if game.PlaceId == 107065386554237 and not Players:GetPlayerFromCharacter(model)
+    if game.PlaceId == 107065386554237 and not owner
         and not best.changed and not best.custom then
         return "HP: unavailable"
     end
@@ -752,7 +874,7 @@ local function updateEsp(character, root)
         entry.billboard.Adornee = mob.part
         entry.label.TextColor3 = color
         local displayName = mob.owner and mob.owner.Name or model.Name
-        entry.label.Text = string.format("%s | %.0f studs\n%s", displayName, mob.distance, healthLabel(entry, model, humanoid, mob.part))
+        entry.label.Text = string.format("%s | %.0f studs\n%s", displayName, mob.distance, healthLabel(entry, model, humanoid, mob.part, mob.owner))
     end
 end
 
@@ -764,8 +886,14 @@ local function syncIndex(wasActive)
     local active = enabled or espEnabled
     if active and not wasActive then
         for _, object in ipairs(workspace:GetDescendants()) do register(object) end
+        nextProxyScan = 0
+        refreshProxyOwners()
     elseif not active then
         table.clear(humanoids)
+        table.clear(proxyOwners)
+        table.clear(proxyAmbiguous)
+        table.clear(activeProxy)
+        nextProxyScan = 0
         table.clear(indexedBillboards)
         table.clear(externalHealthBillboards)
         nextBillboardScan = 0
@@ -811,8 +939,9 @@ end)
 table.insert(connections, RunService.Heartbeat:Connect(function()
     if not alive or not espEnabled or os.clock() < nextEsp then return end
     nextEsp = os.clock() + 0.2
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
+    refreshProxyOwners()
+    local character = activeProxy[player] or player.Character
+    local root = character and (character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or aimPart(character))
     local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
     if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then
         clearEsp()
@@ -841,8 +970,9 @@ local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, function(dt)
     if not alive or not enabled then return end
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
+    refreshProxyOwners()
+    local character = activeProxy[player] or player.Character
+    local root = character and (character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or aimPart(character))
     local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
     local camera = workspace.CurrentCamera
     if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then
@@ -851,7 +981,8 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
         return
     end
     if not camera then setTarget(nil); return end
-    rayParams.FilterDescendantsInstances = {character}
+    local nativeCharacter = player.Character
+    rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character and {character, nativeCharacter} or {character}
     local now = os.clock()
     local point, distance = candidate(target, camera, character, root, rayParams, false)
     if not point and target then setTarget(nil); nextSearch = 0 end
