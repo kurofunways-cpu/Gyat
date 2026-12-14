@@ -1,5 +1,5 @@
--- GYAT HUB v0.64 | Selectable aim modes and proxy-character classification
-local VERSION = "0.64"
+-- GYAT HUB v0.65 | Selectable aim modes and visible FOV circle
+local VERSION = "0.65"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -36,6 +36,48 @@ gui.Name = "GyatHub"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 20
 gui.Parent = playerGui
+
+-- Separate non-interactive viewport overlay so the FOV matches projection
+-- coordinates regardless of the HUD's inset, position or minimized state.
+local oldFov = playerGui:FindFirstChild("GyatHubFOV")
+if oldFov then oldFov:Destroy() end
+local fovGui = Instance.new("ScreenGui")
+fovGui.Name = "GyatHubFOV"
+fovGui.ResetOnSpawn = false
+fovGui.DisplayOrder = 19
+fovGui.IgnoreGuiInset = true
+fovGui.ScreenInsets = Enum.ScreenInsets.None
+fovGui.ClipToDeviceSafeArea = false
+fovGui.Parent = playerGui
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "AimCircle"
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.Active = false
+fovCircle.Visible = false
+fovCircle.Parent = fovGui
+local fovCorner = Instance.new("UICorner")
+fovCorner.CornerRadius = UDim.new(0.5, 0)
+fovCorner.Parent = fovCircle
+local fovStroke = Instance.new("UIStroke")
+fovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+fovStroke.Color = Color3.new(1, 1, 1)
+fovStroke.Thickness = 1.5
+fovStroke.Transparency = 0.15
+fovStroke.Parent = fovCircle
+
+local function fovRadius(viewport)
+    return math.min(viewport.X, viewport.Y) * 0.35
+end
+
+local function updateFovCircle(camera)
+    local viewport = camera.ViewportSize
+    local diameter = fovRadius(viewport) * 2
+    fovCircle.Position = UDim2.fromOffset(viewport.X * 0.5, viewport.Y * 0.5)
+    fovCircle.Size = UDim2.fromOffset(diameter, diameter)
+    fovCircle.Visible = enabled and diameter > 0
+end
 
 local frame = Instance.new("Frame")
 frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
@@ -352,6 +394,7 @@ local function setTarget(humanoid)
     target = humanoid
     highlight.Adornee = humanoid and humanoid.Parent or nil
     highlight.Enabled = humanoid ~= nil
+    fovStroke.Color = humanoid and Color3.fromRGB(60, 220, 100) or Color3.new(1, 1, 1)
 end
 
 -- Player.Character is authoritative for the standard rig. Custom games may
@@ -512,7 +555,7 @@ local function mobInfo(humanoid, character, root, mode)
     return model, part, distance, owner
 end
 
-local function candidate(humanoid, camera, character, root, params, acquiring)
+local function candidate(humanoid, camera, character, root, params)
     local model, part, distance = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
     local point = part.Position
@@ -520,8 +563,8 @@ local function candidate(humanoid, camera, character, root, params, acquiring)
     if not onScreen or screen.Z <= 0 then return end
     local center = camera.ViewportSize * 0.5
     local offset = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-    -- Acquire only inside a radius equal to 35% of the shorter viewport side.
-    if acquiring and offset > math.min(center.X, center.Y) * 0.7 then return end
+    -- The displayed circle is also the boundary for retaining a target.
+    if offset > fovRadius(camera.ViewportSize) then return end
     local direction = point - camera.CFrame.Position
     if direction.Magnitude < 0.1 then return end
     local hit = workspace:Raycast(camera.CFrame.Position, direction, params)
@@ -925,6 +968,8 @@ local function setEnabled(value)
     nextEsp = 0
     nextSearch = 0
     nextStatus = 0
+    fovCircle.Visible = false
+    if enabled and workspace.CurrentCamera then updateFovCircle(workspace.CurrentCamera) end
     toggle.Text = "Aimbot: " .. AIM_MODES[aimModeIndex]
     toggle.BackgroundColor3 = enabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
     status.Text = enabled and ("Searching | " .. AIM_MODES[aimModeIndex]) or "Aim OFF | Ready"
@@ -990,17 +1035,18 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
         status.Text = "Character unavailable"
         return
     end
-    if not camera then setTarget(nil); return end
+    if not camera then fovCircle.Visible = false; setTarget(nil); return end
+    updateFovCircle(camera)
     local nativeCharacter = player.Character
     rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character and {character, nativeCharacter} or {character}
     local now = os.clock()
-    local point, distance = candidate(target, camera, character, root, rayParams, false)
+    local point, distance = candidate(target, camera, character, root, rayParams)
     if not point and target then setTarget(nil); nextSearch = 0 end
     if not point and now >= nextSearch then
         nextSearch = now + 0.15
         local best, bestOffset, bestDistance = nil, math.huge, math.huge
         for humanoid in pairs(humanoids) do
-            local p, d, offset = candidate(humanoid, camera, character, root, rayParams, true)
+            local p, d, offset = candidate(humanoid, camera, character, root, rayParams)
             if p and (offset < bestOffset or (offset == bestOffset and d < bestDistance)) then
                 best, bestOffset, bestDistance = humanoid, offset, d
                 point, distance = p, d
@@ -1017,7 +1063,7 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
-        status.Text = "No visible target | " .. AIM_MODES[aimModeIndex]
+        status.Text = "No target in circle | " .. AIM_MODES[aimModeIndex]
         nextStatus = now + 0.15
     end
 end)
@@ -1141,6 +1187,7 @@ gui.Destroying:Connect(function()
     espEnabled = false
     clearEsp()
     RunService:UnbindFromRenderStep(RENDER_KEY)
+    fovGui:Destroy()
     table.clear(humanoids)
     table.clear(indexedBillboards)
     table.clear(externalHealthBillboards)
