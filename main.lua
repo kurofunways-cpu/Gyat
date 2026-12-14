@@ -1,5 +1,5 @@
--- GYAT HUB v0.54 | Mob aim, HP diagnostics and extended camera deadzone
-local VERSION = "0.54"
+-- GYAT HUB v0.55 | Mob aim, HP diagnostics and direct gamepad camera
+local VERSION = "0.55"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -784,7 +784,8 @@ hpDebugButton.Activated:Connect(function()
     local nativeHistory = closestEntry.healthHistory and closestEntry.healthHistory[closest]
     if nativeHistory and nativeHistory.native and nativeHistory.native.changed then changed += 1 end
     print(table.concat(report, "\n"))
-    hpDebugButton.Text = string.format("HP: %d/%d changed", changed, #sources + 1)
+    hpDebugButton.TextSize = 10
+    hpDebugButton.Text = string.format("HP: %d/%d changed\nID: %s", changed, #sources + 1, tostring(game.PlaceId))
     if not enabled then
         status.Text = string.format("Place: %s | HP sources: %d", tostring(game.PlaceId), #sources + 1)
     end
@@ -918,7 +919,9 @@ end)
 -- Camera anti-drift: preserve orientation AND orbit around the current focus.
 -- Read connected gamepads even if the last-input device changed briefly.
 local DRIFT_KEY = "GyatCameraAntiDrift"
-local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1}
+local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1, "Direct"}
+local directMode = false
+local DIRECT_TURN_RATE = math.rad(120)
 local driftLevel = 3
 local STICK_RELEASE = 0.30
 local STICK_RESUME = 0.35
@@ -938,10 +941,16 @@ end
 driftButton.Activated:Connect(function()
     driftLevel = driftLevel % #driftLevels + 1
     local level = driftLevels[driftLevel]
-    -- The maximum preset accepts near-full travel to accommodate calibration.
-    STICK_RESUME = level == 1 and 0.98 or level
+    directMode = level == "Direct"
+    -- Direct integrates only intentional right-stick input, independently
+    -- of the native camera's residual rotation.
+    STICK_RESUME = directMode and 0.90 or (level == 1 and 0.98 or level)
     STICK_RELEASE = math.max(0, STICK_RESUME - 0.05)
-    driftButton.Text = level == 0 and "Anti-Drift: OFF" or string.format("Anti-Drift: %d%%", math.round(level * 100))
+    if directMode then
+        driftButton.Text = "Anti-Drift: Direct"
+    else
+        driftButton.Text = level == 0 and "Anti-Drift: OFF" or string.format("Anti-Drift: %d%%", math.round(level * 100))
+    end
     resetDrift()
 end)
 
@@ -950,7 +959,9 @@ table.insert(connections, UserInputService.InputChanged:Connect(function(input)
         lastStickPad = input.UserInputType
         lastManualCamera = -math.huge
     elseif input.UserInputType == Enum.UserInputType.MouseMovement then
-        if input.Delta.Magnitude > 2 then lastManualCamera = os.clock(); lastStickPad = nil end
+        if input.Delta.Magnitude > 2 and (not directMode or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
+            lastManualCamera = os.clock(); lastStickPad = nil
+        end
     elseif input.UserInputType == Enum.UserInputType.Touch then
         if input.Delta.Magnitude > 0 then lastManualCamera = os.clock(); lastStickPad = nil end
     end
@@ -966,23 +977,24 @@ end))
 local function readStick()
     local last = UserInputService:GetLastInputType()
     local pads = UserInputService:GetConnectedGamepads()
-    local chosen, magnitude
+    local chosen, magnitude, stick
     for _, pad in ipairs(pads) do
         for _, input in ipairs(UserInputService:GetGamepadState(pad)) do
             if input.KeyCode == Enum.KeyCode.Thumbstick2 then
-                local value = Vector2.new(input.Position.X, input.Position.Y).Magnitude
+                local vector = Vector2.new(input.Position.X, input.Position.Y)
+                local value = vector.Magnitude
                 if pad == lastStickPad or pad == last or value >= STICK_RESUME
                     or (#pads == 1 and os.clock() - lastManualCamera > 0.5) then
-                    if not chosen or value > magnitude then chosen, magnitude = pad, value end
+                    if not chosen or value > magnitude then chosen, magnitude, stick = pad, value, vector end
                 end
                 break
             end
         end
     end
-    return chosen, magnitude
+    return chosen, magnitude, stick
 end
 
-RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value - 1, function()
+RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(dt)
     if not alive or STICK_RESUME == 0 or enabled or UserInputService:GetFocusedTextBox()
         or os.clock() - lastManualCamera < 0.5 then
         resetDrift()
@@ -996,7 +1008,7 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value - 1, funct
         resetDrift()
         return
     end
-    local pad, magnitude = readStick()
+    local pad, magnitude, stick = readStick()
     if not pad then resetDrift(); return end
     local current = camera.CFrame
     local function rememberView()
@@ -1011,15 +1023,27 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value - 1, funct
         stickTurning = magnitude > STICK_RELEASE
     end
     if stickTurning then
-        if magnitude > STICK_RELEASE then
+        stickTurning = magnitude > STICK_RELEASE
+    else
+        stickTurning = magnitude >= STICK_RESUME
+    end
+    if stickTurning then
+        if not directMode then
             rememberView()
             return
         end
-        stickTurning = false
-    elseif magnitude >= STICK_RESUME then
-        stickTurning = true
-        rememberView()
-        return
+        -- Never adopt the native camera's yaw/pitch in Direct mode after
+        -- acquiring the view. Stop integrating as soon as the stick is released.
+        local pitch, yaw = driftRotation:ToOrientation()
+        local delta = DIRECT_TURN_RATE * math.clamp(dt, 0, 0.05)
+        local vector = magnitude > 1 and stick.Unit or stick
+        local rotation = CFrame.fromOrientation(
+            math.clamp(pitch + vector.Y * delta, math.rad(-80), math.rad(80)),
+            yaw - vector.X * delta, 0)
+        if driftOrbit then
+            driftOrbit = rotation:VectorToWorldSpace(driftRotation:VectorToObjectSpace(driftOrbit))
+        end
+        driftRotation = rotation
     end
 
     if not driftRotation then return end
