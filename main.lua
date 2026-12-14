@@ -1,5 +1,5 @@
--- GYAT HUB v0.56 | Mob aim, honest HP display and independent stable camera
-local VERSION = "0.56"
+-- GYAT HUB v0.57 | Mob aim, HP field diagnostics and custom camera support
+local VERSION = "0.57"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -421,8 +421,8 @@ end
 
 -- Games may keep real NPC health in replicated attributes or Value objects
 -- instead of updating the default Humanoid.Health. Never estimate lost HP.
-local HEALTH_KEYS = {"CurrentHealth", "CurrentHP", "Health", "HP", "HitPoints", "CurrentHitPoints", "MobHealth", "NPCHealth", "HealthCurrent", "HPCurrent", "RemainingHealth", "RemainingHP"}
-local MAX_HEALTH_KEYS = {"MaxHealth", "MaximumHealth", "MaxHP", "MaximumHP", "MaxHitPoints", "MaxMobHealth", "MaxNPCHealth"}
+local HEALTH_KEYS = {"CurrentHealth", "CurrentHP", "Health", "HP", "HitPoints", "CurrentHitPoints", "MobHealth", "NPCHealth", "HealthCurrent", "HPCurrent", "RemainingHealth", "RemainingHP", "CurrentLife", "LifeCurrent", "CurrentHealthPoints", "HealthPoints", "HealthRemaining", "HPRemaining"}
+local MAX_HEALTH_KEYS = {"MaxHealth", "MaximumHealth", "MaxHP", "MaximumHP", "MaxHitPoints", "MaxMobHealth", "MaxNPCHealth", "MaxLife", "MaximumLife", "MaxHealthPoints", "HealthMax", "HPMax"}
 local function normalizedHealthName(name)
     return name:lower():gsub("[^%w]", "")
 end
@@ -581,10 +581,11 @@ local function healthLabel(entry, model, humanoid, part)
         add(humanoid)
         add(part)
         local descendants = model:GetDescendants()
+        -- Include attributes on other replicated instance classes as well.
         for _, child in ipairs(descendants) do
-            if child:IsA("Folder") or child:IsA("Configuration") or child:IsA("BasePart") then
+            if not child:IsA("GuiObject") and not child:IsA("LuaSourceContainer") then
                 add(child)
-                if #nodes >= 128 then break end
+                if #nodes >= 256 then break end
             end
         end
         local sources = {}
@@ -752,7 +753,34 @@ local function updateEsp(character, root)
     end
 end
 
--- On-demand local diagnostic of the nearest visible ESP mob; no uploads.
+-- Snapshot numeric fields on a single mob for comparison after damage.
+-- Unknown numeric fields are diagnostic candidates only, never automatic HP.
+local function probeMobFields(model)
+    local fields, count = {}, 0
+    local nodes = model:GetDescendants()
+    table.insert(nodes, 1, model)
+    local function add(node, key, value)
+        value = numericHealth(value)
+        if value == nil or count >= 256 then return end
+        fields[node] = fields[node] or {}
+        if fields[node][key] == nil then count += 1 end
+        fields[node][key] = value
+    end
+    for i, node in ipairs(nodes) do
+        if i > 512 or count >= 256 then break end
+        if not node:IsA("LuaSourceContainer") and not node:IsA("GuiObject") then
+            for key, value in pairs(node:GetAttributes()) do
+                add(node, "attr:" .. key, value)
+            end
+            if node:IsA("NumberValue") or node:IsA("IntValue") or node:IsA("StringValue") then
+                add(node, "Value", node.Value)
+            end
+        end
+    end
+    return fields, count
+end
+
+-- On-demand local diagnostic of the nearest ESP mob; no uploads.
 hpDebugButton.Activated:Connect(function()
     local character = player.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -789,11 +817,36 @@ hpDebugButton.Activated:Connect(function()
     end
     local nativeHistory = closestEntry.healthHistory and closestEntry.healthHistory[closest]
     if nativeHistory and nativeHistory.native and nativeHistory.native.changed then changed += 1 end
+    local fields, fieldCount = probeMobFields(closest.Parent)
+    local previousFields = closestEntry.hpProbe
+    local differences, firstChange = 0, nil
+    if previousFields then
+        for node, values in pairs(fields) do
+            local old = previousFields[node]
+            if old then
+                for key, value in pairs(values) do
+                    if old[key] ~= nil and old[key] ~= value then
+                        differences += 1
+                        firstChange = firstChange or (node.Name .. "." .. key)
+                        if differences <= 24 then
+                            table.insert(report, string.format("Candidate %s.%s: %g -> %g", node.Name, key, old[key], value))
+                        end
+                    end
+                end
+            end
+        end
+    end
+    closestEntry.hpProbe = fields
+    table.insert(report, string.format("Numeric probe: %d fields, %d changed since previous sample on this mob", fieldCount, differences))
     print(table.concat(report, "\n"))
     hpDebugButton.TextSize = 10
-    hpDebugButton.Text = string.format("HP: %d/%d changed\nID: %s", changed, #sources + 1, tostring(game.PlaceId))
+    hpDebugButton.Text = previousFields
+        and string.format("HP: %d/%d | Fields: %d changed", changed, #sources + 1, differences)
+        or string.format("HP: %d/%d | Sample saved", changed, #sources + 1)
     if not enabled then
-        status.Text = string.format("Place: %s | HP sources: %d", tostring(game.PlaceId), #sources + 1)
+        status.Text = previousFields
+            and (firstChange and ("Changed: " .. firstChange) or "No numeric field changed")
+            or string.format("%s | Hit, then tap HP again", closest.Parent.Name)
     end
 end)
 
@@ -1036,14 +1089,27 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
     local camera = workspace.CurrentCamera
     local character = player.Character
     local subject = camera and camera.CameraSubject
-    if not camera or (camera.CameraType ~= Enum.CameraType.Custom and camera.CameraType ~= Enum.CameraType.Follow
-        and not (stableMode and camera == stableCamera and camera.CameraType == Enum.CameraType.Scriptable))
-        or not character or not subject or not subject:IsDescendantOf(character) then
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local ownHumanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local nearbyCustom = stableMode and game.PlaceId == 107065386554237 and camera
+        and camera.CameraType == Enum.CameraType.Scriptable and root and root:IsA("BasePart")
+        and ownHumanoid and ownHumanoid.Health > 0
+        and (camera.CFrame.Position - root.Position).Magnitude <= 50
+        and (not subject or subject:IsDescendantOf(character))
+    local nativeCamera = camera and (camera.CameraType == Enum.CameraType.Custom or camera.CameraType == Enum.CameraType.Follow)
+    local ownedStable = stableMode and camera and camera == stableCamera and camera.CameraType == Enum.CameraType.Scriptable
+    if not camera or not character or not (nativeCamera or ownedStable or nearbyCustom)
+        or (not nearbyCustom and not ownedStable and (not subject or not subject:IsDescendantOf(character))) then
         resetDrift()
+        if stableMode then driftButton.Text = "Stable | Camera not eligible" end
         return
     end
     local pad, magnitude, stick = readStick()
-    if not pad then resetDrift(); return end
+    if not pad then
+        resetDrift()
+        if stableMode then driftButton.Text = "Stable | No gamepad" end
+        return
+    end
     local current = camera.CFrame
     local function rememberView()
         driftRotation = current.Rotation
@@ -1057,12 +1123,20 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
         stickTurning = magnitude > STICK_RELEASE
     end
     if stableMode then
-        local root = character:FindFirstChild("HumanoidRootPart")
-        if not root or not root:IsA("BasePart") then resetDrift(); return end
+        if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then resetDrift(); return end
         if not stableCamera then
             stableCamera, stableType, stableAnchor = camera, camera.CameraType, root
-            stableFocusOffset = camera.Focus.Position - root.Position
-            stableDistance = (current.Position - camera.Focus.Position).Magnitude
+            local initialFocus = camera.Focus.Position
+            if (initialFocus - root.Position).Magnitude > 15 then
+                -- A custom camera may not maintain Camera.Focus. Recover a
+                -- local focus along the current viewing direction.
+                local projected = (root.Position + Vector3.new(0, 2, 0) - current.Position):Dot(current.LookVector)
+                initialFocus = current.Position + current.LookVector * math.clamp(projected, 0.1, 50)
+            end
+            stableFocusOffset = initialFocus - root.Position
+            local offset = current.Position - initialFocus
+            stableDistance = offset.Magnitude
+            driftOrbit = stableDistance > 1 and offset.Unit or nil
             stableEyeOffset = current.Position - root.Position
             camera.CameraType = Enum.CameraType.Scriptable
         elseif stableAnchor ~= root then
@@ -1071,10 +1145,14 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
         end
         -- A stuck, unchanged input must not keep turning indefinitely.
         -- This is deliberately strict; a perfectly steady hold may time out.
-        if os.clock() - lastStickEvent > 0.25 or lastStickPad ~= pad or eventStick.Magnitude < STICK_RELEASE then
+        local rawMagnitude = magnitude
+        if os.clock() - lastStickEvent > 0.25 or lastStickPad ~= pad or eventStick.Magnitude < STICK_RELEASE
+            or rawMagnitude < STICK_RELEASE then
             magnitude, stick = 0, Vector2.zero
+        else
+            stick, magnitude = eventStick, eventStick.Magnitude
         end
-        driftButton.Text = string.format("Stable | Stick: %.0f%%", math.clamp(magnitude, 0, 1) * 100)
+        driftButton.Text = string.format("Stable | Raw %.0f / %.0f%%", math.clamp(rawMagnitude, 0, 1) * 100, math.clamp(magnitude, 0, 1) * 100)
     end
     if stickTurning then
         stickTurning = magnitude > STICK_RELEASE
