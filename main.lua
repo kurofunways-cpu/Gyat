@@ -1,5 +1,5 @@
--- GYAT HUB v0.78 | Restore shared aim selection and report rejection reasons
-local VERSION = "0.78"
+-- GYAT HUB v0.79 | Final-frame head alignment and reference diagnostics
+local VERSION = "0.79"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -30,6 +30,7 @@ local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
+local ALIGN_KEY = "GyatMobAimFinal"
 local WIDTH, HEIGHT, HEADER = 190, 276, 30
 
 -- Store only validated UI preferences, never live targets or avatar properties.
@@ -791,7 +792,9 @@ end
 
 local function headPoint(model, strict)
     local direct = model:FindFirstChild("Head")
-    if direct and direct:IsA("BasePart") then return direct.Position, "Head part", direct end
+    if direct and direct:IsA("BasePart") and (not strict or direct.Transparency < 0.98) then
+        return direct.Position, "Head part", direct
+    end
     local now = os.clock()
     local cached = headCache[model]
     if not cached or cached.strict ~= strict or now >= cached.expires
@@ -818,6 +821,8 @@ local function headPoint(model, strict)
         headCache[model] = cached
     end
     local head = cached.node
+    -- Preserve compatibility with a named direct head when custom references tie.
+    if not head and direct and direct:IsA("BasePart") then head = direct end
     if not head then return end
     if head:IsA("Bone") then
         local point = head.TransformedWorldCFrame.Position
@@ -850,7 +855,7 @@ end
 local function candidate(humanoid, camera, character, root, params)
     local model, _, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return nil, nil, nil, "Mode/range" end
-    local point, source = headPoint(model, owner == nil)
+    local point, source, headNode = headPoint(model, owner == nil)
     if not point then return nil, nil, nil, "No head" end
     local screen, onScreen = camera:WorldToViewportPoint(point)
     if not onScreen or screen.Z <= 0 then return nil, nil, nil, "Offscreen" end
@@ -866,7 +871,7 @@ local function candidate(humanoid, camera, character, root, params)
     if hit and hit.Instance:IsA("BasePart") and validHeadNode(hit.Instance, model) then
         source = "Head verified"
     end
-    return point, distance, offset, source
+    return point, distance, offset, source, headNode
 end
 
 local function removeEsp(humanoid)
@@ -1356,7 +1361,10 @@ rayParams.FilterType = Enum.RaycastFilterType.Exclude
 local nextAimReindex = 0
 local aimScanStatus = "Searching"
 local nextAimWarning = 0
+local finalAimTarget, finalAimCamera
+local finalCorrection = 0
 local function stepAim()
+    finalAimTarget, finalAimCamera = nil, nil
     if not alive or not enabled then return end
     local character, root = currentAimRig()
     local camera = workspace.CurrentCamera
@@ -1414,12 +1422,13 @@ local function stepAim()
         if best then setTarget(best) end
     end
     if point and target then
+        finalAimTarget, finalAimCamera = target, camera
         local eye = camera.CFrame.Position
         -- Keep the camera aligned with the current head position each frame.
         -- No interpolation delay; preserve the camera origin.
         camera.CFrame = CFrame.lookAt(eye, point)
         if now >= nextStatus then
-            status.Text = string.format("%s | %.0f studs\n%s", target.Parent.Name, distance, source or "Head")
+            status.Text = string.format("%s | %.0f studs\n%s | %.1f°", target.Parent.Name, distance, source or "Head", finalCorrection)
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
@@ -1433,6 +1442,7 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
     if not alive or not enabled then return end
     local ok, err = pcall(stepAim)
     if not ok then
+        finalAimTarget, finalAimCamera = nil, nil
         setTarget(nil)
         status.Text = "Aim error | See console"
         local now = os.clock()
@@ -1440,6 +1450,33 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
             nextAimWarning = now + 3
             warn("GYAT aim: " .. tostring(err))
         end
+    end
+end)
+
+-- Keep acquisition at Camera+1, but revalidate the same target after other
+-- ordinary camera updates. Never acquire a second target in this pass.
+RunService:BindToRenderStep(ALIGN_KEY, Enum.RenderPriority.Last.Value + 1, function()
+    local selected, selectedCamera = finalAimTarget, finalAimCamera
+    finalAimTarget, finalAimCamera = nil, nil
+    if not alive or not enabled or not selected or selected ~= target then return end
+    local camera = workspace.CurrentCamera
+    if not camera or camera ~= selectedCamera then return end
+    local ok, err = pcall(function()
+        local character, root = currentAimRig()
+        if not character or character ~= lastAimCharacter then return end
+        local nativeCharacter = player.Character
+        rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character
+            and {character, nativeCharacter} or {character}
+        local point = candidate(selected, camera, character, root, rayParams)
+        if not point then return end
+        local eye = camera.CFrame.Position
+        local desired = CFrame.lookAt(eye, point)
+        finalCorrection = math.deg(math.acos(math.clamp(camera.CFrame.LookVector:Dot(desired.LookVector), -1, 1)))
+        camera.CFrame = desired
+    end)
+    if not ok and os.clock() >= nextAimWarning then
+        nextAimWarning = os.clock() + 3
+        warn("GYAT final aim: " .. tostring(err))
     end
 end)
 
@@ -1577,6 +1614,8 @@ gui.Destroying:Connect(function()
     espEnabled = false
     clearEsp()
     RunService:UnbindFromRenderStep(RENDER_KEY)
+    RunService:UnbindFromRenderStep(ALIGN_KEY)
+    finalAimTarget, finalAimCamera = nil, nil
     fovGui:Destroy()
     table.clear(headCache)
     table.clear(humanoids)
