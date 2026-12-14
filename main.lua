@@ -1,5 +1,5 @@
--- GYAT HUB v0.63 | Mob aim and explicit proxy-character classification
-local VERSION = "0.63"
+-- GYAT HUB v0.64 | Selectable aim modes and proxy-character classification
+local VERSION = "0.64"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -13,6 +13,8 @@ if previous then previous:Destroy() end
 
 local alive = true
 local enabled = false
+local AIM_MODES = {"OFF", "Mobs", "Players", "Hybrid"}
+local aimModeIndex = 1
 local espEnabled = false
 local ESP_MODES = {"OFF", "Mobs", "Players", "Hybrid"}
 local espModeIndex = 1
@@ -94,7 +96,7 @@ status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
 status.TextSize = 11
 status.TextWrapped = true
-status.Text = "NPCs only | Ready"
+status.Text = "Aim OFF | Ready"
 status.Parent = frame
 
 local minimized = false
@@ -511,7 +513,7 @@ local function mobInfo(humanoid, character, root, mode)
 end
 
 local function candidate(humanoid, camera, character, root, params, acquiring)
-    local model, part, distance = mobInfo(humanoid, character, root)
+    local model, part, distance = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
     local point = part.Position
     local screen, onScreen = camera:WorldToViewportPoint(point)
@@ -914,16 +916,24 @@ end))
 local function setEnabled(value)
     local wasActive = enabled or espEnabled
     enabled = value
+    if not enabled then
+        aimModeIndex = 1
+    elseif aimModeIndex == 1 then
+        aimModeIndex = 2
+    end
     setTarget(nil)
     nextEsp = 0
     nextSearch = 0
     nextStatus = 0
-    toggle.Text = enabled and "Aimbot: ON" or "Aimbot: OFF"
+    toggle.Text = "Aimbot: " .. AIM_MODES[aimModeIndex]
     toggle.BackgroundColor3 = enabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
-    status.Text = enabled and "Searching for visible NPCs..." or "NPCs only | Ready"
+    status.Text = enabled and ("Searching | " .. AIM_MODES[aimModeIndex]) or "Aim OFF | Ready"
     syncIndex(wasActive)
 end
-toggle.Activated:Connect(function() setEnabled(not enabled) end)
+toggle.Activated:Connect(function()
+    aimModeIndex = aimModeIndex % #AIM_MODES + 1
+    setEnabled(aimModeIndex ~= 1)
+end)
 espButton.Activated:Connect(function()
     local wasActive = enabled or espEnabled
     espModeIndex = espModeIndex % #ESP_MODES + 1
@@ -1007,7 +1017,7 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
-        status.Text = "No visible NPC in range"
+        status.Text = "No visible target | " .. AIM_MODES[aimModeIndex]
         nextStatus = now + 0.15
     end
 end)
