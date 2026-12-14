@@ -1,11 +1,11 @@
--- GYAT HUB v0.39 | Local visual effects
+-- GYAT HUB v0.40 | Local visual effects
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local VERSION = "0.39"
+local VERSION = "0.40"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 
 local previous = playerGui:FindFirstChild("GyatHub")
@@ -1397,6 +1397,7 @@ hitButton.Activated:Connect(function()
                             if aimOutside(attempt > 1) then foundSurface = true; break end
                             task.wait(0.2)
                         end
+                        if not valid() then return end
                         if not foundSurface then
                             skipped += 1
                             lastBlocked = "No surface: " .. strikeTrunk.Name
@@ -1404,8 +1405,8 @@ hitButton.Activated:Connect(function()
                             cooldown[tree] = os.clock() + 3
                             walkStatus.Text = lastBlocked
                             if restoreAim then restoreAim(); restoreAim = nil end
-                            task.wait(0.75)
                             clearAimMarker()
+                            task.wait(0.75)
                             continue
                         end
                         task.wait(0.15)
@@ -1564,7 +1565,7 @@ hitButton.Activated:Connect(function()
                             if not valid() then return end
                             if broken() then
                                 count += 1
-                                diagnostic.Text = "Tree broken"
+                                walkStatus.Text = "Tree broken"
                                 preferredTree = nil
                                 consecutiveRetries = 0
                                 -- The spawn mark survives cutting; only the live target is removed.
