@@ -1,5 +1,5 @@
--- GYAT HUB v0.74 | Validate custom NPC head alignment against geometry
-local VERSION = "0.74"
+-- GYAT HUB v0.75 | Strict NPC head hitbox validation
+local VERSION = "0.75"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -753,6 +753,8 @@ end
 local headCache = {}
 local function headNameRank(node, model)
     local name = node.Name:lower():gsub("[^%w]", "")
+    if node:IsA("BasePart") and (name == "headhitbox" or name == "hitboxhead"
+        or name == "skullhitbox" or name == "hitboxskull") then return 5 end
     if name == "headcenter" or name == "skullcenter" or name == "headcentre" then return 4 end
     if name == "head" then return 3 end
     if name == "skull" or name == "cranium" or name == "headhitbox"
@@ -776,19 +778,23 @@ local function validHeadNode(node, model)
     return ancestor == model
 end
 
-local function headPoint(model)
+local function headPoint(model, strict)
     local direct = model:FindFirstChild("Head")
-    if direct and direct:IsA("BasePart") and direct.Transparency < 0.98 then return direct.Position, "Head part" end
+    if not strict and direct and direct:IsA("BasePart") and direct.Transparency < 0.98 then return direct.Position, "Head part" end
     local now = os.clock()
     local cached = headCache[model]
-    if not cached or now >= cached.expires or (cached.node and not validHeadNode(cached.node, model)) then
+    if not cached or cached.strict ~= strict or now >= cached.expires
+        or (cached.node and not validHeadNode(cached.node, model)) then
         local best, score, ambiguous = nil, 0, false
         for _, node in ipairs(model:GetDescendants()) do
             if (node:IsA("BasePart") or node:IsA("Attachment")) and validHeadNode(node, model) then
                 local nameRank = headNameRank(node, model)
                 -- Explicit center markers and physical head parts outrank raw joint pivots.
                 local rank = nameRank * 2
-                if nameRank == 4 then rank += 40
+                if strict and node:IsA("BasePart") and node.CanQuery then
+                    -- Prefer queryable, explicitly named head hitboxes for NPCs.
+                    rank += 100 + (node.Transparency < 0.98 and 1 or 0)
+                elseif nameRank == 4 then rank += 40
                 elseif node:IsA("BasePart") then rank += node.Transparency < 0.98 and 30 or 20 end
                 if rank > score then
                     best, score, ambiguous = node, rank, false
@@ -797,7 +803,7 @@ local function headPoint(model)
                 end
             end
         end
-        cached = {node = not ambiguous and best or nil, expires = now + 1}
+        cached = {node = not ambiguous and best or nil, expires = now + 1, strict = strict}
         headCache[model] = cached
     end
     local head = cached.node
@@ -831,9 +837,9 @@ local function headPoint(model)
 end
 
 local function candidate(humanoid, camera, character, root, params)
-    local model, anchor, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
+    local model, _, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
-    local point, source = headPoint(model)
+    local point, source = headPoint(model, owner == nil)
     if not point then return end
     local center = camera.ViewportSize * 0.5
     local radius = fovRadius(camera.ViewportSize)
@@ -854,24 +860,13 @@ local function candidate(humanoid, camera, character, root, params)
 
     local offset, hit = inspectPoint(point)
     if not offset then return end
-    -- Standard player rigs keep their previous behavior. For NPCs, a clear
-    -- ray without a hit is not evidence that the head lies on the geometry.
-    if owner or hit then return point, distance, offset, source end
-
-    -- Try a small correction toward the rig anchor, without switching to
-    -- the torso. Each candidate must actually hit the NPC inside the FOV.
-    local inward = anchor.Position - point
-    if inward.Magnitude > 0.05 then
-        for _, fraction in ipairs({0.1, 0.2, 0.3}) do
-            local corrected = point + inward * fraction
-            local correctedOffset, correctedHit = inspectPoint(corrected)
-            if correctedOffset and correctedHit then
-                return corrected, distance, correctedOffset, string.format("Head adjusted %d%%", math.round(fraction * 100))
-            end
-        end
+    -- Never correct an NPC head point toward its torso. A collision on an
+    -- arbitrary part of a skinned model cannot establish a head hit.
+    if owner then return point, distance, offset, source end
+    if hit and hit.Instance:IsA("BasePart") and validHeadNode(hit.Instance, model) then
+        return point, distance, offset, "Head verified"
     end
-    -- Do not lock onto an unsupported point in empty space.
-    return
+    return nil, nil, nil, "Head unverified"
 end
 
 local function removeEsp(humanoid)
@@ -1391,6 +1386,7 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
         local best, bestOffset, bestDistance = nil, math.huge, math.huge
         for humanoid in pairs(humanoids) do
             local p, d, offset, kind = candidate(humanoid, camera, character, root, rayParams)
+            if not p and kind == "Head unverified" then source = kind end
             if p and (offset < bestOffset or (offset == bestOffset and d < bestDistance)) then
                 best, bestOffset, bestDistance = humanoid, offset, d
                 point, distance, source = p, d, kind
@@ -1408,7 +1404,8 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
-        status.Text = "No target in circle | " .. AIM_MODES[aimModeIndex]
+        status.Text = source == "Head unverified" and "Head unverified | " .. AIM_MODES[aimModeIndex]
+            or "No target in circle | " .. AIM_MODES[aimModeIndex]
         nextStatus = now + 0.15
     end
 end)
