@@ -1,5 +1,5 @@
--- GYAT HUB v0.65 | Selectable aim modes and visible FOV circle
-local VERSION = "0.65"
+-- GYAT HUB v0.66 | Head-only camera aim and smaller FOV circle
+local VERSION = "0.66"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -68,7 +68,7 @@ fovStroke.Transparency = 0.15
 fovStroke.Parent = fovCircle
 
 local function fovRadius(viewport)
-    return math.min(viewport.X, viewport.Y) * 0.35
+    return math.min(viewport.X, viewport.Y) * 0.15
 end
 
 local function updateFovCircle(camera)
@@ -556,9 +556,13 @@ local function mobInfo(humanoid, character, root, mode)
 end
 
 local function candidate(humanoid, camera, character, root, params)
-    local model, part, distance = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
+    local model, _, distance = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
-    local point = part.Position
+    -- Head-only camera aim; never fall back to the torso or root.
+    -- Keep the shared ESP anchor and classification unchanged.
+    local head = model:FindFirstChild("Head")
+    if not head or not head:IsA("BasePart") then return end
+    local point = head.Position
     local screen, onScreen = camera:WorldToViewportPoint(point)
     if not onScreen or screen.Z <= 0 then return end
     local center = camera.ViewportSize * 0.5
