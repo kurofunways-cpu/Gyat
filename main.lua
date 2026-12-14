@@ -1,5 +1,5 @@
--- GYAT HUB v0.43 | Mob aim, ESP and Anti-Fall
-local VERSION = "0.43"
+-- GYAT HUB v0.44 | Mob aim, ESP health and Anti-Fall
+local VERSION = "0.44"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -208,6 +208,111 @@ local function clearEsp()
     for humanoid in pairs(espEntries) do removeEsp(humanoid) end
 end
 
+-- Games may keep real NPC health in replicated attributes or Value objects
+-- instead of updating the default Humanoid.Health. Never estimate lost HP.
+local HEALTH_KEYS = {"CurrentHealth", "CurrentHP", "Health", "HP", "HitPoints", "CurrentHitPoints", "MobHealth", "NPCHealth"}
+local MAX_HEALTH_KEYS = {"MaxHealth", "MaximumHealth", "MaxHP", "MaximumHP", "MaxHitPoints", "MaxMobHealth", "MaxNPCHealth"}
+local function validHealth(value)
+    return type(value) == "number" and value == value and value >= 0 and value < math.huge
+end
+local function readHealthField(node, key, kind)
+    if kind == "attribute" then return node:GetAttribute(key) end
+    local child = node:FindFirstChild(key)
+    if child and (child:IsA("NumberValue") or child:IsA("IntValue")) then
+        return child.Value
+    end
+end
+local function readMaxHealth(node, kind)
+    for _, key in ipairs(MAX_HEALTH_KEYS) do
+        local value = readHealthField(node, key, kind)
+        if validHealth(value) and value > 0 then return value end
+    end
+end
+
+local function healthLabel(entry, model, humanoid, part)
+    local now = os.clock()
+    if not entry.healthSources or entry.healthModel ~= model or now >= (entry.nextHealthScan or 0) then
+        if entry.healthModel ~= model then entry.healthHistory = {} end
+        entry.healthModel = model
+        entry.nextHealthScan = now + 1
+        local nodes, seen = {}, {}
+        local function add(node)
+            if node and not seen[node] then
+                seen[node] = true
+                table.insert(nodes, node)
+            end
+        end
+        add(model)
+        add(humanoid)
+        add(part)
+        for _, child in ipairs(model:GetChildren()) do
+            if child:IsA("Folder") or child:IsA("Configuration") or child:IsA("BasePart") then
+                add(child)
+                for _, nested in ipairs(child:GetChildren()) do
+                    if nested:IsA("Folder") or nested:IsA("Configuration") then add(nested) end
+                end
+            end
+        end
+        local sources = {}
+        for _, node in ipairs(nodes) do
+            for _, key in ipairs(HEALTH_KEYS) do
+                for _, kind in ipairs({"attribute", "value"}) do
+                    if validHealth(readHealthField(node, key, kind)) then
+                        table.insert(sources, {node = node, key = key, kind = kind})
+                    end
+                end
+            end
+        end
+        entry.healthSources = sources
+        -- Prune sources that vanished, while retaining change evidence for live ones.
+        local old = entry.healthHistory or {}
+        local history = {}
+        for _, source in ipairs(sources) do
+            local node, id = source.node, source.kind .. ":" .. source.key
+            history[node] = history[node] or {}
+            history[node][id] = old[node] and old[node][id] or {}
+        end
+        history[humanoid] = history[humanoid] or {}
+        history[humanoid].native = old[humanoid] and old[humanoid].native or {}
+        entry.healthHistory = history
+    end
+
+    local best, bestRank
+    local function consider(node, id, hp, maxHP, custom)
+        if not validHealth(hp) then return end
+        if not validHealth(maxHP) or maxHP <= 0 or hp > maxHP then maxHP = nil end
+        local record = entry.healthHistory[node][id]
+        if record.last ~= nil and record.last ~= hp then record.changed = true end
+        record.last = hp
+        -- Prefer a field that actually changes over a constant default.
+        local rank = (record.changed and 10 or 0) + (custom and 2 or 0) + (maxHP and 1 or 0)
+        if not bestRank or rank > bestRank then
+            bestRank = rank
+            best = {hp = hp, maxHP = maxHP, changed = record.changed, custom = custom}
+        end
+    end
+    for _, source in ipairs(entry.healthSources) do
+        local node, kind, key = source.node, source.kind, source.key
+        if node == model or node:IsDescendantOf(model) then
+            local hp = readHealthField(node, key, kind)
+            local maxHP = readMaxHealth(node, kind)
+                or readMaxHealth(node, kind == "attribute" and "value" or "attribute")
+            if not maxHP and node ~= model then
+                maxHP = readMaxHealth(model, kind)
+                    or readMaxHealth(model, kind == "attribute" and "value" or "attribute")
+            end
+            consider(node, kind .. ":" .. key, hp, maxHP, true)
+        end
+    end
+    consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false)
+    if not best then return "HP: unavailable" end
+    local prefix = best.changed and "HP" or "HP?"
+    if best.maxHP then
+        return string.format("%s: %g / %g", prefix, best.hp, best.maxHP)
+    end
+    return string.format("%s: %g", prefix, best.hp)
+end
+
 local function updateEsp(character, root)
     local nearby = {}
     local seenModels = {}
@@ -266,7 +371,7 @@ local function updateEsp(character, root)
         entry.outline.Enabled = humanoid ~= target
         entry.billboard.Adornee = mob.part
         entry.label.TextColor3 = color
-        entry.label.Text = string.format("%s | %.0f studs\nHP: %.0f / %.0f", model.Name, mob.distance, humanoid.Health, humanoid.MaxHealth)
+        entry.label.Text = string.format("%s | %.0f studs\n%s", model.Name, mob.distance, healthLabel(entry, model, humanoid, mob.part))
     end
 end
 
