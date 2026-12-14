@@ -1,5 +1,5 @@
--- GYAT HUB v0.46 | Mob aim, multi-mode ESP, Anti-Fall and WalkSpeed
-local VERSION = "0.46"
+-- GYAT HUB v0.47 | Mob aim, multi-mode ESP, Anti-Fall and WalkSpeed
+local VERSION = "0.47"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -140,13 +140,15 @@ table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(c
 task.defer(function() if alive then clampCurrent() end end)
 
 -- WalkSpeed controls: add steps to the character's original speed.
--- Apply on user input and respawn; do not fight server-side speed changes.
+-- Retry transient resets a few times, but do not continuously override the game.
 local speedBonus = 0
 local SPEED_STEP = 8
 local MAX_SPEED_BONUS = 80
+local SPEED_RETRIES = 3
 local speedHumanoid
 local originalSpeed
 local appliedSpeed
+local retriesLeft = SPEED_RETRIES
 
 local function restoreSpeed()
     if speedHumanoid and speedHumanoid.Parent and originalSpeed ~= nil
@@ -156,6 +158,7 @@ local function restoreSpeed()
     speedHumanoid = nil
     originalSpeed = nil
     appliedSpeed = nil
+    retriesLeft = SPEED_RETRIES
 end
 
 local function currentHumanoid()
@@ -165,14 +168,23 @@ local function currentHumanoid()
 end
 
 local function showSpeed(humanoid)
+    local color = Color3.fromRGB(49, 51, 61)
     if speedBonus == 0 then
         speedReset.Text = "Speed: Normal"
-    elseif humanoid then
-        speedReset.Text = string.format("Speed: %g", humanoid.WalkSpeed)
-    else
+    elseif not humanoid then
         speedReset.Text = string.format("Speed: +%d", speedBonus)
+    elseif humanoid.WalkSpeed <= 0 then
+        speedReset.Text = "Speed: Paused"
+        color = Color3.fromRGB(145, 95, 40)
+    elseif appliedSpeed and math.abs(humanoid.WalkSpeed - appliedSpeed) < 0.01 then
+        speedReset.Text = string.format("Speed: %.0f", humanoid.WalkSpeed)
+        color = Color3.fromRGB(30, 116, 63)
+    else
+        local desired = originalSpeed and originalSpeed + speedBonus or humanoid.WalkSpeed + speedBonus
+        speedReset.Text = string.format("Speed: %.0f/%.0f", humanoid.WalkSpeed, desired)
+        color = Color3.fromRGB(145, 95, 40)
     end
-    speedReset.BackgroundColor3 = speedBonus > 0 and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+    speedReset.BackgroundColor3 = color
 end
 
 local function applySpeed(humanoid)
@@ -186,20 +198,25 @@ local function applySpeed(humanoid)
         showSpeed(humanoid)
         return
     end
-    if originalSpeed == nil or (appliedSpeed ~= nil and humanoid.WalkSpeed ~= appliedSpeed) then
-        originalSpeed = humanoid.WalkSpeed
-    end
-    if originalSpeed > 0 then
-        appliedSpeed = originalSpeed + speedBonus
-        humanoid.WalkSpeed = appliedSpeed
-    else
+    local actual = humanoid.WalkSpeed
+    if actual <= 0 then
+        -- A zero speed at spawn or during a lock is not a usable baseline.
+        originalSpeed = nil
         appliedSpeed = nil
+        showSpeed(humanoid)
+        return
     end
+    if originalSpeed == nil or (appliedSpeed ~= nil and math.abs(actual - appliedSpeed) >= 0.01) then
+        originalSpeed = actual
+    end
+    appliedSpeed = originalSpeed + speedBonus
+    humanoid.WalkSpeed = appliedSpeed
     showSpeed(humanoid)
 end
 
 local function changeSpeed(delta)
     speedBonus = math.clamp(speedBonus + delta, 0, MAX_SPEED_BONUS)
+    retriesLeft = SPEED_RETRIES
     applySpeed(currentHumanoid())
 end
 speedMinus.Activated:Connect(function() changeSpeed(-SPEED_STEP) end)
@@ -217,10 +234,25 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
     local humanoid = currentHumanoid()
     if humanoid ~= speedHumanoid then
         applySpeed(humanoid)
-    elseif humanoid and appliedSpeed == nil and humanoid.WalkSpeed > 0 then
-        applySpeed(humanoid)
+    elseif humanoid then
+        local actual = humanoid.WalkSpeed
+        if actual <= 0 then
+            originalSpeed = nil
+            appliedSpeed = nil
+            showSpeed(humanoid)
+        elseif appliedSpeed == nil then
+            applySpeed(humanoid)
+        elseif math.abs(actual - appliedSpeed) >= 0.01 and retriesLeft > 0 then
+            -- Keep the requested bonus relative to the original baseline
+            -- rather than adding it repeatedly to a partially changed value.
+            retriesLeft -= 1
+            humanoid.WalkSpeed = appliedSpeed
+            showSpeed(humanoid)
+        else
+            showSpeed(humanoid)
+        end
     else
-        showSpeed(humanoid)
+        showSpeed(nil)
     end
 end))
 
