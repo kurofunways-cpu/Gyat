@@ -1,5 +1,5 @@
--- GYAT HUB v0.58 | Mob aim, centered Stable camera and copyable HP report
-local VERSION = "0.58"
+-- GYAT HUB v0.59 | Mob aim, Stable camera and complete HP diagnostic report
+local VERSION = "0.59"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -836,8 +836,44 @@ hpDebugButton.Activated:Connect(function()
             end
         end
     end
-    closestEntry.hpProbe = fields
+    local fieldLines = {}
+    local function fieldPath(node, key)
+        local names = {}
+        local current = node
+        while current and current ~= closest.Parent do
+            table.insert(names, 1, current.Name)
+            current = current.Parent
+        end
+        table.insert(names, 1, closest.Parent.Name)
+        return table.concat(names, ".") .. "." .. key
+    end
+    for node, values in pairs(fields) do
+        local old = previousFields and previousFields[node]
+        for key, value in pairs(values) do
+            local before = old and old[key]
+            local line = fieldPath(node, key) .. ": "
+            if before ~= nil then
+                line ..= string.format("%g -> %g%s", before, value, before == value and " (unchanged)" or " (changed)")
+            else
+                line ..= string.format("%g%s", value, previousFields and " (new)" or "")
+            end
+            table.insert(fieldLines, line)
+        end
+    end
+    if previousFields then
+        for node, values in pairs(previousFields) do
+            for key, value in pairs(values) do
+                if not fields[node] or fields[node][key] == nil then
+                    table.insert(fieldLines, string.format("%s.%s: %g -> unavailable (removed)", node.Name, key, value))
+                end
+            end
+        end
+    end
+    table.sort(fieldLines)
     table.insert(report, string.format("Numeric probe: %d fields, %d changed since previous sample on this mob", fieldCount, differences))
+    table.insert(report, "All sampled numeric fields (not verified HP):")
+    for _, line in ipairs(fieldLines) do table.insert(report, line) end
+    closestEntry.hpProbe = fields
     local reportText = table.concat(report, "\n")
     print(reportText)
     -- Use the local clipboard only when the runtime exposes it.
