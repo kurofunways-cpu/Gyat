@@ -1,5 +1,5 @@
--- GYAT HUB v0.75 | Strict NPC head hitbox validation
-local VERSION = "0.75"
+-- GYAT HUB v0.76 | Independent FOV overlay visibility
+local VERSION = "0.76"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -93,7 +93,8 @@ if oldFov then oldFov:Destroy() end
 local fovGui = Instance.new("ScreenGui")
 fovGui.Name = "GyatHubFOV"
 fovGui.ResetOnSpawn = false
-fovGui.DisplayOrder = 19
+fovGui.DisplayOrder = 100
+fovGui.Enabled = true
 fovGui.IgnoreGuiInset = true
 fovGui.ScreenInsets = Enum.ScreenInsets.None
 fovGui.ClipToDeviceSafeArea = false
@@ -112,8 +113,8 @@ fovCorner.Parent = fovCircle
 local fovStroke = Instance.new("UIStroke")
 fovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 fovStroke.Color = Color3.new(1, 1, 1)
-fovStroke.Thickness = 1.5
-fovStroke.Transparency = 0.15
+fovStroke.Thickness = 2.5
+fovStroke.Transparency = 0
 fovStroke.Parent = fovCircle
 
 local function fovRadius(viewport)
@@ -121,12 +122,22 @@ local function fovRadius(viewport)
 end
 
 local function updateFovCircle(camera)
+    if not alive or not enabled or not camera then
+        fovCircle.Visible = false
+        return
+    end
     local viewport = camera.ViewportSize
     local diameter = fovRadius(viewport) * 2
     fovCircle.Position = UDim2.fromOffset(viewport.X * 0.5, viewport.Y * 0.5)
     fovCircle.Size = UDim2.fromOffset(diameter, diameter)
-    fovCircle.Visible = enabled and diameter > 0
+    fovCircle.Visible = diameter > 0
 end
+
+-- Keep the visual overlay independent of rig validation and target scanning.
+-- A missing character or rejected head hitbox must not hide the circle.
+table.insert(connections, RunService.RenderStepped:Connect(function()
+    if alive then updateFovCircle(workspace.CurrentCamera) end
+end))
 
 local frame = Instance.new("Frame")
 frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
@@ -1267,8 +1278,7 @@ local function setEnabled(value)
     nextEsp = 0
     nextSearch = 0
     nextStatus = 0
-    fovCircle.Visible = false
-    if enabled and workspace.CurrentCamera and lastAimCharacter then updateFovCircle(workspace.CurrentCamera) end
+    updateFovCircle(workspace.CurrentCamera)
     toggle.Text = "Aimbot: " .. AIM_MODES[aimModeIndex]
     toggle.BackgroundColor3 = enabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
     status.Text = enabled and ("Searching | " .. AIM_MODES[aimModeIndex]) or "Aim OFF | Ready"
@@ -1309,7 +1319,6 @@ end
 
 local function pauseAim()
     lastAimCharacter = nil
-    fovCircle.Visible = false
     setTarget(nil)
     nextSearch = 0
     nextStatus = 0
@@ -1375,7 +1384,6 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
         nextSearch = 0
         nextStatus = 0
     end
-    updateFovCircle(camera)
     local nativeCharacter = player.Character
     rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character and {character, nativeCharacter} or {character}
     local now = os.clock()
