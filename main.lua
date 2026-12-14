@@ -1,5 +1,5 @@
--- GYAT HUB v0.70 | Preserve settings and resume features after respawn
-local VERSION = "0.70"
+-- GYAT HUB v0.71 | Direct head tracking and respawn-safe settings
+local VERSION = "0.71"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -1253,7 +1253,8 @@ end))
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
-RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, function(dt)
+-- Run after ordinary camera updates to reduce tracking lag while moving.
+RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, function()
     if not alive or not enabled then return end
     local character, root = currentAimRig()
     local camera = workspace.CurrentCamera
@@ -1292,8 +1293,9 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
     end
     if point and target then
         local eye = camera.CFrame.Position
-        local desired = CFrame.lookAt(eye, point)
-        camera.CFrame = camera.CFrame:Lerp(desired, 1 - math.exp(-18 * math.clamp(dt, 0, 0.1)))
+        -- Keep the camera aligned with the current head position each frame.
+        -- No interpolation delay; preserve the camera origin.
+        camera.CFrame = CFrame.lookAt(eye, point)
         if now >= nextStatus then
             status.Text = string.format("%s | %.0f studs", target.Parent.Name, distance)
             nextStatus = now + 0.15
