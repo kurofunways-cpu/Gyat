@@ -1,5 +1,5 @@
--- GYAT HUB v0.66 | Head-only camera aim and smaller FOV circle
-local VERSION = "0.66"
+-- GYAT HUB v0.67 | Head-only camera aim and gamepad cursor centering
+local VERSION = "0.67"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -29,7 +29,7 @@ local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
-local WIDTH, HEIGHT, HEADER = 190, 246, 30
+local WIDTH, HEIGHT, HEADER = 190, 276, 30
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -129,10 +129,12 @@ local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
 local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
-local update = button("Update Script", 6, 184, 178, 26)
+local padCenterEnabled = UserInputService.TouchEnabled
+local padCenterButton = button(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF", 6, 184, 178, 26)
+local update = button("Update Script", 6, 214, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 213)
+status.Position = UDim2.fromOffset(6, 243)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
@@ -142,7 +144,7 @@ status.Text = "Aim OFF | Ready"
 status.Parent = frame
 
 local minimized = false
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, update, status}
 local function clampPosition(x, y)
     local size = gui.AbsoluteSize
     if size.X <= 0 or size.Y <= 0 then return end
@@ -183,6 +185,92 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 end))
 table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(clampCurrent))
 task.defer(function() if alive then clampCurrent() end end)
+
+-- Mixed-input workaround: request the native centered cursor after switching
+-- from touch to a physical gamepad. Do not synthesize touch or fire events.
+local padGuiService = game:GetService("GuiService")
+local padCursorSession = false
+local padPreviousBehavior
+local padChangedBehavior = false
+local activeTouches = {}
+
+local function isGamepadInput(inputType)
+    return inputType.Name:match("^Gamepad%d+$") ~= nil
+end
+
+local function releasePadCenter()
+    if padChangedBehavior and UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+        UserInputService.MouseBehavior = padPreviousBehavior
+    end
+    padCursorSession = false
+    padChangedBehavior = false
+    padPreviousBehavior = nil
+end
+
+local function requestPadCenter()
+    if not alive or not padCenterEnabled or not UserInputService.TouchEnabled
+        or not UserInputService.GamepadEnabled or next(activeTouches) ~= nil
+        or padGuiService.MenuIsOpen or padGuiService.SelectedObject
+        or UserInputService:GetFocusedTextBox() then
+        releasePadCenter()
+        return
+    end
+    -- Apply once per input session. Do not fight the game's camera every frame.
+    if padCursorSession then return end
+    padCursorSession = true
+    padPreviousBehavior = UserInputService.MouseBehavior
+    if padPreviousBehavior ~= Enum.MouseBehavior.LockCenter then
+        local ok = pcall(function()
+            UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+        end)
+        padChangedBehavior = ok
+    end
+end
+
+padCenterButton.Activated:Connect(function()
+    padCenterEnabled = not padCenterEnabled
+    padCenterButton.Text = padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF"
+    if not padCenterEnabled then
+        releasePadCenter()
+    elseif isGamepadInput(UserInputService:GetLastInputType()) then
+        requestPadCenter()
+    end
+end)
+
+table.insert(connections, UserInputService.InputBegan:Connect(function(input)
+    local kind = input.UserInputType
+    if kind == Enum.UserInputType.Touch then
+        activeTouches[input] = true
+        releasePadCenter()
+    elseif isGamepadInput(kind) then
+        requestPadCenter()
+    elseif kind == Enum.UserInputType.Keyboard or kind == Enum.UserInputType.MouseButton1
+        or kind == Enum.UserInputType.MouseButton2 or kind == Enum.UserInputType.MouseButton3 then
+        releasePadCenter()
+    end
+end))
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+    if isGamepadInput(input.UserInputType) and input.Position.Magnitude > 0.25 then
+        requestPadCenter()
+    end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch then activeTouches[input] = nil end
+end))
+table.insert(connections, UserInputService.GamepadDisconnected:Connect(releasePadCenter))
+table.insert(connections, UserInputService.TextBoxFocused:Connect(releasePadCenter))
+table.insert(connections, padGuiService.MenuOpened:Connect(releasePadCenter))
+table.insert(connections, padGuiService:GetPropertyChangedSignal("SelectedObject"):Connect(function()
+    if padGuiService.SelectedObject then releasePadCenter() end
+end))
+table.insert(connections, UserInputService.WindowFocusReleased:Connect(function()
+    table.clear(activeTouches)
+    releasePadCenter()
+end))
+table.insert(connections, player.CharacterRemoving:Connect(function()
+    table.clear(activeTouches)
+    releasePadCenter()
+end))
 
 -- WalkSpeed controls: add steps to the character's original speed.
 -- Retry transient resets a few times, but do not continuously override the game.
@@ -1186,6 +1274,7 @@ close.Activated:Connect(function()
 end)
 gui.Destroying:Connect(function()
     alive = false
+    releasePadCenter()
     restoreSpeed()
     enabled = false
     espEnabled = false
