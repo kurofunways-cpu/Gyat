@@ -1,5 +1,5 @@
--- GYAT HUB v0.73 | Prefer explicit head centers on custom rigs
-local VERSION = "0.73"
+-- GYAT HUB v0.74 | Validate custom NPC head alignment against geometry
+local VERSION = "0.74"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -831,21 +831,47 @@ local function headPoint(model)
 end
 
 local function candidate(humanoid, camera, character, root, params)
-    local model, _, distance = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
+    local model, anchor, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
     local point, source = headPoint(model)
     if not point then return end
-    local screen, onScreen = camera:WorldToViewportPoint(point)
-    if not onScreen or screen.Z <= 0 then return end
     local center = camera.ViewportSize * 0.5
-    local offset = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-    -- The displayed circle is also the boundary for retaining a target.
-    if offset > fovRadius(camera.ViewportSize) then return end
-    local direction = point - camera.CFrame.Position
-    if direction.Magnitude < 0.1 then return end
-    local hit = workspace:Raycast(camera.CFrame.Position, direction, params)
-    if hit and not hit.Instance:IsDescendantOf(model) then return end
-    return point, distance, offset, source
+    local radius = fovRadius(camera.ViewportSize)
+    local eye = camera.CFrame.Position
+
+    local function inspectPoint(position)
+        local screen, onScreen = camera:WorldToViewportPoint(position)
+        if not onScreen or screen.Z <= 0 then return end
+        local offset = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+        if offset > radius then return end
+        local direction = position - eye
+        if direction.Magnitude < 0.1 then return end
+        -- Small extension prevents an endpoint on a surface from being missed.
+        local hit = workspace:Raycast(eye, direction + direction.Unit * 0.05, params)
+        if hit and not hit.Instance:IsDescendantOf(model) then return end
+        return offset, hit
+    end
+
+    local offset, hit = inspectPoint(point)
+    if not offset then return end
+    -- Standard player rigs keep their previous behavior. For NPCs, a clear
+    -- ray without a hit is not evidence that the head lies on the geometry.
+    if owner or hit then return point, distance, offset, source end
+
+    -- Try a small correction toward the rig anchor, without switching to
+    -- the torso. Each candidate must actually hit the NPC inside the FOV.
+    local inward = anchor.Position - point
+    if inward.Magnitude > 0.05 then
+        for _, fraction in ipairs({0.1, 0.2, 0.3}) do
+            local corrected = point + inward * fraction
+            local correctedOffset, correctedHit = inspectPoint(corrected)
+            if correctedOffset and correctedHit then
+                return corrected, distance, correctedOffset, string.format("Head adjusted %d%%", math.round(fraction * 100))
+            end
+        end
+    end
+    -- Do not lock onto an unsupported point in empty space.
+    return
 end
 
 local function removeEsp(humanoid)
