@@ -1,5 +1,5 @@
--- GYAT HUB v0.52 | Mob aim, ESP health and improved camera anti-drift
-local VERSION = "0.52"
+-- GYAT HUB v0.53 | Mob aim, ESP health bars and adjustable anti-drift
+local VERSION = "0.53"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -27,7 +27,7 @@ local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
-local WIDTH, HEIGHT, HEADER = 190, 246, 30
+local WIDTH, HEIGHT, HEADER = 190, 276, 30
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -85,10 +85,11 @@ local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
 local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
-local update = button("Update Script", 6, 184, 178, 26)
+local driftButton = button("Anti-Drift: 35%", 6, 184, 178, 26)
+local update = button("Update Script", 6, 214, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 213)
+status.Position = UDim2.fromOffset(6, 243)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
@@ -98,7 +99,7 @@ status.Text = "NPCs only | Ready"
 status.Parent = frame
 
 local minimized = false
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, driftButton, update, status}
 local function clampPosition(x, y)
     local size = gui.AbsoluteSize
     if size.X <= 0 or size.Y <= 0 then return end
@@ -419,8 +420,15 @@ end
 
 -- Games may keep real NPC health in replicated attributes or Value objects
 -- instead of updating the default Humanoid.Health. Never estimate lost HP.
-local HEALTH_KEYS = {"CurrentHealth", "CurrentHP", "Health", "HP", "HitPoints", "CurrentHitPoints", "MobHealth", "NPCHealth"}
+local HEALTH_KEYS = {"CurrentHealth", "CurrentHP", "Health", "HP", "HitPoints", "CurrentHitPoints", "MobHealth", "NPCHealth", "HealthCurrent", "HPCurrent", "RemainingHealth", "RemainingHP"}
 local MAX_HEALTH_KEYS = {"MaxHealth", "MaximumHealth", "MaxHP", "MaximumHP", "MaxHitPoints", "MaxMobHealth", "MaxNPCHealth"}
+local function normalizedHealthName(name)
+    return name:lower():gsub("[^%w]", "")
+end
+local healthNames, maxHealthNames = {}, {}
+for _, name in ipairs(HEALTH_KEYS) do healthNames[normalizedHealthName(name)] = true end
+for _, name in ipairs(MAX_HEALTH_KEYS) do maxHealthNames[normalizedHealthName(name)] = true end
+
 local function validHealth(value)
     return type(value) == "number" and value == value and value >= 0 and value < math.huge
 end
@@ -436,12 +444,22 @@ local function readMaxHealth(node, kind)
         local value = readHealthField(node, key, kind)
         if validHealth(value) and value > 0 then return value end
     end
+    if kind == "attribute" then
+        for key, value in pairs(node:GetAttributes()) do
+            if maxHealthNames[normalizedHealthName(key)] and validHealth(value) and value > 0 then return value end
+        end
+    else
+        for _, child in ipairs(node:GetChildren()) do
+            if maxHealthNames[normalizedHealthName(child.Name)] and (child:IsA("NumberValue") or child:IsA("IntValue"))
+                and validHealth(child.Value) and child.Value > 0 then return child.Value end
+        end
+    end
 end
 
 -- Read explicit, replicated health text from the game's own NPC billboard.
 -- Percentages remain percentages; do not infer an absolute HP value.
 local function readGuiHealth(label, model)
-    if not label:IsDescendantOf(model) or not label.Visible then return end
+    if not label.Visible or label:IsDescendantOf(gui) then return end
     local textValue = label.Text:gsub("<[^>]*>", ""):lower()
     local explicit = false
     for _, prefix in ipairs({"health", "hp", "vida"}) do
@@ -462,7 +480,9 @@ local function readGuiHealth(label, model)
     end
     if not explicit or not billboard or not billboard.Enabled then return end
     local adornee = billboard.Adornee
-    if adornee and adornee ~= model and not adornee:IsDescendantOf(model) then return end
+    if adornee then
+        if adornee ~= model and not adornee:IsDescendantOf(model) then return end
+    elseif not billboard:IsDescendantOf(model) then return end
     local hp, maxHP = textValue:match("^%s*([%d%.]+)%s*/%s*([%d%.]+)%s*$")
     if hp then
         hp, maxHP = tonumber(hp), tonumber(maxHP)
@@ -475,6 +495,68 @@ local function readGuiHealth(label, model)
     if validHealth(percent) and percent <= 100 then return percent, nil, true end
     hp = tonumber(textValue:match("^%s*([%d%.]+)%s*$"))
     if validHealth(hp) then return hp, nil, false end
+end
+
+-- Associate external billboards by Adornee, never by mob name alone.
+local externalHealthBillboards = {}
+local indexedBillboards = {}
+local nextBillboardScan = 0
+
+local function refreshHealthBillboards()
+    if os.clock() < nextBillboardScan then return end
+    nextBillboardScan = os.clock() + 1
+    table.clear(externalHealthBillboards)
+    local function add(billboard)
+        if billboard:IsDescendantOf(gui) or not billboard.Adornee then return end
+        local node = billboard.Adornee
+        while node and node ~= workspace do
+            if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then
+                if not billboard:IsDescendantOf(node) then
+                    local list = externalHealthBillboards[node] or {}
+                    externalHealthBillboards[node] = list
+                    if #list < 8 then table.insert(list, billboard) end
+                end
+                return
+            end
+            node = node.Parent
+        end
+    end
+    for billboard in pairs(indexedBillboards) do add(billboard) end
+    for _, node in ipairs(playerGui:GetDescendants()) do
+        if node:IsA("BillboardGui") then add(node) end
+    end
+end
+
+-- A graphical bar is an approximate percentage, not an absolute HP value.
+local function readBarHealth(fill, model)
+    if not fill:IsA("GuiObject") or not fill.Visible or fill:IsDescendantOf(gui) then return end
+    local name = normalizedHealthName(fill.Name)
+    if name ~= "fill" and name ~= "bar" and name ~= "healthfill" and name ~= "hpfill"
+        and name ~= "healthbar" and name ~= "hpbar" and name ~= "currenthealth" then return end
+    local track = fill.Parent
+    if not track or not track:IsA("GuiObject") then return end
+    local explicit = false
+    local node, billboard = track, nil
+    while node and node ~= model do
+        local key = normalizedHealthName(node.Name)
+        if key:find("damage", 1, true) or key:find("shield", 1, true)
+            or key:find("stamina", 1, true) or key:find("mana", 1, true) then return end
+        if key:find("health", 1, true) or key:find("hitpoints", 1, true)
+            or key == "hp" or key:find("hpbar", 1, true) or key == "vida" then explicit = true end
+        if node:IsA("GuiObject") and not node.Visible then return end
+        if node:IsA("BillboardGui") then billboard = node; break end
+        node = node.Parent
+    end
+    if not explicit or not billboard or not billboard.Enabled then return end
+    local adornee = billboard.Adornee
+    if adornee then
+        if adornee ~= model and not adornee:IsDescendantOf(model) then return end
+    elseif not billboard:IsDescendantOf(model) then return end
+    local size, full = fill.AbsoluteSize, track.AbsoluteSize
+    if full.X <= 1 or full.Y <= 1 or full.X < full.Y or size.Y < full.Y * 0.3 then return end
+    local ratio = size.X / full.X
+    if ratio < 0 or ratio > 1.02 then return end
+    return math.round(math.clamp(ratio, 0, 1) * 100), nil, true
 end
 
 local function healthLabel(entry, model, humanoid, part)
@@ -493,32 +575,46 @@ local function healthLabel(entry, model, humanoid, part)
         add(model)
         add(humanoid)
         add(part)
-        for _, child in ipairs(model:GetChildren()) do
+        local descendants = model:GetDescendants()
+        for _, child in ipairs(descendants) do
             if child:IsA("Folder") or child:IsA("Configuration") or child:IsA("BasePart") then
                 add(child)
-                for _, nested in ipairs(child:GetChildren()) do
-                    if nested:IsA("Folder") or nested:IsA("Configuration") then add(nested) end
-                end
+                if #nodes >= 128 then break end
             end
         end
         local sources = {}
         for _, node in ipairs(nodes) do
-            for _, key in ipairs(HEALTH_KEYS) do
-                for _, kind in ipairs({"attribute", "value"}) do
-                    if validHealth(readHealthField(node, key, kind)) then
-                        table.insert(sources, {node = node, key = key, kind = kind})
+            for key, value in pairs(node:GetAttributes()) do
+                if healthNames[normalizedHealthName(key)] and validHealth(value) then
+                    table.insert(sources, {node = node, key = key, kind = "attribute"})
+                end
+            end
+            for _, child in ipairs(node:GetChildren()) do
+                if healthNames[normalizedHealthName(child.Name)] and (child:IsA("NumberValue") or child:IsA("IntValue"))
+                    and validHealth(child.Value) then
+                    table.insert(sources, {node = node, key = child.Name, kind = "value"})
+                end
+            end
+        end
+        local guiCount, guiSeen = 0, {}
+        local function discover(list)
+            for _, node in ipairs(list) do
+                if guiCount >= 12 then break end
+                if not guiSeen[node] then
+                    guiSeen[node] = true
+                    if node:IsA("TextLabel") and readGuiHealth(node, model) ~= nil then
+                        table.insert(sources, {node = node, key = "text", kind = "gui"})
+                        guiCount += 1
+                    elseif readBarHealth(node, model) ~= nil then
+                        table.insert(sources, {node = node, key = "fill", kind = "bar"})
+                        guiCount += 1
                     end
                 end
             end
         end
-        -- Discover nested health labels even when Humanoid.Health is a placeholder.
-        local guiCount = 0
-        for _, node in ipairs(model:GetDescendants()) do
-            if node:IsA("TextLabel") and readGuiHealth(node, model) ~= nil then
-                table.insert(sources, {node = node, key = "text", kind = "gui"})
-                guiCount += 1
-                if guiCount >= 12 then break end
-            end
+        discover(descendants)
+        for _, billboard in ipairs(externalHealthBillboards[model] or {}) do
+            discover(billboard:GetDescendants())
         end
         entry.healthSources = sources
         -- Prune sources that vanished, while retaining change evidence for live ones.
@@ -535,7 +631,7 @@ local function healthLabel(entry, model, humanoid, part)
     end
 
     local best, bestRank
-    local function consider(node, id, hp, maxHP, custom, percent, fromGui)
+    local function consider(node, id, hp, maxHP, custom, percent, fromGui, approximate)
         if not validHealth(hp) then return end
         if not validHealth(maxHP) or maxHP <= 0 or hp > maxHP then maxHP = nil end
         local record = entry.healthHistory[node][id]
@@ -545,7 +641,7 @@ local function healthLabel(entry, model, humanoid, part)
         local rank = (record.changed and 10 or 0) + (fromGui and 3 or custom and 2 or 0) + (maxHP and 1 or 0)
         if not bestRank or rank > bestRank then
             bestRank = rank
-            best = {hp = hp, maxHP = maxHP, changed = record.changed, custom = custom, percent = percent}
+            best = {hp = hp, maxHP = maxHP, changed = record.changed, custom = custom, percent = percent, approximate = approximate}
         end
     end
     for _, source in ipairs(entry.healthSources) do
@@ -553,6 +649,9 @@ local function healthLabel(entry, model, humanoid, part)
         if kind == "gui" then
             local hp, maxHP, percent = readGuiHealth(node, model)
             consider(node, kind .. ":" .. key, hp, maxHP, true, percent, true)
+        elseif kind == "bar" then
+            local hp, maxHP, percent = readBarHealth(node, model)
+            consider(node, kind .. ":" .. key, hp, maxHP, true, percent, false, true)
         elseif node == model or node:IsDescendantOf(model) then
             local hp = readHealthField(node, key, kind)
             local maxHP = readMaxHealth(node, kind)
@@ -567,6 +666,7 @@ local function healthLabel(entry, model, humanoid, part)
     consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false)
     if not best then return "HP: unavailable" end
     local prefix = best.changed and "HP" or "HP?"
+    if best.approximate then prefix = best.changed and "HP~" or "HP~?" end
     if best.percent then return string.format("%s: %g%%", prefix, best.hp) end
     if best.maxHP then
         return string.format("%s: %g / %g", prefix, best.hp, best.maxHP)
@@ -575,6 +675,7 @@ local function healthLabel(entry, model, humanoid, part)
 end
 
 local function updateEsp(character, root)
+    refreshHealthBillboards()
     local nearby = {}
     local seenModels = {}
     for humanoid in pairs(humanoids) do
@@ -641,6 +742,7 @@ end
 
 local function register(object)
     if object:IsA("Humanoid") then humanoids[object] = true end
+    if object:IsA("BillboardGui") then indexedBillboards[object] = true end
 end
 local function syncIndex(wasActive)
     local active = enabled or espEnabled
@@ -648,12 +750,16 @@ local function syncIndex(wasActive)
         for _, object in ipairs(workspace:GetDescendants()) do register(object) end
     elseif not active then
         table.clear(humanoids)
+        table.clear(indexedBillboards)
+        table.clear(externalHealthBillboards)
+        nextBillboardScan = 0
     end
 end
 table.insert(connections, workspace.DescendantAdded:Connect(function(object)
     if enabled or espEnabled then register(object) end
 end))
 table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
+    if object:IsA("BillboardGui") then indexedBillboards[object] = nil end
     if object:IsA("Humanoid") then
         humanoids[object] = nil
         removeEsp(object)
@@ -681,6 +787,8 @@ espButton.Activated:Connect(function()
     espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
     espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
     nextEsp = 0
+    nextBillboardScan = 0
+    table.clear(externalHealthBillboards)
     clearEsp()
     syncIndex(wasActive)
 end)
@@ -760,9 +868,11 @@ end)
 -- Camera anti-drift: preserve orientation AND orbit around the current focus.
 -- Read connected gamepads even if the last-input device changed briefly.
 local DRIFT_KEY = "GyatCameraAntiDrift"
-local STICK_RELEASE = 0.20
-local STICK_RESUME = 0.25
-local driftCamera, driftSubject, driftPad, driftRotation
+local driftLevels = {0, 0.25, 0.35, 0.45}
+local driftLevel = 3
+local STICK_RELEASE = 0.30
+local STICK_RESUME = 0.35
+local driftCamera, driftSubject, driftPad, driftRotation, driftOrbit
 local stickTurning = false
 local lastStickPad
 local lastManualCamera = -math.huge
@@ -771,16 +881,24 @@ driftParams.FilterType = Enum.RaycastFilterType.Exclude
 driftParams.RespectCanCollide = true
 
 local function resetDrift()
-    driftCamera, driftSubject, driftPad, driftRotation = nil, nil, nil, nil
+    driftCamera, driftSubject, driftPad, driftRotation, driftOrbit = nil, nil, nil, nil, nil
     stickTurning = false
 end
+
+driftButton.Activated:Connect(function()
+    driftLevel = driftLevel % #driftLevels + 1
+    STICK_RESUME = driftLevels[driftLevel]
+    STICK_RELEASE = math.max(0, STICK_RESUME - 0.05)
+    driftButton.Text = STICK_RESUME == 0 and "Anti-Drift: OFF" or string.format("Anti-Drift: %d%%", math.round(STICK_RESUME * 100))
+    resetDrift()
+end)
 
 table.insert(connections, UserInputService.InputChanged:Connect(function(input)
     if input.KeyCode == Enum.KeyCode.Thumbstick2 then
         lastStickPad = input.UserInputType
         lastManualCamera = -math.huge
     elseif input.UserInputType == Enum.UserInputType.MouseMovement then
-        if input.Delta.Magnitude > 0 then lastManualCamera = os.clock(); lastStickPad = nil end
+        if input.Delta.Magnitude > 2 then lastManualCamera = os.clock(); lastStickPad = nil end
     elseif input.UserInputType == Enum.UserInputType.Touch then
         if input.Delta.Magnitude > 0 then lastManualCamera = os.clock(); lastStickPad = nil end
     end
@@ -812,8 +930,8 @@ local function readStick()
     return chosen, magnitude
 end
 
-RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Camera.Value + 10, function()
-    if not alive or enabled or UserInputService:GetFocusedTextBox()
+RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value - 1, function()
+    if not alive or STICK_RESUME == 0 or enabled or UserInputService:GetFocusedTextBox()
         or os.clock() - lastManualCamera < 0.5 then
         resetDrift()
         return
@@ -829,21 +947,26 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Camera.Value + 10, fu
     local pad, magnitude = readStick()
     if not pad then resetDrift(); return end
     local current = camera.CFrame
+    local function rememberView()
+        driftRotation = current.Rotation
+        local offset = current.Position - camera.Focus.Position
+        driftOrbit = offset.Magnitude > 1 and offset.Unit or nil
+    end
     if driftCamera ~= camera or driftSubject ~= subject or driftPad ~= pad then
         resetDrift()
         driftCamera, driftSubject, driftPad = camera, subject, pad
-        driftRotation = current.Rotation
+        rememberView()
         stickTurning = magnitude > STICK_RELEASE
     end
     if stickTurning then
         if magnitude > STICK_RELEASE then
-            driftRotation = current.Rotation
+            rememberView()
             return
         end
         stickTurning = false
     elseif magnitude >= STICK_RESUME then
         stickTurning = true
-        driftRotation = current.Rotation
+        rememberView()
         return
     end
 
@@ -854,7 +977,7 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Camera.Value + 10, fu
     -- on the last intentional heading while still following the moving focus.
     local position = current.Position
     if distance > 1 then
-        local offset = -driftRotation.LookVector * distance
+        local offset = (driftOrbit or -driftRotation.LookVector) * distance
         driftParams.FilterDescendantsInstances = {character}
         local hit = workspace:Raycast(focus, offset, driftParams)
         if hit then offset = offset.Unit * math.max(0.1, hit.Distance - 0.25) end
@@ -985,6 +1108,8 @@ gui.Destroying:Connect(function()
     RunService:UnbindFromRenderStep(DRIFT_KEY)
     resetDrift()
     table.clear(humanoids)
+    table.clear(indexedBillboards)
+    table.clear(externalHealthBillboards)
     for _, connection in ipairs(connections) do connection:Disconnect() end
     target = nil
 end)
