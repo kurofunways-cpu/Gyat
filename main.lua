@@ -1,5 +1,5 @@
--- GYAT HUB v0.44 | Mob aim, ESP health and Anti-Fall
-local VERSION = "0.44"
+-- GYAT HUB v0.45 | Mob aim, ESP, Anti-Fall and WalkSpeed
+local VERSION = "0.45"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -25,7 +25,7 @@ local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
-local WIDTH, HEIGHT, HEADER = 190, 186, 30
+local WIDTH, HEIGHT, HEADER = 190, 216, 30
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -79,10 +79,13 @@ local close = button("X", 164, 4, 22, 22)
 local toggle = button("Aimbot: OFF", 6, 32, 178, 28)
 local espButton = button("ESP: OFF", 6, 64, 178, 26)
 local rangeButton = button("Range: 150 studs", 6, 94, 178, 26)
-local update = button("Update Script", 6, 124, 178, 26)
+local speedMinus = button("-", 6, 124, 32, 26)
+local speedReset = button("Speed: Normal", 42, 124, 106, 26)
+local speedPlus = button("+", 152, 124, 32, 26)
+local update = button("Update Script", 6, 154, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 153)
+status.Position = UDim2.fromOffset(6, 183)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
@@ -92,7 +95,7 @@ status.Text = "NPCs only | Ready"
 status.Parent = frame
 
 local minimized = false
-local body = {toggle, espButton, rangeButton, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, update, status}
 local function clampPosition(x, y)
     local size = gui.AbsoluteSize
     if size.X <= 0 or size.Y <= 0 then return end
@@ -133,6 +136,91 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 end))
 table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(clampCurrent))
 task.defer(function() if alive then clampCurrent() end end)
+
+-- WalkSpeed controls: add steps to the character's original speed.
+-- Apply on user input and respawn; do not fight server-side speed changes.
+local speedBonus = 0
+local SPEED_STEP = 8
+local MAX_SPEED_BONUS = 80
+local speedHumanoid
+local originalSpeed
+local appliedSpeed
+
+local function restoreSpeed()
+    if speedHumanoid and speedHumanoid.Parent and originalSpeed ~= nil
+        and appliedSpeed ~= nil and speedHumanoid.WalkSpeed == appliedSpeed then
+        speedHumanoid.WalkSpeed = originalSpeed
+    end
+    speedHumanoid = nil
+    originalSpeed = nil
+    appliedSpeed = nil
+end
+
+local function currentHumanoid()
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if humanoid and humanoid.Health > 0 then return humanoid end
+end
+
+local function showSpeed(humanoid)
+    if speedBonus == 0 then
+        speedReset.Text = "Speed: Normal"
+    elseif humanoid then
+        speedReset.Text = string.format("Speed: %g", humanoid.WalkSpeed)
+    else
+        speedReset.Text = string.format("Speed: +%d", speedBonus)
+    end
+    speedReset.BackgroundColor3 = speedBonus > 0 and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+end
+
+local function applySpeed(humanoid)
+    if speedHumanoid ~= humanoid then
+        restoreSpeed()
+        speedHumanoid = humanoid
+    end
+    if not humanoid then showSpeed(nil); return end
+    if speedBonus == 0 then
+        restoreSpeed()
+        showSpeed(humanoid)
+        return
+    end
+    if originalSpeed == nil or (appliedSpeed ~= nil and humanoid.WalkSpeed ~= appliedSpeed) then
+        originalSpeed = humanoid.WalkSpeed
+    end
+    if originalSpeed > 0 then
+        appliedSpeed = originalSpeed + speedBonus
+        humanoid.WalkSpeed = appliedSpeed
+    else
+        appliedSpeed = nil
+    end
+    showSpeed(humanoid)
+end
+
+local function changeSpeed(delta)
+    speedBonus = math.clamp(speedBonus + delta, 0, MAX_SPEED_BONUS)
+    applySpeed(currentHumanoid())
+end
+speedMinus.Activated:Connect(function() changeSpeed(-SPEED_STEP) end)
+speedPlus.Activated:Connect(function() changeSpeed(SPEED_STEP) end)
+speedReset.Activated:Connect(function()
+    speedBonus = 0
+    restoreSpeed()
+    showSpeed(currentHumanoid())
+end)
+
+local nextSpeedCheck = 0
+table.insert(connections, RunService.Heartbeat:Connect(function()
+    if not alive or speedBonus == 0 or os.clock() < nextSpeedCheck then return end
+    nextSpeedCheck = os.clock() + 0.25
+    local humanoid = currentHumanoid()
+    if humanoid ~= speedHumanoid then
+        applySpeed(humanoid)
+    elseif humanoid and appliedSpeed == nil and humanoid.WalkSpeed > 0 then
+        applySpeed(humanoid)
+    else
+        showSpeed(humanoid)
+    end
+end))
 
 local highlight = Instance.new("Highlight")
 highlight.Name = "GyatMobTarget"
@@ -441,6 +529,7 @@ rangeButton.Activated:Connect(function()
 end)
 
 table.insert(connections, player.CharacterRemoving:Connect(function()
+    restoreSpeed()
     if enabled then setEnabled(false) end
     clearEsp()
 end))
@@ -603,6 +692,7 @@ close.Activated:Connect(function()
 end)
 gui.Destroying:Connect(function()
     alive = false
+    restoreSpeed()
     enabled = false
     espEnabled = false
     clearEsp()
