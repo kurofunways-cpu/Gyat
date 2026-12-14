@@ -1,5 +1,5 @@
--- GYAT HUB v0.53 | Mob aim, ESP health bars and adjustable anti-drift
-local VERSION = "0.53"
+-- GYAT HUB v0.54 | Mob aim, HP diagnostics and extended camera deadzone
+local VERSION = "0.54"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -27,7 +27,7 @@ local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
-local WIDTH, HEIGHT, HEADER = 190, 276, 30
+local WIDTH, HEIGHT, HEADER = 190, 306, 30
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "GyatHub"
@@ -86,10 +86,11 @@ local speedReset = button("Speed: Normal", 42, 124, 106, 26)
 local speedPlus = button("+", 152, 124, 32, 26)
 local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
 local driftButton = button("Anti-Drift: 35%", 6, 184, 178, 26)
-local update = button("Update Script", 6, 214, 178, 26)
+local hpDebugButton = button("HP: Diagnostic", 6, 214, 178, 26)
+local update = button("Update Script", 6, 244, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 243)
+status.Position = UDim2.fromOffset(6, 273)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
@@ -99,7 +100,7 @@ status.Text = "NPCs only | Ready"
 status.Parent = frame
 
 local minimized = false
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, driftButton, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, driftButton, hpDebugButton, update, status}
 local function clampPosition(x, y)
     local size = gui.AbsoluteSize
     if size.X <= 0 or size.Y <= 0 then return end
@@ -432,11 +433,15 @@ for _, name in ipairs(MAX_HEALTH_KEYS) do maxHealthNames[normalizedHealthName(na
 local function validHealth(value)
     return type(value) == "number" and value == value and value >= 0 and value < math.huge
 end
+local function numericHealth(value)
+    if type(value) == "string" then value = tonumber(value) end
+    if validHealth(value) then return value end
+end
 local function readHealthField(node, key, kind)
-    if kind == "attribute" then return node:GetAttribute(key) end
+    if kind == "attribute" then return numericHealth(node:GetAttribute(key)) end
     local child = node:FindFirstChild(key)
-    if child and (child:IsA("NumberValue") or child:IsA("IntValue")) then
-        return child.Value
+    if child and (child:IsA("NumberValue") or child:IsA("IntValue") or child:IsA("StringValue")) then
+        return numericHealth(child.Value)
     end
 end
 local function readMaxHealth(node, kind)
@@ -446,12 +451,12 @@ local function readMaxHealth(node, kind)
     end
     if kind == "attribute" then
         for key, value in pairs(node:GetAttributes()) do
-            if maxHealthNames[normalizedHealthName(key)] and validHealth(value) and value > 0 then return value end
+            if maxHealthNames[normalizedHealthName(key)] and numericHealth(value) and numericHealth(value) > 0 then return numericHealth(value) end
         end
     else
         for _, child in ipairs(node:GetChildren()) do
-            if maxHealthNames[normalizedHealthName(child.Name)] and (child:IsA("NumberValue") or child:IsA("IntValue"))
-                and validHealth(child.Value) and child.Value > 0 then return child.Value end
+            if maxHealthNames[normalizedHealthName(child.Name)] and (child:IsA("NumberValue") or child:IsA("IntValue") or child:IsA("StringValue"))
+                and numericHealth(child.Value) and numericHealth(child.Value) > 0 then return numericHealth(child.Value) end
         end
     end
 end
@@ -585,13 +590,13 @@ local function healthLabel(entry, model, humanoid, part)
         local sources = {}
         for _, node in ipairs(nodes) do
             for key, value in pairs(node:GetAttributes()) do
-                if healthNames[normalizedHealthName(key)] and validHealth(value) then
+                if healthNames[normalizedHealthName(key)] and numericHealth(value) ~= nil then
                     table.insert(sources, {node = node, key = key, kind = "attribute"})
                 end
             end
             for _, child in ipairs(node:GetChildren()) do
-                if healthNames[normalizedHealthName(child.Name)] and (child:IsA("NumberValue") or child:IsA("IntValue"))
-                    and validHealth(child.Value) then
+                if healthNames[normalizedHealthName(child.Name)] and (child:IsA("NumberValue") or child:IsA("IntValue") or child:IsA("StringValue"))
+                    and numericHealth(child.Value) ~= nil then
                     table.insert(sources, {node = node, key = child.Name, kind = "value"})
                 end
             end
@@ -664,6 +669,7 @@ local function healthLabel(entry, model, humanoid, part)
         end
     end
     consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false)
+    entry.hpObserved = best and best.changed or false
     if not best then return "HP: unavailable" end
     local prefix = best.changed and "HP" or "HP?"
     if best.approximate then prefix = best.changed and "HP~" or "HP~?" end
@@ -739,6 +745,50 @@ local function updateEsp(character, root)
         entry.label.Text = string.format("%s | %.0f studs\n%s", displayName, mob.distance, healthLabel(entry, model, humanoid, mob.part))
     end
 end
+
+-- On-demand local diagnostic of the nearest visible ESP mob; no uploads.
+hpDebugButton.Activated:Connect(function()
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local closest, closestEntry, distance
+    if root then
+        for humanoid, entry in pairs(espEntries) do
+            local model, _, dist = mobInfo(humanoid, character, root, "Mobs")
+            if model and (not distance or dist < distance) then
+                closest, closestEntry, distance = humanoid, entry, dist
+            end
+        end
+    end
+    if not closest then
+        hpDebugButton.Text = "HP: enable Mobs ESP"
+        task.delay(3, function()
+            if alive then hpDebugButton.Text = "HP: Diagnostic" end
+        end)
+        return
+    end
+    local sources = closestEntry.healthSources or {}
+    local changed = 0
+    local report = {string.format("[GYAT HP] PlaceId=%s Mob=%s Humanoid=%g/%g",
+        tostring(game.PlaceId), closest.Parent.Name, closest.Health, closest.MaxHealth)}
+    for _, source in ipairs(sources) do
+        local id = source.kind .. ":" .. source.key
+        local history = closestEntry.healthHistory and closestEntry.healthHistory[source.node]
+        local record = history and history[id]
+        if record and record.changed then changed += 1 end
+        if #report < 25 then
+            table.insert(report, string.format("%s %s.%s = %s | changed=%s",
+                source.kind, source.node.Name, source.key,
+                tostring(record and record.last), tostring(record and record.changed == true)))
+        end
+    end
+    local nativeHistory = closestEntry.healthHistory and closestEntry.healthHistory[closest]
+    if nativeHistory and nativeHistory.native and nativeHistory.native.changed then changed += 1 end
+    print(table.concat(report, "\n"))
+    hpDebugButton.Text = string.format("HP: %d/%d changed", changed, #sources + 1)
+    if not enabled then
+        status.Text = string.format("Place: %s | HP sources: %d", tostring(game.PlaceId), #sources + 1)
+    end
+end)
 
 local function register(object)
     if object:IsA("Humanoid") then humanoids[object] = true end
@@ -868,7 +918,7 @@ end)
 -- Camera anti-drift: preserve orientation AND orbit around the current focus.
 -- Read connected gamepads even if the last-input device changed briefly.
 local DRIFT_KEY = "GyatCameraAntiDrift"
-local driftLevels = {0, 0.25, 0.35, 0.45}
+local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1}
 local driftLevel = 3
 local STICK_RELEASE = 0.30
 local STICK_RESUME = 0.35
@@ -887,9 +937,11 @@ end
 
 driftButton.Activated:Connect(function()
     driftLevel = driftLevel % #driftLevels + 1
-    STICK_RESUME = driftLevels[driftLevel]
+    local level = driftLevels[driftLevel]
+    -- The maximum preset accepts near-full travel to accommodate calibration.
+    STICK_RESUME = level == 1 and 0.98 or level
     STICK_RELEASE = math.max(0, STICK_RESUME - 0.05)
-    driftButton.Text = STICK_RESUME == 0 and "Anti-Drift: OFF" or string.format("Anti-Drift: %d%%", math.round(STICK_RESUME * 100))
+    driftButton.Text = level == 0 and "Anti-Drift: OFF" or string.format("Anti-Drift: %d%%", math.round(level * 100))
     resetDrift()
 end)
 
