@@ -1,5 +1,5 @@
--- GYAT HUB v0.55 | Mob aim, HP diagnostics and direct gamepad camera
-local VERSION = "0.55"
+-- GYAT HUB v0.56 | Mob aim, honest HP display and independent stable camera
+local VERSION = "0.56"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -671,6 +671,12 @@ local function healthLabel(entry, model, humanoid, part)
     consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false)
     entry.hpObserved = best and best.changed or false
     if not best then return "HP: unavailable" end
+    -- RoZomboid has been observed to leave the native Humanoid at 100/100
+    -- even on downed zombies. Never display that placeholder as real HP.
+    if game.PlaceId == 107065386554237 and not Players:GetPlayerFromCharacter(model)
+        and not best.changed and not best.custom then
+        return "HP: unavailable"
+    end
     local prefix = best.changed and "HP" or "HP?"
     if best.approximate then prefix = best.changed and "HP~" or "HP~?" end
     if best.percent then return string.format("%s: %g%%", prefix, best.hp) end
@@ -919,8 +925,12 @@ end)
 -- Camera anti-drift: preserve orientation AND orbit around the current focus.
 -- Read connected gamepads even if the last-input device changed briefly.
 local DRIFT_KEY = "GyatCameraAntiDrift"
-local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1, "Direct"}
+local driftLevels = {0, 0.25, 0.35, 0.45, 0.60, 0.75, 0.90, 1, "Direct", "Stable"}
 local directMode = false
+local stableMode = false
+local stableCamera, stableType, stableAnchor, stableFocusOffset, stableDistance, stableEyeOffset
+local lastStickEvent = -math.huge
+local eventStick = Vector2.zero
 local DIRECT_TURN_RATE = math.rad(120)
 local driftLevel = 3
 local STICK_RELEASE = 0.30
@@ -934,6 +944,10 @@ driftParams.FilterType = Enum.RaycastFilterType.Exclude
 driftParams.RespectCanCollide = true
 
 local function resetDrift()
+    if stableCamera and stableCamera.Parent and stableCamera.CameraType == Enum.CameraType.Scriptable and stableType then
+        stableCamera.CameraType = stableType
+    end
+    stableCamera, stableType, stableAnchor, stableFocusOffset, stableDistance, stableEyeOffset = nil, nil, nil, nil, nil, nil
     driftCamera, driftSubject, driftPad, driftRotation, driftOrbit = nil, nil, nil, nil, nil
     stickTurning = false
 end
@@ -941,12 +955,15 @@ end
 driftButton.Activated:Connect(function()
     driftLevel = driftLevel % #driftLevels + 1
     local level = driftLevels[driftLevel]
-    directMode = level == "Direct"
+    stableMode = level == "Stable"
+    directMode = level == "Direct" or stableMode
     -- Direct integrates only intentional right-stick input, independently
     -- of the native camera's residual rotation.
-    STICK_RESUME = directMode and 0.90 or (level == 1 and 0.98 or level)
+    STICK_RESUME = stableMode and 0.98 or (directMode and 0.90 or (level == 1 and 0.98 or level))
     STICK_RELEASE = math.max(0, STICK_RESUME - 0.05)
-    if directMode then
+    if stableMode then
+        driftButton.Text = "Anti-Drift: Stable"
+    elseif directMode then
         driftButton.Text = "Anti-Drift: Direct"
     else
         driftButton.Text = level == 0 and "Anti-Drift: OFF" or string.format("Anti-Drift: %d%%", math.round(level * 100))
@@ -957,20 +974,36 @@ end)
 table.insert(connections, UserInputService.InputChanged:Connect(function(input)
     if input.KeyCode == Enum.KeyCode.Thumbstick2 then
         lastStickPad = input.UserInputType
+        eventStick = Vector2.new(input.Position.X, input.Position.Y)
+        lastStickEvent = os.clock()
         lastManualCamera = -math.huge
     elseif input.UserInputType == Enum.UserInputType.MouseMovement then
         if input.Delta.Magnitude > 2 and (not directMode or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
             lastManualCamera = os.clock(); lastStickPad = nil
         end
     elseif input.UserInputType == Enum.UserInputType.Touch then
-        if input.Delta.Magnitude > 0 then lastManualCamera = os.clock(); lastStickPad = nil end
+        if not stableMode and input.Delta.Magnitude > 0 then lastManualCamera = os.clock(); lastStickPad = nil end
     end
 end))
 table.insert(connections, UserInputService.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch
+    if input.KeyCode == Enum.KeyCode.Thumbstick2 then
+        lastStickPad = input.UserInputType
+        eventStick = Vector2.new(input.Position.X, input.Position.Y)
+        lastStickEvent = os.clock()
+    elseif stableMode and stableCamera and input.KeyCode == Enum.KeyCode.ButtonR3 then
+        -- Cycle distance without requiring the native camera controller.
+        stableDistance = stableDistance > 16 and 6 or math.min(stableDistance + 6, 24)
+    elseif (not stableMode and input.UserInputType == Enum.UserInputType.Touch)
         or input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
         lastManualCamera = os.clock()
         lastStickPad = nil
+    end
+end))
+
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.Thumbstick2 then
+        eventStick = Vector2.zero
+        lastStickEvent = os.clock()
     end
 end))
 
@@ -1003,7 +1036,8 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
     local camera = workspace.CurrentCamera
     local character = player.Character
     local subject = camera and camera.CameraSubject
-    if not camera or (camera.CameraType ~= Enum.CameraType.Custom and camera.CameraType ~= Enum.CameraType.Follow)
+    if not camera or (camera.CameraType ~= Enum.CameraType.Custom and camera.CameraType ~= Enum.CameraType.Follow
+        and not (stableMode and camera == stableCamera and camera.CameraType == Enum.CameraType.Scriptable))
         or not character or not subject or not subject:IsDescendantOf(character) then
         resetDrift()
         return
@@ -1021,6 +1055,26 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
         driftCamera, driftSubject, driftPad = camera, subject, pad
         rememberView()
         stickTurning = magnitude > STICK_RELEASE
+    end
+    if stableMode then
+        local root = character:FindFirstChild("HumanoidRootPart")
+        if not root or not root:IsA("BasePart") then resetDrift(); return end
+        if not stableCamera then
+            stableCamera, stableType, stableAnchor = camera, camera.CameraType, root
+            stableFocusOffset = camera.Focus.Position - root.Position
+            stableDistance = (current.Position - camera.Focus.Position).Magnitude
+            stableEyeOffset = current.Position - root.Position
+            camera.CameraType = Enum.CameraType.Scriptable
+        elseif stableAnchor ~= root then
+            resetDrift()
+            return
+        end
+        -- A stuck, unchanged input must not keep turning indefinitely.
+        -- This is deliberately strict; a perfectly steady hold may time out.
+        if os.clock() - lastStickEvent > 0.25 or lastStickPad ~= pad or eventStick.Magnitude < STICK_RELEASE then
+            magnitude, stick = 0, Vector2.zero
+        end
+        driftButton.Text = string.format("Stable | Stick: %.0f%%", math.clamp(magnitude, 0, 1) * 100)
     end
     if stickTurning then
         stickTurning = magnitude > STICK_RELEASE
@@ -1047,11 +1101,11 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
     end
 
     if not driftRotation then return end
-    local focus = camera.Focus.Position
-    local distance = (current.Position - focus).Magnitude
+    local focus = stableMode and (stableAnchor.Position + stableFocusOffset) or camera.Focus.Position
+    local distance = stableMode and stableDistance or (current.Position - focus).Magnitude
     -- First person: keep native eye position. Third person: keep the orbit
     -- on the last intentional heading while still following the moving focus.
-    local position = current.Position
+    local position = stableMode and (stableAnchor.Position + stableEyeOffset) or current.Position
     if distance > 1 then
         local offset = (driftOrbit or -driftRotation.LookVector) * distance
         driftParams.FilterDescendantsInstances = {character}
@@ -1059,6 +1113,7 @@ RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Last.Value, function(
         if hit then offset = offset.Unit * math.max(0.1, hit.Distance - 0.25) end
         position = focus + offset
     end
+    if stableMode then camera.Focus = CFrame.new(focus) end
     camera.CFrame = CFrame.new(position) * driftRotation
 end)
 
