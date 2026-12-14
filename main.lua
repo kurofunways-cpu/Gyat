@@ -1,5 +1,5 @@
--- GYAT HUB v0.50 | Mob aim, multi-mode ESP, Anti-Fall and live speed
-local VERSION = "0.50"
+-- GYAT HUB v0.51 | Mob aim, ESP, speed, Anti-Fall and camera anti-drift
+local VERSION = "0.51"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -705,6 +705,72 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Camera.Value + 1, fu
     end
 end)
 
+-- Camera anti-drift: only lock orientation while the right stick is neutral.
+-- Leave native position, zoom, touch/mouse, scripted cameras and Aimbot alone.
+local DRIFT_KEY = "GyatCameraAntiDrift"
+local STICK_RELEASE = 0.18
+local STICK_RESUME = 0.22
+local driftCamera, driftSubject, driftPad, driftRotation
+local stickTurning = false
+
+local function resetDrift()
+    driftCamera, driftSubject, driftPad, driftRotation = nil, nil, nil, nil
+    stickTurning = false
+end
+
+RunService:BindToRenderStep(DRIFT_KEY, Enum.RenderPriority.Camera.Value + 2, function()
+    if not alive or enabled or UserInputService:GetFocusedTextBox() then
+        resetDrift()
+        return
+    end
+    local camera = workspace.CurrentCamera
+    local pad = UserInputService:GetLastInputType()
+    if not camera or camera.CameraType ~= Enum.CameraType.Custom
+        or not camera.CameraSubject or not pad.Name:match("^Gamepad%d+$")
+        or not UserInputService:GetGamepadConnected(pad) then
+        resetDrift()
+        return
+    end
+    local character = player.Character
+    local subject = camera.CameraSubject
+    if not character or not subject:IsDescendantOf(character) then
+        resetDrift()
+        return
+    end
+    local magnitude
+    for _, input in ipairs(UserInputService:GetGamepadState(pad)) do
+        if input.KeyCode == Enum.KeyCode.Thumbstick2 then
+            magnitude = Vector2.new(input.Position.X, input.Position.Y).Magnitude
+            break
+        end
+    end
+    if magnitude == nil then resetDrift(); return end
+
+    local current = camera.CFrame
+    if driftCamera ~= camera or driftSubject ~= subject or driftPad ~= pad then
+        resetDrift()
+        driftCamera, driftSubject, driftPad = camera, subject, pad
+        driftRotation = current.Rotation
+        stickTurning = magnitude > STICK_RELEASE
+    end
+    if stickTurning then
+        if magnitude > STICK_RELEASE then
+            driftRotation = current.Rotation
+            return
+        end
+        stickTurning = false
+    elseif magnitude >= STICK_RESUME then
+        stickTurning = true
+        driftRotation = current.Rotation
+        return
+    end
+
+    -- Keep the last intentional look direction, not a frozen world position.
+    if driftRotation then
+        camera.CFrame = CFrame.new(current.Position) * driftRotation
+    end
+end)
+
 -- Always-on Anti-Fall: brake rapid descent just before predicted ground contact.
 -- No HUD toggle, no platform, no teleport, and no server damage hooks.
 local fallParams = RaycastParams.new()
@@ -824,6 +890,8 @@ gui.Destroying:Connect(function()
     espEnabled = false
     clearEsp()
     RunService:UnbindFromRenderStep(RENDER_KEY)
+    RunService:UnbindFromRenderStep(DRIFT_KEY)
+    resetDrift()
     table.clear(humanoids)
     for _, connection in ipairs(connections) do connection:Disconnect() end
     target = nil
