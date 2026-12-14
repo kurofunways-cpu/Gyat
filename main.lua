@@ -1,5 +1,5 @@
--- GYAT HUB v0.72 | Head tracking for custom animal rigs
-local VERSION = "0.72"
+-- GYAT HUB v0.73 | Prefer explicit head centers on custom rigs
+local VERSION = "0.73"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -753,6 +753,7 @@ end
 local headCache = {}
 local function headNameRank(node, model)
     local name = node.Name:lower():gsub("[^%w]", "")
+    if name == "headcenter" or name == "skullcenter" or name == "headcentre" then return 4 end
     if name == "head" then return 3 end
     if name == "skull" or name == "cranium" or name == "headhitbox"
         or name == "hitboxhead" or name == "headbone" or name == "bonehead"
@@ -763,7 +764,8 @@ local function headNameRank(node, model)
 end
 
 local function validHeadNode(node, model)
-    if not node or not (node:IsA("BasePart") or node:IsA("Bone")) then return false end
+    if not node or not (node:IsA("BasePart") or node:IsA("Attachment")) then return false end
+    if node:IsA("Attachment") and not node:IsA("Bone") and headNameRank(node, model) ~= 4 then return false end
     if not node:IsDescendantOf(model) or not headNameRank(node, model) then return false end
     local ancestor = node.Parent
     while ancestor and ancestor ~= model do
@@ -776,14 +778,18 @@ end
 
 local function headPoint(model)
     local direct = model:FindFirstChild("Head")
-    if direct and direct:IsA("BasePart") then return direct.Position end
+    if direct and direct:IsA("BasePart") and direct.Transparency < 0.98 then return direct.Position, "Head part" end
     local now = os.clock()
     local cached = headCache[model]
     if not cached or now >= cached.expires or (cached.node and not validHeadNode(cached.node, model)) then
         local best, score, ambiguous = nil, 0, false
         for _, node in ipairs(model:GetDescendants()) do
-            if (node:IsA("BasePart") or node:IsA("Bone")) and validHeadNode(node, model) then
-                local rank = headNameRank(node, model) * 2 + (node:IsA("BasePart") and 1 or 0)
+            if (node:IsA("BasePart") or node:IsA("Attachment")) and validHeadNode(node, model) then
+                local nameRank = headNameRank(node, model)
+                -- Explicit center markers and physical head parts outrank raw joint pivots.
+                local rank = nameRank * 2
+                if nameRank == 4 then rank += 40
+                elseif node:IsA("BasePart") then rank += node.Transparency < 0.98 and 30 or 20 end
                 if rank > score then
                     best, score, ambiguous = node, rank, false
                 elseif rank == score then
@@ -796,14 +802,38 @@ local function headPoint(model)
     end
     local head = cached.node
     if not head then return end
-    if head:IsA("Bone") then return head.TransformedWorldCFrame.Position end
-    return head.Position
+    if head:IsA("Bone") then
+        local point = head.TransformedWorldCFrame.Position
+        -- A bone is a joint pivot. Use the middle of an explicitly named head
+        -- endpoint if present; never infer a head from arbitrary child bones.
+        local tip, ambiguous = nil, false
+        for _, child in ipairs(head:GetChildren()) do
+            if child:IsA("Bone") then
+                local name = child.Name:lower():gsub("[^%w]", "")
+                if name == "headend" or name == "headtip" or name == "skullend" or name == "skulltip" then
+                    if tip then ambiguous = true else tip = child end
+                end
+            end
+        end
+        if tip and not ambiguous then
+            return (point + tip.TransformedWorldCFrame.Position) * 0.5, "Head bone midpoint"
+        end
+        return point, "Head bone pivot"
+    end
+    if head:IsA("Attachment") then
+        -- Attachments under bones need the animated parent transform.
+        if head.Parent and head.Parent:IsA("Bone") then
+            return (head.Parent.TransformedWorldCFrame * head.CFrame).Position, "Head center"
+        end
+        return head.WorldPosition, "Head center"
+    end
+    return head.Position, "Head part"
 end
 
 local function candidate(humanoid, camera, character, root, params)
     local model, _, distance = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return end
-    local point = headPoint(model)
+    local point, source = headPoint(model)
     if not point then return end
     local screen, onScreen = camera:WorldToViewportPoint(point)
     if not onScreen or screen.Z <= 0 then return end
@@ -815,7 +845,7 @@ local function candidate(humanoid, camera, character, root, params)
     if direction.Magnitude < 0.1 then return end
     local hit = workspace:Raycast(camera.CFrame.Position, direction, params)
     if hit and not hit.Instance:IsDescendantOf(model) then return end
-    return point, distance, offset
+    return point, distance, offset, source
 end
 
 local function removeEsp(humanoid)
@@ -1328,16 +1358,16 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
     local nativeCharacter = player.Character
     rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character and {character, nativeCharacter} or {character}
     local now = os.clock()
-    local point, distance = candidate(target, camera, character, root, rayParams)
+    local point, distance, _, source = candidate(target, camera, character, root, rayParams)
     if not point and target then setTarget(nil); nextSearch = 0 end
     if not point and now >= nextSearch then
         nextSearch = now + 0.15
         local best, bestOffset, bestDistance = nil, math.huge, math.huge
         for humanoid in pairs(humanoids) do
-            local p, d, offset = candidate(humanoid, camera, character, root, rayParams)
+            local p, d, offset, kind = candidate(humanoid, camera, character, root, rayParams)
             if p and (offset < bestOffset or (offset == bestOffset and d < bestDistance)) then
                 best, bestOffset, bestDistance = humanoid, offset, d
-                point, distance = p, d
+                point, distance, source = p, d, kind
             end
         end
         if best then setTarget(best) end
@@ -1348,7 +1378,7 @@ RunService:BindToRenderStep(RENDER_KEY, Enum.RenderPriority.Last.Value - 1, func
         -- No interpolation delay; preserve the camera origin.
         camera.CFrame = CFrame.lookAt(eye, point)
         if now >= nextStatus then
-            status.Text = string.format("%s | %.0f studs", target.Parent.Name, distance)
+            status.Text = string.format("%s | %.0f studs\n%s", target.Parent.Name, distance, source or "Head")
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
