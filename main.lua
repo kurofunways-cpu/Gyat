@@ -1,5 +1,5 @@
--- GYAT HUB v0.80 | Manual 180-degree camera turn
-local VERSION = "0.80"
+-- GYAT HUB v0.81 | Mobile screen orientation flip
+local VERSION = "0.81"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -31,8 +31,6 @@ local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
 local ALIGN_KEY = "GyatMobAimFinal"
-local TURN_KEY = "GyatCameraTurn"
-local turnRequested = false
 local WIDTH, HEIGHT, HEADER = 190, 306, 30
 
 -- Store only validated UI preferences, never live targets or avatar properties.
@@ -196,7 +194,7 @@ local padCenterEnabled = settings.padCenter
 local padCenterButton = button(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF", 6, 184, 178, 26)
 padCenterButton.TextSize = 10
 padCenterButton.TextWrapped = true
-local turnButton = button("Turn 180°", 6, 214, 178, 26)
+local flipScreenButton = button("Flip Screen", 6, 214, 178, 26)
 local update = button("Update Script", 6, 244, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
@@ -210,7 +208,7 @@ status.Text = "Aim OFF | Ready"
 status.Parent = frame
 
 local minimized = settings.minimized
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, turnButton, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, update, status}
 if minimized then
     for _, item in ipairs(body) do item.Visible = false end
     frame.Size = UDim2.fromOffset(WIDTH, HEADER)
@@ -1483,29 +1481,34 @@ RunService:BindToRenderStep(ALIGN_KEY, Enum.RenderPriority.Last.Value + 1, funct
     end
 end)
 
--- Manual half-turn, once per activation, after the normal camera updates.
--- Rotate around the native focus in third person; keep the eye in place
--- for first person and other camera types. Never take over CameraType.
-turnButton.Activated:Connect(function()
-    if alive then turnRequested = not turnRequested end
-end)
-RunService:BindToRenderStep(TURN_KEY, Enum.RenderPriority.Last.Value + 2, function()
-    if not alive or not turnRequested then return end
-    turnRequested = false
-    local camera = workspace.CurrentCamera
-    if not camera then return end
+-- Reverse the whole mobile display, not the camera. CurrentScreenOrientation
+-- reports the actual orientation; ScreenOrientation requests the preferred one.
+local previousScreenOrientation, appliedScreenOrientation
+flipScreenButton.Activated:Connect(function()
+    if not alive then return end
     local ok, err = pcall(function()
-        local view, focus = camera.CFrame, camera.Focus
-        local eye = view.Position
-        local nativeOrbit = (camera.CameraType == Enum.CameraType.Custom
-            or camera.CameraType == Enum.CameraType.Follow)
-            and (focus.Position - eye).Magnitude > 1.5
-        local pivot = nativeOrbit and focus.Position or eye
-        local transform = CFrame.new(pivot) * CFrame.Angles(0, math.pi, 0) * CFrame.new(-pivot)
-        camera.CFrame = transform * view
-        if not nativeOrbit then camera.Focus = transform * focus end
+        local orientation = Enum.ScreenOrientation
+        local preferred = playerGui.ScreenOrientation
+        local current = playerGui.CurrentScreenOrientation
+        -- A second tap can arrive before the display finishes rotating.
+        if appliedScreenOrientation and preferred == appliedScreenOrientation then
+            current = preferred
+        end
+        local desired = current == orientation.LandscapeRight and orientation.LandscapeLeft
+            or orientation.LandscapeRight
+        if not appliedScreenOrientation or preferred ~= appliedScreenOrientation then
+            previousScreenOrientation = preferred
+        end
+        playerGui.ScreenOrientation = desired
+        appliedScreenOrientation = desired
     end)
-    if not ok then warn("GYAT camera turn: " .. tostring(err)) end
+    if not ok then
+        warn("GYAT screen orientation: " .. tostring(err))
+        flipScreenButton.Text = "Flip failed"
+        task.delay(2, function()
+            if alive then flipScreenButton.Text = "Flip Screen" end
+        end)
+    end
 end)
 
 -- Always-on Anti-Fall: brake rapid descent just before predicted ground contact.
@@ -1643,8 +1646,14 @@ gui.Destroying:Connect(function()
     clearEsp()
     RunService:UnbindFromRenderStep(RENDER_KEY)
     RunService:UnbindFromRenderStep(ALIGN_KEY)
-    RunService:UnbindFromRenderStep(TURN_KEY)
-    turnRequested = false
+    -- Restore only a preference still owned by this HUD.
+    if previousScreenOrientation and appliedScreenOrientation then
+        pcall(function()
+            if playerGui.ScreenOrientation == appliedScreenOrientation then
+                playerGui.ScreenOrientation = previousScreenOrientation
+            end
+        end)
+    end
     finalAimTarget, finalAimCamera = nil, nil
     fovGui:Destroy()
     table.clear(headCache)
