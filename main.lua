@@ -1,5 +1,5 @@
--- GYAT HUB v0.87 | Directional rear alerts
-local VERSION = "0.87"
+-- GYAT HUB v0.88 | Dynamic directional rear indicators
+local VERSION = "0.88"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -205,7 +205,7 @@ padCenterButton.TextSize = 10
 padCenterButton.TextWrapped = true
 local flipScreenButton = button("Flip Screen", 6, 214, 86, 26)
 flipScreenButton.TextSize = 11
-local rearButton = button("Rear: OFF", 96, 214, 88, 26)
+local rearButton = button("Atrás: OFF", 96, 214, 88, 26)
 rearButton.TextSize = 10
 local headModeButton = button("Head: Mobs 1.00x", 6, 244, 178, 20)
 local headSlider = button("", 6, 266, 178, 20)
@@ -1617,20 +1617,28 @@ do
     rearGui.Enabled = false
     rearGui.Parent = playerGui
     local indicators = {}
-    local rotations = {45, 0, -45}
+    local modeNames = {OFF = "OFF", Mobs = "NPCs", Players = "Jog.", Hybrid = "Todos"}
     for i = 1, 3 do
         local panel = Instance.new("Frame")
         panel.Name = ({"RearLeft", "RearCenter", "RearRight"})[i]
-        panel.Size = UDim2.fromOffset(68, 50)
+        panel.Size = UDim2.fromOffset(60, 46)
         panel.AnchorPoint = Vector2.new(0.5, 0.5)
-        panel.Position = UDim2.new(0.5, (i - 2) * 76, 0.76, 0)
+        panel.Position = UDim2.fromScale(0.5, 0.76)
         panel.BackgroundColor3 = Color3.fromRGB(20, 21, 28)
-        panel.BackgroundTransparency = 0.28
+        panel.BackgroundTransparency = 0.40
         panel.BorderSizePixel = 0
         panel.Active = false
         panel.Visible = false
         panel.Parent = rearGui
-        round(panel, 9)
+        round(panel, 8)
+        local outline = Instance.new("UIStroke")
+        outline.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        outline.Thickness = 1.25
+        outline.Transparency = 0.2
+        outline.Parent = panel
+        local scale = Instance.new("UIScale")
+        scale.Scale = 1
+        scale.Parent = panel
         local arrow = Instance.new("TextLabel")
         arrow.Size = UDim2.fromOffset(34, 30)
         arrow.Position = UDim2.new(0.5, -17, 0, 1)
@@ -1640,30 +1648,35 @@ do
         arrow.TextSize = 27
         arrow.TextColor3 = Color3.fromRGB(255, 195, 65)
         arrow.TextStrokeTransparency = 0.6
-        arrow.Rotation = rotations[i]
+        arrow.Rotation = 0
         arrow.Active = false
         arrow.Parent = panel
         local detail = Instance.new("TextLabel")
         detail.Size = UDim2.new(1, -4, 0, 16)
-        detail.Position = UDim2.fromOffset(2, 31)
+        detail.Position = UDim2.fromOffset(2, 28)
         detail.BackgroundTransparency = 1
         detail.TextColor3 = Color3.new(1, 1, 1)
         detail.Font = Enum.Font.GothamBold
-        detail.TextSize = 11
+        detail.TextSize = 10
         detail.Active = false
         detail.Parent = panel
-        indicators[i] = {panel = panel, arrow = arrow, detail = detail}
+        indicators[i] = {panel = panel, arrow = arrow, detail = detail, outline = outline, scale = scale}
     end
     local nextRear = 0
     clearRearAlerts = function()
-        for _, indicator in ipairs(indicators) do indicator.panel.Visible = false end
+        for _, indicator in ipairs(indicators) do
+            indicator.panel.Visible = false
+            indicator.position, indicator.goal, indicator.angle, indicator.goalAngle = nil, nil, nil, nil
+            indicator.urgent = false
+            indicator.scale.Scale = 1
+        end
     end
 
     local function setRearMode(mode)
         local wasActive = enabled or espEnabled or expansionOn or rearEnabled
         settings.rearMode = mode
         rearEnabled = mode ~= "OFF"
-        rearButton.Text = "Rear: " .. mode
+        rearButton.Text = "Atrás: " .. (modeNames[mode] or "OFF")
         rearButton.BackgroundColor3 = rearEnabled and Color3.fromRGB(155, 88, 28) or Color3.fromRGB(49, 51, 61)
         rearGui.Enabled = rearEnabled
         clearRearAlerts()
@@ -1680,10 +1693,16 @@ do
 
     table.insert(connections, RunService.Heartbeat:Connect(function()
         if not alive or not rearEnabled or os.clock() < nextRear then return end
-        nextRear = os.clock() + 0.125
+        nextRear = os.clock() + 0.1
         local character, root = currentAimRig()
         local camera = workspace.CurrentCamera
         if not character or not camera then clearRearAlerts(); return end
+        local viewport = camera.ViewportSize
+        local shortSide = math.min(viewport.X, viewport.Y)
+        local radius = math.min(math.max(fovRadius(viewport) + 35, shortSide * 0.27),
+            viewport.X * 0.5 - 40, viewport.Y * 0.5 - 36)
+        if radius <= 0 then clearRearAlerts(); return end
+        local center = viewport * 0.5
         local view = camera.CFrame.LookVector
         local forward = Vector3.new(view.X, 0, view.Z)
         if forward.Magnitude < 0.05 then
@@ -1707,19 +1726,57 @@ do
                     local sector = side < -back * 0.58 and 1 or side > back * 0.58 and 3 or 2
                     local group = groups[sector]
                     group.count += 1
-                    group.nearest = math.min(group.nearest, distance)
+                    if distance < group.nearest then
+                        group.nearest, group.side, group.back = distance, side, back
+                    end
                 end
             end
         end
         for i, indicator in ipairs(indicators) do
             local group = groups[i]
-            indicator.panel.Visible = group.count > 0
             if group.count > 0 then
                 local distance = group.nearest
-                indicator.arrow.TextColor3 = distance <= 20 and Color3.fromRGB(255, 75, 75)
+                -- Actual bearing drives the arrow. A small sector spacing
+                -- adjustment to its position keeps adjacent labels apart.
+                local angle = math.deg(math.atan2(-group.side, group.back))
+                local slot = i == 1 and math.clamp(angle, 44, 88)
+                    or i == 3 and math.clamp(angle, -88, -44) or math.clamp(angle, -8, 8)
+                local theta = math.rad(slot)
+                local goal = center + Vector2.new(-math.sin(theta), math.cos(theta)) * radius
+                indicator.goal, indicator.goalAngle = goal, angle
+                indicator.urgent = distance <= 20
+                local color = indicator.urgent and Color3.fromRGB(255, 75, 75)
                     or distance <= 40 and Color3.fromRGB(255, 145, 55) or Color3.fromRGB(255, 216, 85)
+                indicator.arrow.TextColor3 = color
+                indicator.outline.Color = color
                 indicator.detail.Text = group.count == 1 and string.format("%.0f st", distance)
-                    or string.format("%d | %.0f st", group.count, distance)
+                    or string.format("x%d · %.0f st", group.count, distance)
+                if not indicator.panel.Visible then
+                    indicator.position, indicator.angle = goal, angle
+                    indicator.panel.Position = UDim2.fromOffset(goal.X, goal.Y)
+                    indicator.arrow.Rotation = angle
+                end
+                indicator.panel.Visible = true
+            else
+                indicator.panel.Visible = false
+                indicator.position, indicator.goal, indicator.angle, indicator.goalAngle = nil, nil, nil, nil
+                indicator.urgent = false
+                indicator.scale.Scale = 1
+            end
+        end
+    end))
+    -- Smooth presentation between the lightweight 10 Hz actor scans.
+    table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+        if not alive or not rearEnabled then return end
+        local blend = 1 - math.exp(-math.clamp(dt, 0, 0.1) * 22)
+        local pulse = (math.sin(os.clock() * math.pi * 2 * 1.5) + 1) * 0.5
+        for _, indicator in ipairs(indicators) do
+            if indicator.panel.Visible and indicator.goal and indicator.position then
+                indicator.position = indicator.position:Lerp(indicator.goal, blend)
+                indicator.angle += (indicator.goalAngle - indicator.angle) * blend
+                indicator.panel.Position = UDim2.fromOffset(indicator.position.X, indicator.position.Y)
+                indicator.arrow.Rotation = indicator.angle
+                indicator.scale.Scale = indicator.urgent and (1.08 + 0.12 * pulse) or 1
             end
         end
     end))
