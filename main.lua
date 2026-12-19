@@ -1,5 +1,5 @@
--- GYAT HUB v0.83 | Short FOV retention grace
-local VERSION = "0.83"
+-- GYAT HUB v0.84 | Restore v0.82 behavior
+local VERSION = "0.84"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -26,8 +26,6 @@ local connections = {}
 local ranges = {75, 150, 300, 500, 1000, 1500, 2000}
 local rangeIndex = 2
 local target
-local targetLastInsideFov = 0
-local FOV_RETENTION_GRACE = 0.5
 local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
@@ -609,7 +607,6 @@ highlight.Parent = gui
 
 local function setTarget(humanoid)
     target = humanoid
-    targetLastInsideFov = humanoid and os.clock() or 0
     highlight.Adornee = humanoid and humanoid.Parent or nil
     highlight.Enabled = humanoid ~= nil
     fovStroke.Color = humanoid and Color3.fromRGB(60, 220, 100) or Color3.new(1, 1, 1)
@@ -865,20 +862,16 @@ local function headPoint(model, strict)
     return head.Position, "Head part", head
 end
 
-local function candidate(humanoid, camera, character, root, params, retainOutsideFov)
+local function candidate(humanoid, camera, character, root, params)
     local model, _, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return nil, nil, nil, "Mode/range" end
     local point, source, headNode = headPoint(model, owner == nil)
     if not point then return nil, nil, nil, "No head" end
     local screen, onScreen = camera:WorldToViewportPoint(point)
-    -- Only a previously acquired target gets a short retention window.
-    -- Never acquire a new target outside the visible FOV or snap behind the camera.
-    if screen.Z <= 0 then return nil, nil, nil, "Offscreen" end
-    if not onScreen and not retainOutsideFov then return nil, nil, nil, "Offscreen" end
+    if not onScreen or screen.Z <= 0 then return nil, nil, nil, "Offscreen" end
     local center = camera.ViewportSize * 0.5
     local offset = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-    local insideFov = onScreen and offset <= fovRadius(camera.ViewportSize)
-    if not insideFov and not retainOutsideFov then return nil, nil, nil, "Outside FOV" end
+    if offset > fovRadius(camera.ViewportSize) then return nil, nil, nil, "Outside FOV" end
     local direction = point - camera.CFrame.Position
     if direction.Magnitude < 0.1 then return nil, nil, nil, "Too close" end
     local hit = workspace:Raycast(camera.CFrame.Position, direction, params)
@@ -888,7 +881,7 @@ local function candidate(humanoid, camera, character, root, params, retainOutsid
     if hit and hit.Instance:IsA("BasePart") and validHeadNode(hit.Instance, model) then
         source = "Head verified"
     end
-    return point, distance, offset, source, headNode, insideFov
+    return point, distance, offset, source, headNode
 end
 
 local function removeEsp(humanoid)
@@ -1643,11 +1636,7 @@ local function stepAim()
     local nativeCharacter = player.Character
     rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character and {character, nativeCharacter} or {character}
     local now = os.clock()
-    local retain = target ~= nil and now - targetLastInsideFov <= FOV_RETENTION_GRACE
-    local point, distance, _offset, source, _headNode, insideFov = candidate(target, camera, character, root, rayParams, retain)
-    -- Extend grace only after valid in-circle samples from the normal camera
-    -- pass, not after our own final realignment.
-    if point and insideFov then targetLastInsideFov = now end
+    local point, distance, _, source = candidate(target, camera, character, root, rayParams)
     if not point and target then setTarget(nil); nextSearch = 0 end
     if not point and now >= nextSearch then
         nextSearch = now + 0.15
@@ -1728,8 +1717,7 @@ RunService:BindToRenderStep(ALIGN_KEY, Enum.RenderPriority.Last.Value + 1, funct
         local nativeCharacter = player.Character
         rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character
             and {character, nativeCharacter} or {character}
-        local retain = os.clock() - targetLastInsideFov <= FOV_RETENTION_GRACE
-        local point = candidate(selected, camera, character, root, rayParams, retain)
+        local point = candidate(selected, camera, character, root, rayParams)
         if not point then return end
         local eye = camera.CFrame.Position
         local desired = CFrame.lookAt(eye, point)
