@@ -1,5 +1,5 @@
--- GYAT HUB v0.85 | Movement-aware camera alignment
-local VERSION = "0.85"
+-- GYAT HUB v0.86 | Broader shared actor discovery
+local VERSION = "0.86"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -652,10 +652,67 @@ highlight.OutlineColor = Color3.fromRGB(60, 220, 100)
 highlight.Enabled = false
 highlight.Parent = gui
 
+-- Ordinary rigs keep their Humanoid as the key. Explicit custom actors
+-- may instead be indexed by their Model, with no fabricated Humanoid.
+local function entityModel(entity)
+    if not entity then return end
+    if entity:IsA("Model") then return entity end
+    local node = entity.Parent
+    while node and node ~= workspace do
+        if node:IsA("Accessory") or node:IsA("Tool") then return end
+        if node:IsA("Model") then return node end
+        node = node.Parent
+    end
+end
+
+local function rigHumanoid(model)
+    if not model then return end
+    local direct = model:FindFirstChildOfClass("Humanoid")
+    if direct then return direct end
+    local nested = model:FindFirstChildWhichIsA("Humanoid", true)
+    if nested and entityModel(nested) == model then return nested end
+end
+
+local ACTOR_HEALTH_KEYS = {"CurrentHealth", "CurrentHP", "RemainingHealth", "CurrentHitPoints", "Health", "HP", "HitPoints", "NPCHealth", "MobHealth", "Life"}
+local function actorHealth(model)
+    local function read(node)
+        for _, key in ipairs(ACTOR_HEALTH_KEYS) do
+            local value = node:GetAttribute(key)
+            local child = node:FindFirstChild(key)
+            if value == nil and child and (child:IsA("NumberValue") or child:IsA("IntValue") or child:IsA("StringValue")) then
+                value = child.Value
+            end
+            if type(value) == "string" then value = tonumber(value) end
+            if finiteNumber(value) and value >= 0 then return value end
+        end
+    end
+    local hp = read(model)
+    if hp ~= nil then return hp end
+    for _, name in ipairs({"Stats", "Attributes", "Config", "HealthData"}) do
+        local node = model:FindFirstChild(name)
+        if node then
+            hp = read(node)
+            if hp ~= nil then return hp end
+        end
+    end
+end
+
+local function entityAlive(entity, model)
+    if not entity or not model then return false end
+    local humanoid = entity:IsA("Humanoid") and entity or rigHumanoid(model)
+    if humanoid then return humanoid.Health > 0 end
+    if model:GetAttribute("Dead") == true or model:GetAttribute("IsDead") == true
+        or model:GetAttribute("Alive") == false or model:GetAttribute("IsAlive") == false then return false end
+    local health = actorHealth(model)
+    -- Unknown health is not a fabricated health value. The custom model
+    -- must already have been recognized by discovery or explicit ownership.
+    return health == nil or health > 0
+end
+
 local function setTarget(humanoid)
     target = humanoid
     aimMotion.view, aimMotion.camera, aimMotion.character = nil, nil, nil
-    highlight.Adornee = humanoid and humanoid.Parent or nil
+    highlight.Adornee = entityModel(humanoid)
     highlight.Enabled = humanoid ~= nil
     fovStroke.Color = humanoid and Color3.fromRGB(60, 220, 100) or Color3.new(1, 1, 1)
 end
@@ -672,12 +729,14 @@ local CHARACTER_LINKS = {"ControlledCharacter", "CurrentCharacter", "ActiveChara
 local function modelFromReference(value)
     if not value then return end
     if value:IsA("Model") then return value end
-    if value:IsA("Humanoid") or value:IsA("BasePart") then
-        local node = value.Parent
+    if value:IsA("Humanoid") or value:IsA("AnimationController") or value:IsA("BasePart") then
+        local nearest = entityModel(value)
+        local node = nearest
         while node and node ~= workspace do
-            if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then return node end
+            if node:IsA("Model") and (rigHumanoid(node) or humanoids[node]) then return node end
             node = node.Parent
         end
+        return nearest
     end
 end
 
@@ -704,10 +763,13 @@ local function refreshProxyOwners()
     local roster = Players:GetPlayers()
     for _, member in ipairs(roster) do users[member.UserId] = member end
     local function associate(model, owner)
-        if not model or not owner or not model:IsDescendantOf(workspace)
-            or not model:FindFirstChildOfClass("Humanoid") then return end
+        if not model or not owner or not model:IsDescendantOf(workspace) then return end
         local direct = Players:GetPlayerFromCharacter(model)
         if direct then return end
+        if not rigHumanoid(model) and not humanoids[model] then
+            if not model:FindFirstChildWhichIsA("BasePart", true) then return end
+            humanoids[model] = "linked"
+        end
         if proxyOwners[model] and proxyOwners[model] ~= owner then
             proxyAmbiguous[model] = true
         else
@@ -735,8 +797,8 @@ local function refreshProxyOwners()
     local visibleCount, visibleModel = {}, {}
     local seen = {}
     for humanoid in pairs(humanoids) do
-        local model = humanoid.Parent
-        if model and model:IsA("Model") and not seen[model] then
+        local model = entityModel(humanoid)
+        if model and not seen[model] then
             seen[model] = true
             if not Players:GetPlayerFromCharacter(model) then
                 for _, node in ipairs({model, humanoid}) do
@@ -760,7 +822,7 @@ local function refreshProxyOwners()
                     end
                 end
                 local owner = proxyOwners[model]
-                if owner and not proxyAmbiguous[model] and humanoid.Health > 0 and isRenderedRig(model) then
+                if owner and not proxyAmbiguous[model] and entityAlive(humanoid, model) and isRenderedRig(model) then
                     visibleCount[owner] = (visibleCount[owner] or 0) + 1
                     visibleModel[owner] = model
                 end
@@ -770,7 +832,7 @@ local function refreshProxyOwners()
     for _, member in ipairs(roster) do
         local preferred = explicit[member]
         if preferred and proxyOwners[preferred] == member and not proxyAmbiguous[preferred]
-            and preferred:FindFirstChildOfClass("Humanoid").Health > 0 and isRenderedRig(preferred) then
+            and entityAlive(preferred, preferred) and isRenderedRig(preferred) then
             activeProxy[member] = preferred
         elseif visibleCount[member] == 1 and (not member.Character or not isRenderedRig(member.Character)) then
             activeProxy[member] = visibleModel[member]
@@ -789,22 +851,57 @@ local function isPlayerModel(model)
     return false
 end
 
+local anchorCache = setmetatable({}, {__mode = "k"})
 local function aimPart(model)
-    for _, name in ipairs({"UpperTorso", "Torso", "HumanoidRootPart", "Head"}) do
+    for _, name in ipairs({"UpperTorso", "Torso", "HumanoidRootPart", "Head", "RootPart", "Root", "Body", "Hitbox", "MainPart"}) do
         local part = model:FindFirstChild(name)
         if part and part:IsA("BasePart") then return part end
     end
-    if model.PrimaryPart then return model.PrimaryPart end
+    if model.PrimaryPart and model.PrimaryPart:IsDescendantOf(model) then return model.PrimaryPart end
+    local now = os.clock()
+    local cached = anchorCache[model]
+    if cached and now < cached.expires and (not cached.part or cached.part:IsDescendantOf(model)) then
+        return cached.part
+    end
+    -- An anchor is used only for distance/ESP labels, never as a head target.
+    -- Prefer recognized nested rig anchors, then a rendered body part.
+    local best, score = nil, -1
+    for _, node in ipairs(model:GetDescendants()) do
+        if node:IsA("BasePart") then
+            local ancestor, allowed = node.Parent, true
+            while ancestor and ancestor ~= model do
+                if ancestor:IsA("Accessory") or ancestor:IsA("Tool")
+                    or (ancestor:IsA("Model") and (ancestor:FindFirstChildOfClass("Humanoid") or humanoids[ancestor])) then
+                    allowed = false
+                    break
+                end
+                ancestor = ancestor.Parent
+            end
+            if allowed and ancestor == model then
+                local name = node.Name:lower():gsub("[^%w]", "")
+                local rank = (name == "humanoidrootpart" or name == "rootpart" or name == "root") and 3
+                    or (name == "torso" or name == "uppertorso" or name == "body" or name == "head") and 2
+                    or node.Transparency < 0.98 and 1 or 0
+                local size = node.Size
+                local value = rank * 1000000 + math.min(size.X * size.Y * size.Z, 999999)
+                if value > score then best, score = node, value end
+            end
+        end
+    end
+    anchorCache[model] = {part = best, expires = now + 1}
+    return best
 end
 
 local function mobInfo(humanoid, character, root, mode)
-    if not humanoid or not humanoid:IsDescendantOf(workspace) or humanoid.Health <= 0 then return end
-    local model = humanoid.Parent
-    if not model or not model:IsA("Model") or model == character or model:IsDescendantOf(character) then return end
+    if not humanoid or not humanoid:IsDescendantOf(workspace) then return end
+    local model = entityModel(humanoid)
+    if not model or model == character or model:IsDescendantOf(character) or character:IsDescendantOf(model) then return end
+    if humanoid:IsA("Model") and rigHumanoid(model) then return end
+    if not entityAlive(humanoid, model) then return end
     local directOwner = Players:GetPlayerFromCharacter(model)
     if proxyAmbiguous[model] then return end
     local owner = directOwner or proxyOwners[model]
-    if owner == player then return end
+    if owner == player or (humanoids[humanoid] == "linked" and not owner) then return end
     -- Suppress the original rig when an explicitly associated alternate is active.
     if owner and activeProxy[owner] and activeProxy[owner] ~= model then return end
     -- Do not classify nested humanoids inside a player character as NPCs.
@@ -842,7 +939,7 @@ local function validHeadNode(node, model)
     local ancestor = node.Parent
     while ancestor and ancestor ~= model do
         if ancestor:IsA("Accessory") or ancestor:IsA("Tool")
-            or (ancestor:IsA("Model") and ancestor:FindFirstChildOfClass("Humanoid")) then return false end
+            or (ancestor:IsA("Model") and (ancestor:FindFirstChildOfClass("Humanoid") or humanoids[ancestor])) then return false end
         ancestor = ancestor.Parent
     end
     return ancestor == model
@@ -1063,7 +1160,7 @@ local function refreshHealthBillboards()
         if billboard:IsDescendantOf(gui) or not billboard.Adornee then return end
         local node = billboard.Adornee
         while node and node ~= workspace do
-            if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then
+            if node:IsA("Model") and (rigHumanoid(node) or humanoids[node]) then
                 if not billboard:IsDescendantOf(node) then
                     local list = externalHealthBillboards[node] or {}
                     externalHealthBillboards[node] = list
@@ -1217,7 +1314,7 @@ local function healthLabel(entry, model, humanoid, part, owner)
             consider(node, kind .. ":" .. key, hp, maxHP, true)
         end
     end
-    consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false)
+    if humanoid:IsA("Humanoid") then consider(humanoid, "native", humanoid.Health, humanoid.MaxHealth, false) end
     entry.hpObserved = best and best.changed or false
     if not best then return "HP: unavailable" end
     -- A replicated CorpseLoot child is evidence of loot status, not a numeric HP source.
@@ -1306,19 +1403,115 @@ local function updateEsp(character, root)
     end
 end
 
+-- Conservative compatibility discovery: explicit NPC/enemy metadata, a
+-- custom animated rig with a head or health, or a head with an independent
+-- humanoid-style anchor/health. Do not select every Model in the map.
+local collectionService = game:GetService("CollectionService")
+local animationControllers = setmetatable({}, {__mode = "k"})
+local ACTOR_TAGS = {
+    npc = true, enemy = true, mob = true,
+    monster = true, zombie = true, boss = true, hostile = true,
+    enemynpc = true, npccharacter = true, aicharacter = true
+}
+local function actorMetadata(model)
+    local function tagged(node)
+        if not node then return false end
+        for _, tag in ipairs(collectionService:GetTags(node)) do
+            if ACTOR_TAGS[tag:lower():gsub("[^%w]", "")] then return true end
+        end
+        return false
+    end
+    if tagged(model) or tagged(model.PrimaryPart)
+        or tagged(model:FindFirstChild("HumanoidRootPart"))
+        or tagged(model:FindFirstChild("RootPart")) then return true end
+    for _, key in ipairs({"IsNPC", "IsEnemy", "IsMob", "NPC", "Enemy", "Mob", "Hostile"}) do
+        local value = model:GetAttribute(key)
+        local child = model:FindFirstChild(key)
+        if value == true or (child and child:IsA("BoolValue") and child.Value) then return true end
+    end
+    for _, key in ipairs({"EntityType", "ActorType", "NPCType", "CharacterType", "FactionType"}) do
+        local value = model:GetAttribute(key)
+        if type(value) == "string" and ACTOR_TAGS[value:lower():gsub("[^%w]", "")] then return true end
+    end
+    return false
+end
+
+local function registerModel(model)
+    local function removeModelKey()
+        if not humanoids[model] then return end
+        humanoids[model] = nil
+        removeEsp(model)
+        if target == model then setTarget(nil) end
+    end
+    if model:FindFirstChildOfClass("Humanoid") then
+        removeModelKey()
+        return
+    end
+    local parent = model.Parent
+    while parent and parent ~= workspace do
+        if parent:IsA("Accessory") or parent:IsA("Tool") or (parent:IsA("Model") and humanoids[parent]) then
+            removeModelKey()
+            return
+        end
+        parent = parent.Parent
+    end
+    local owned = Players:GetPlayerFromCharacter(model) ~= nil
+    local custom = owned or actorMetadata(model)
+    if not custom then
+        local animation = model:FindFirstChildOfClass("AnimationController") or animationControllers[model]
+        if animation and (not animation:IsDescendantOf(model) or entityModel(animation) ~= model) then animation = nil end
+        local health = actorHealth(model)
+        local anchor = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart")
+            or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso")
+        if animation and health ~= nil then
+            custom = true
+        elseif animation or health ~= nil or (anchor and anchor:IsA("BasePart")) then
+            custom = headPoint(model, true) ~= nil
+        end
+    end
+    if custom and not model:FindFirstChildWhichIsA("Humanoid", true) and aimPart(model) then
+        humanoids[model] = "custom"
+    elseif humanoids[model] == "custom" then
+        removeModelKey()
+    end
+end
+
 local function register(object)
-    if object:IsA("Humanoid") then humanoids[object] = true end
-    if object:IsA("BillboardGui") then indexedBillboards[object] = true end
+    if object:IsA("Humanoid") then
+        humanoids[object] = true
+    elseif object:IsA("Model") then
+        registerModel(object)
+    elseif object:IsA("AnimationController") then
+        local model = entityModel(object)
+        if model then animationControllers[model] = object; registerModel(model) end
+    elseif object:IsA("BillboardGui") then
+        indexedBillboards[object] = true
+    end
+end
+local nextEntityReconcile = 0
+local function reconcileEntities()
+    nextEntityReconcile = os.clock() + 3
+    for _, object in ipairs(workspace:GetDescendants()) do register(object) end
+    for entity in pairs(humanoids) do
+        if not entity:IsDescendantOf(workspace) then
+            humanoids[entity] = nil
+            removeEsp(entity)
+            if target == entity then setTarget(nil) end
+        end
+    end
+    nextProxyScan = 0
 end
 local function syncIndex(wasActive)
     local active = enabled or espEnabled or expansionOn
     if active and not wasActive then
-        for _, object in ipairs(workspace:GetDescendants()) do register(object) end
-        nextProxyScan = 0
+        reconcileEntities()
         refreshProxyOwners()
     elseif not active then
         table.clear(humanoids)
         table.clear(headCache)
+        table.clear(anchorCache)
+        table.clear(animationControllers)
+        nextEntityReconcile = 0
         table.clear(proxyOwners)
         table.clear(proxyAmbiguous)
         table.clear(activeProxy)
@@ -1333,11 +1526,21 @@ table.insert(connections, workspace.DescendantAdded:Connect(function(object)
 end))
 table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     if object:IsA("BillboardGui") then indexedBillboards[object] = nil end
-    if object:IsA("Humanoid") then
+    if object:IsA("AnimationController") then
+        local model = entityModel(object)
+        if model and animationControllers[model] == object then animationControllers[model] = nil end
+    end
+    if humanoids[object] then
         humanoids[object] = nil
-        if object.Parent then headCache[object.Parent] = nil end
+        local model = entityModel(object)
+        if model then headCache[model], anchorCache[model] = nil, nil end
         removeEsp(object)
         if object == target then setTarget(nil) end
+    end
+end))
+table.insert(connections, RunService.Heartbeat:Connect(function()
+    if alive and (enabled or espEnabled or expansionOn) and os.clock() >= nextEntityReconcile then
+        reconcileEntities()
     end
 end))
 
@@ -1386,9 +1589,10 @@ local function currentAimRig()
     refreshProxyOwners()
     local character = activeProxy[player] or nativeCharacter
     if not character or character == removingCharacter or not character:IsDescendantOf(workspace) then return end
-    local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart or aimPart(character)
-    local ownHumanoid = character:FindFirstChildOfClass("Humanoid")
-    if not root or not root:IsA("BasePart") or not ownHumanoid or ownHumanoid.Health <= 0 then return end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root or not root:IsA("BasePart") then root = character.PrimaryPart or aimPart(character) end
+    local ownHumanoid = rigHumanoid(character)
+    if not root or not root:IsA("BasePart") or not entityAlive(ownHumanoid or character, character) then return end
     return character, root
 end
 
@@ -1679,7 +1883,6 @@ end
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
-local nextAimReindex = 0
 local aimScanStatus = "Searching"
 local nextAimWarning = 0
 local finalAimTarget, finalAimCamera
@@ -1746,16 +1949,6 @@ local function stepAim()
     if not point and target then setTarget(nil); nextSearch = 0 end
     if not point and now >= nextSearch then
         nextSearch = now + 0.15
-        -- Reconcile the shared index occasionally when no target is found.
-        if now >= nextAimReindex then
-            nextAimReindex = now + 3
-            for _, object in ipairs(workspace:GetDescendants()) do register(object) end
-            for humanoid in pairs(humanoids) do
-                if not humanoid:IsDescendantOf(workspace) then humanoids[humanoid] = nil end
-            end
-            nextProxyScan = 0
-            refreshProxyOwners()
-        end
         local best, bestOffset, bestDistance = nil, math.huge, math.huge
         local total, eligible = 0, 0
         local rejected = {}
@@ -1774,7 +1967,7 @@ local function stepAim()
         for _, name in ipairs({"No head", "Offscreen", "Outside FOV", "Blocked", "Too close"}) do
             if (rejected[name] or 0) > count then reason, count = name, rejected[name] end
         end
-        aimScanStatus = string.format("Scan: %d | Eligible: %d\n%s", total, eligible, total == 0 and "No humanoids" or reason)
+        aimScanStatus = string.format("Scan: %d | Eligible: %d\n%s", total, eligible, total == 0 and "No entities" or reason)
         if best then setTarget(best) end
     end
     if point and target then
@@ -1786,7 +1979,7 @@ local function stepAim()
         camera.CFrame = desired
         rememberAim(desired, camera, character)
         if now >= nextStatus then
-            status.Text = string.format("%s | %.0f studs\n%s | %.1f°", target.Parent.Name, distance, source or "Head", finalCorrection)
+            status.Text = string.format("%s | %.0f studs\n%s | %.1f°", (entityModel(target) or target).Name, distance, source or "Head", finalCorrection)
             nextStatus = now + 0.15
         end
     elseif now >= nextStatus then
@@ -2022,6 +2215,8 @@ gui.Destroying:Connect(function()
     aimMotion.view, aimMotion.camera, aimMotion.character, aimMotion.sampleRoot = nil, nil, nil, nil
     fovGui:Destroy()
     table.clear(headCache)
+    table.clear(anchorCache)
+    table.clear(animationControllers)
     table.clear(humanoids)
     table.clear(indexedBillboards)
     table.clear(externalHealthBillboards)
