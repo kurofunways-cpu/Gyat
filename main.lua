@@ -1,5 +1,5 @@
--- GYAT HUB v0.81 | Mobile screen orientation flip
-local VERSION = "0.81"
+-- GYAT HUB v0.82 | Hybrid head size slider
+local VERSION = "0.82"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -31,7 +31,9 @@ local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
 local ALIGN_KEY = "GyatMobAimFinal"
-local WIDTH, HEIGHT, HEADER = 190, 306, 30
+local WIDTH, HEIGHT, HEADER = 190, 352, 30
+local expansionOn = false
+local restoreExpansionPreference, clearHeadExpansion
 
 -- Store only validated UI preferences, never live targets or avatar properties.
 -- File APIs are optional (executor-dependent); PlayerGui holds a session fallback.
@@ -39,7 +41,8 @@ local SETTINGS_FILE = "GyatHubSettings.json"
 local SETTINGS_ATTRIBUTE = "GyatHubSettingsV1"
 local settings = {
     schema = 1, range = 150, aimMode = "OFF", espMode = "OFF",
-    speedMode = "Motion", speedBonus = 0, padCenter = false, minimized = false
+    speedMode = "Motion", speedBonus = 0, padCenter = false, minimized = false,
+    headScale = 1, headMode = "Mobs"
 }
 local function finiteNumber(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -66,6 +69,8 @@ local function loadSettings()
         settings.speedBonus = math.round(math.clamp(saved.speedBonus, 0, 80) / 8) * 8
     end
     if type(saved.padCenter) == "boolean" then settings.padCenter = saved.padCenter end
+    if finiteNumber(saved.headScale) then settings.headScale = math.round(math.clamp(saved.headScale, 1, 4) * 4) / 4 end
+    if saved.headMode == "Mobs" or saved.headMode == "Players" or saved.headMode == "Hybrid" then settings.headMode = saved.headMode end
     if type(saved.minimized) == "boolean" then settings.minimized = saved.minimized end
     if finiteNumber(saved.x) and finiteNumber(saved.y) then
         settings.x = math.clamp(saved.x, 0, 100000)
@@ -195,10 +200,14 @@ local padCenterButton = button(padCenterEnabled and "Pad Center: ON" or "Pad Cen
 padCenterButton.TextSize = 10
 padCenterButton.TextWrapped = true
 local flipScreenButton = button("Flip Screen", 6, 214, 178, 26)
-local update = button("Update Script", 6, 244, 178, 26)
+local headModeButton = button("Head: Mobs 1.00x", 6, 244, 178, 20)
+local headSlider = button("", 6, 266, 178, 20)
+headSlider.AutoButtonColor = false
+headSlider.Active = true
+local update = button("Update Script", 6, 290, 178, 26)
 local status = Instance.new("TextLabel")
 status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 273)
+status.Position = UDim2.fromOffset(6, 319)
 status.BackgroundTransparency = 1
 status.TextColor3 = Color3.fromRGB(190, 196, 209)
 status.Font = Enum.Font.Gotham
@@ -208,7 +217,7 @@ status.Text = "Aim OFF | Ready"
 status.Parent = frame
 
 local minimized = settings.minimized
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, headModeButton, headSlider, update, status}
 if minimized then
     for _, item in ipairs(body) do item.Visible = false end
     frame.Size = UDim2.fromOffset(WIDTH, HEADER)
@@ -1231,7 +1240,7 @@ local function register(object)
     if object:IsA("BillboardGui") then indexedBillboards[object] = true end
 end
 local function syncIndex(wasActive)
-    local active = enabled or espEnabled
+    local active = enabled or espEnabled or expansionOn
     if active and not wasActive then
         for _, object in ipairs(workspace:GetDescendants()) do register(object) end
         nextProxyScan = 0
@@ -1249,7 +1258,7 @@ local function syncIndex(wasActive)
     end
 end
 table.insert(connections, workspace.DescendantAdded:Connect(function(object)
-    if enabled or espEnabled then register(object) end
+    if enabled or espEnabled or expansionOn then register(object) end
 end))
 table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     if object:IsA("BillboardGui") then indexedBillboards[object] = nil end
@@ -1262,7 +1271,7 @@ table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
 end))
 
 local function setEnabled(value)
-    local wasActive = enabled or espEnabled
+    local wasActive = enabled or espEnabled or expansionOn
     enabled = value
     if not enabled then
         aimModeIndex = 1
@@ -1286,7 +1295,7 @@ toggle.Activated:Connect(function()
     setEnabled(aimModeIndex ~= 1)
 end)
 espButton.Activated:Connect(function()
-    local wasActive = enabled or espEnabled
+    local wasActive = enabled or espEnabled or expansionOn
     espModeIndex = espModeIndex % #ESP_MODES + 1
     settings.espMode = ESP_MODES[espModeIndex]
     saveSettings()
@@ -1344,6 +1353,7 @@ end)
 table.insert(connections, player.CharacterRemoving:Connect(function(character)
     removingCharacter = character
     restoreSpeed()
+    if clearHeadExpansion then clearHeadExpansion() end
     if speedBonus > 0 then showSpeed(nil) end
     pauseAim()
     clearEsp()
@@ -1356,6 +1366,245 @@ table.insert(connections, player.CharacterAdded:Connect(function()
     nextEsp = 0
     nextProxyScan = 0
 end))
+
+-- Independent, reversible head enlargement. Native named physical parts
+-- are preferred; a FileMesh needs separate visual scaling because its
+-- scale is independent of the parent Part's Size. Never resize a whole
+-- skinned body to simulate a head, or invent a server-recognized hitbox.
+do
+    local MODES = {"Mobs", "Players", "Hybrid"}
+    local entries = {}
+    local nextUpdate = 0
+    local drag
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, -20, 0, 4)
+    track.Position = UDim2.new(0, 10, 0.5, -2)
+    track.BackgroundColor3 = Color3.fromRGB(90, 92, 102)
+    track.BorderSizePixel = 0
+    track.Parent = headSlider
+    round(track, 2)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.fromScale(0, 1)
+    fill.BackgroundColor3 = Color3.fromRGB(80, 190, 135)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    round(fill, 2)
+    local thumb = Instance.new("Frame")
+    thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+    thumb.Size = UDim2.fromOffset(16, 16)
+    thumb.BackgroundColor3 = Color3.fromRGB(240, 240, 245)
+    thumb.BorderSizePixel = 0
+    thumb.ZIndex = track.ZIndex + 1
+    thumb.Parent = track
+    round(thumb, 8)
+
+    local function paintSlider()
+        local fraction = (settings.headScale - 1) / 3
+        fill.Size = UDim2.fromScale(fraction, 1)
+        thumb.Position = UDim2.fromScale(fraction, 0.5)
+        headModeButton.Text = string.format("Head: %s %.2fx", settings.headMode, settings.headScale)
+        headModeButton.BackgroundColor3 = expansionOn and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+    end
+
+    local function restoreProperty(object, state)
+        pcall(function()
+            if object.Parent and object[state.property] == state.applied then
+                object[state.property] = state.base
+            end
+        end)
+    end
+
+    local function clearEntry(entry)
+        for object, state in pairs(entry.properties) do restoreProperty(object, state) end
+        if entry.marker then entry.marker:Destroy() end
+    end
+
+    clearHeadExpansion = function()
+        for model, entry in pairs(entries) do
+            clearEntry(entry)
+            entries[model] = nil
+        end
+        nextUpdate = 0
+    end
+
+    local function applyProperty(entry, seen, object, property, factor)
+        seen[object] = true
+        local state = entry.properties[object]
+        local success, applied = pcall(function()
+            local value = object[property]
+            -- Do not repeatedly fight changes imposed by the game. A new
+            -- slider value may try again using the latest unmodified value.
+            if state and state.factor == factor then
+                return value == state.applied
+            end
+            local base = state and value == state.applied and state.base or value
+            object[property] = base * factor
+            entry.properties[object] = {
+                property = property, base = base, applied = object[property], factor = factor
+            }
+            return true
+        end)
+        return success and applied
+    end
+
+    local function updateModel(model, entry, owner, now)
+        if not entry.nodes or now >= entry.nextDiscovery then
+            local nodes = {}
+            for _, node in ipairs(model:GetDescendants()) do
+                if node:IsA("BasePart") and validHeadNode(node, model)
+                    and headNameRank(node, model) ~= 4 then
+                    table.insert(nodes, node)
+                end
+            end
+            entry.nodes, entry.nextDiscovery = nodes, now + 1
+        end
+        local seen, physical = {}, false
+        for _, part in ipairs(entry.nodes) do
+            if validHeadNode(part, model) then
+                if applyProperty(entry, seen, part, "Size", settings.headScale) then
+                    physical = true
+                end
+                for _, child in ipairs(part:GetChildren()) do
+                    if child:IsA("SpecialMesh") and child.MeshType == Enum.MeshType.FileMesh then
+                        applyProperty(entry, seen, child, "Scale", settings.headScale)
+                    end
+                end
+            end
+        end
+        for object, state in pairs(entry.properties) do
+            if not seen[object] then
+                restoreProperty(object, state)
+                entry.properties[object] = nil
+            end
+        end
+        -- Bone/attachment only rigs cannot resize a head independently with
+        -- BasePart.Size. Show a clearly visual, non-queryable local marker.
+        -- It will not intercept either weapon or aimbot rays.
+        local point = not physical and headPoint(model, owner == nil)
+        if point then
+            if not entry.marker then
+                local marker = Instance.new("Part")
+                marker.Name = "GyatHeadVisual"
+                marker.Shape = Enum.PartType.Ball
+                marker.Anchored = true
+                marker.CanCollide = false
+                marker.CanTouch = false
+                marker.CanQuery = false
+                marker.CastShadow = false
+                marker.Transparency = 0.75
+                marker.Color = Color3.fromRGB(80, 190, 135)
+                marker.Size = Vector3.one * settings.headScale
+                marker.CFrame = CFrame.new(point)
+                marker.Parent = workspace
+                entry.marker = marker
+            end
+            entry.marker.Size = Vector3.one * settings.headScale
+            entry.marker.Position = point
+            entry.npc = owner == nil
+        elseif entry.marker then
+            entry.marker:Destroy()
+            entry.marker = nil
+        end
+    end
+
+    local function setScale(value)
+        local multiplier = math.round(math.clamp(value, 1, 4) * 4) / 4
+        local wasActive = enabled or espEnabled or expansionOn
+        if multiplier == settings.headScale and expansionOn == (multiplier > 1) then
+            paintSlider()
+            return
+        end
+        settings.headScale = multiplier
+        expansionOn = multiplier > 1
+        if not expansionOn then clearHeadExpansion() end
+        syncIndex(wasActive)
+        nextUpdate = 0
+        paintSlider()
+    end
+    restoreExpansionPreference = function() setScale(settings.headScale) end
+
+    local function updateFromX(x)
+        if track.AbsoluteSize.X <= 0 then return end
+        setScale(1 + math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1) * 3)
+    end
+    headSlider.InputBegan:Connect(function(input)
+        if drag or minimized or not alive then return end
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            drag = input
+            updateFromX(input.Position.X)
+        end
+    end)
+    table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+        if not drag or not alive then return end
+        if minimized then drag = nil; saveSettings(); return end
+        if input == drag or (drag.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement) then
+            updateFromX(input.Position.X)
+        end
+    end))
+    table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+        if input == drag then
+            if not minimized then updateFromX(input.Position.X) end
+            drag = nil
+            saveSettings()
+        end
+    end))
+    headModeButton.Activated:Connect(function()
+        if not alive then return end
+        local i = table.find(MODES, settings.headMode) or 1
+        settings.headMode = MODES[i % #MODES + 1]
+        clearHeadExpansion()
+        saveSettings()
+        paintSlider()
+    end)
+
+    paintSlider()
+    table.insert(connections, RunService.Heartbeat:Connect(function()
+        if not alive or not expansionOn then return end
+        local now = os.clock()
+        if now >= nextUpdate then
+            nextUpdate = now + 0.25
+            local character, root = currentAimRig()
+            if not character then clearHeadExpansion(); nextUpdate = now + 0.25; return end
+            local nearby, seen, keep = {}, {}, {}
+            for humanoid in pairs(humanoids) do
+                local model, _, distance, owner = mobInfo(humanoid, character, root, settings.headMode)
+                if model and not seen[model] then
+                    seen[model] = true
+                    table.insert(nearby, {model = model, distance = distance, owner = owner})
+                end
+            end
+            table.sort(nearby, function(a, b) return a.distance < b.distance end)
+            for i = 1, math.min(30, #nearby) do
+                local item = nearby[i]
+                keep[item.model] = true
+                local entry = entries[item.model]
+                if not entry then
+                    entry = {properties = {}, nextDiscovery = 0}
+                    entries[item.model] = entry
+                end
+                updateModel(item.model, entry, item.owner, now)
+            end
+            for model, entry in pairs(entries) do
+                if not keep[model] then
+                    clearEntry(entry)
+                    entries[model] = nil
+                end
+            end
+        end
+        for model, entry in pairs(entries) do
+            if entry.marker then
+                local point = model:IsDescendantOf(workspace) and headPoint(model, entry.npc)
+                if point then
+                    entry.marker.Position = point
+                else
+                    entry.marker:Destroy()
+                    entry.marker = nil
+                end
+            end
+        end
+    end))
+end
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -1559,12 +1808,13 @@ end))
 -- Missing/dead characters pause targeting, never overwrite selected modes.
 aimModeIndex = table.find(AIM_MODES, settings.aimMode) or 1
 setEnabled(aimModeIndex ~= 1)
-local wasActiveAtRestore = enabled or espEnabled
+local wasActiveAtRestore = enabled or espEnabled or expansionOn
 espModeIndex = table.find(ESP_MODES, settings.espMode) or 1
 espEnabled = espModeIndex ~= 1
 espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
 espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
 syncIndex(wasActiveAtRestore)
+restoreExpansionPreference()
 applySpeed(currentHumanoid())
 saveSettings()
 
@@ -1641,6 +1891,8 @@ gui.Destroying:Connect(function()
     alive = false
     releasePadCenter()
     restoreSpeed()
+    if clearHeadExpansion then clearHeadExpansion() end
+    expansionOn = false
     enabled = false
     espEnabled = false
     clearEsp()
