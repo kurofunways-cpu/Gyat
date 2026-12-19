@@ -1,5 +1,5 @@
--- GYAT HUB v0.84 | Restore v0.82 behavior
-local VERSION = "0.84"
+-- GYAT HUB v0.85 | Movement-aware camera alignment
+local VERSION = "0.85"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -26,6 +26,7 @@ local connections = {}
 local ranges = {75, 150, 300, 500, 1000, 1500, 2000}
 local rangeIndex = 2
 local target
+local aimMotion = {manualUntil = 0, motionAt = -math.huge, sticks = {}, touches = {}}
 local humanoids = {}
 local nextSearch = 0
 local nextStatus = 0
@@ -364,6 +365,52 @@ table.insert(connections, player.CharacterRemoving:Connect(function()
     releasePadCenter()
 end))
 
+-- Keep manual camera input distinct from locomotion. A left-side touch or
+-- Thumbstick1 is not treated as an intentional camera turn.
+do
+    local function markManual()
+        aimMotion.manualUntil = os.clock() + 0.25
+    end
+    table.insert(connections, UserInputService.InputBegan:Connect(function(input, processed)
+        if input.UserInputType == Enum.UserInputType.Touch and not processed then
+            local camera = workspace.CurrentCamera
+            if camera and input.Position.X > camera.ViewportSize.X * 0.5 then
+                aimMotion.touches[input] = true
+            end
+        end
+    end))
+    table.insert(connections, UserInputService.InputChanged:Connect(function(input, processed)
+        local kind = input.UserInputType
+        if input.KeyCode == Enum.KeyCode.Thumbstick2 and isGamepadInput(kind) then
+            local magnitude = Vector2.new(input.Position.X, input.Position.Y).Magnitude
+            if magnitude > 0.28 then
+                aimMotion.sticks[kind] = true
+                markManual()
+            else
+                aimMotion.sticks[kind] = nil
+            end
+        elseif kind == Enum.UserInputType.Touch and aimMotion.touches[input] then
+            if Vector2.new(input.Delta.X, input.Delta.Y).Magnitude > 2 then markManual() end
+        elseif kind == Enum.UserInputType.MouseMovement and not processed
+            and (UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+                or (not UserInputService.TouchEnabled and UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter)) then
+            if Vector2.new(input.Delta.X, input.Delta.Y).Magnitude > 2 then markManual() end
+        end
+    end))
+    table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch then aimMotion.touches[input] = nil end
+        if input.KeyCode == Enum.KeyCode.Thumbstick2 then aimMotion.sticks[input.UserInputType] = nil end
+    end))
+    table.insert(connections, UserInputService.GamepadDisconnected:Connect(function(kind)
+        aimMotion.sticks[kind] = nil
+    end))
+    table.insert(connections, UserInputService.WindowFocusReleased:Connect(function()
+        table.clear(aimMotion.sticks)
+        table.clear(aimMotion.touches)
+        aimMotion.manualUntil = os.clock() + 0.25
+    end))
+end
+
 -- Read-only diagnostic: compare the legacy mouse ray with the camera center.
 -- On touch hardware GetMouseLocation may be undefined, so show the ray
 -- deviation separately. Neither measurement proves how the weapon fires.
@@ -607,6 +654,7 @@ highlight.Parent = gui
 
 local function setTarget(humanoid)
     target = humanoid
+    aimMotion.view, aimMotion.camera, aimMotion.character = nil, nil, nil
     highlight.Adornee = humanoid and humanoid.Parent or nil
     highlight.Enabled = humanoid ~= nil
     fovStroke.Color = humanoid and Color3.fromRGB(60, 220, 100) or Color3.new(1, 1, 1)
@@ -862,16 +910,38 @@ local function headPoint(model, strict)
     return head.Position, "Head part", head
 end
 
-local function candidate(humanoid, camera, character, root, params)
+-- Project the head relative to the previous successful alignment using
+-- the current eye position. Only an already-selected target that still
+-- lies near that direction may recover from an automatic camera swing.
+local function nearPreviousAim(point, camera, previousView)
+    local direction = point - camera.CFrame.Position
+    local depth = direction:Dot(previousView.LookVector)
+    if depth <= 0.1 then return false end
+    local viewport = camera.ViewportSize
+    if viewport.Y <= 0 then return false end
+    local focal = viewport.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
+    local x = direction:Dot(previousView.RightVector)
+    local y = direction:Dot(previousView.UpVector)
+    local offset = focal * math.sqrt(x * x + y * y) / depth
+    return offset <= fovRadius(viewport) * 2
+end
+
+local function candidate(humanoid, camera, character, root, params, previousView)
     local model, _, distance, owner = mobInfo(humanoid, character, root, AIM_MODES[aimModeIndex])
     if not model then return nil, nil, nil, "Mode/range" end
     local point, source, headNode = headPoint(model, owner == nil)
     if not point then return nil, nil, nil, "No head" end
     local screen, onScreen = camera:WorldToViewportPoint(point)
-    if not onScreen or screen.Z <= 0 then return nil, nil, nil, "Offscreen" end
+    if screen.Z <= 0 then return nil, nil, nil, "Offscreen" end
     local center = camera.ViewportSize * 0.5
     local offset = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-    if offset > fovRadius(camera.ViewportSize) then return nil, nil, nil, "Outside FOV" end
+    local recovered = false
+    if not onScreen or offset > fovRadius(camera.ViewportSize) then
+        if not previousView or not nearPreviousAim(point, camera, previousView) then
+            return nil, nil, nil, onScreen and "Outside FOV" or "Offscreen"
+        end
+        recovered = true
+    end
     local direction = point - camera.CFrame.Position
     if direction.Magnitude < 0.1 then return nil, nil, nil, "Too close" end
     local hit = workspace:Raycast(camera.CFrame.Position, direction, params)
@@ -881,6 +951,7 @@ local function candidate(humanoid, camera, character, root, params)
     if hit and hit.Instance:IsA("BasePart") and validHeadNode(hit.Instance, model) then
         source = "Head verified"
     end
+    if recovered then source = "Head | Move lock" end
     return point, distance, offset, source, headNode
 end
 
@@ -1613,6 +1684,40 @@ local aimScanStatus = "Searching"
 local nextAimWarning = 0
 local finalAimTarget, finalAimCamera
 local finalCorrection = 0
+-- Evidence from the local character, not elapsed time outside the FOV.
+-- Root motion also handles rigs that expose no useful MoveDirection.
+local function movementReference(character, root, camera)
+    local now = os.clock()
+    local position, look = root.Position, root.CFrame.LookVector
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local velocity = root.AssemblyLinearVelocity
+    local moving = (humanoid and humanoid.MoveDirection.Magnitude > 0.05)
+        or Vector2.new(velocity.X, velocity.Z).Magnitude > 1
+    if aimMotion.sampleRoot == root and aimMotion.samplePosition and aimMotion.sampleLook then
+        local delta = position - aimMotion.samplePosition
+        if Vector2.new(delta.X, delta.Z).Magnitude > 0.04
+            or look:Dot(aimMotion.sampleLook) < 0.995 then
+            moving = true
+        end
+    else
+        aimMotion.motionAt = -math.huge
+    end
+    aimMotion.sampleRoot, aimMotion.samplePosition, aimMotion.sampleLook = root, position, look
+    if moving then aimMotion.motionAt = now end
+
+    if not target or aimMotion.camera ~= camera or aimMotion.character ~= character
+        or not aimMotion.view or padGuiService.MenuIsOpen or UserInputService:GetFocusedTextBox()
+        or next(aimMotion.sticks) ~= nil or now < aimMotion.manualUntil
+        or now - aimMotion.motionAt > 0.18 then
+        return nil
+    end
+    return aimMotion.view
+end
+
+local function rememberAim(view, camera, character)
+    aimMotion.view, aimMotion.camera, aimMotion.character = view, camera, character
+end
+
 local function stepAim()
     finalAimTarget, finalAimCamera = nil, nil
     if not alive or not enabled then return end
@@ -1636,7 +1741,8 @@ local function stepAim()
     local nativeCharacter = player.Character
     rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character and {character, nativeCharacter} or {character}
     local now = os.clock()
-    local point, distance, _, source = candidate(target, camera, character, root, rayParams)
+    local previousView = movementReference(character, root, camera)
+    local point, distance, _, source = candidate(target, camera, character, root, rayParams, previousView)
     if not point and target then setTarget(nil); nextSearch = 0 end
     if not point and now >= nextSearch then
         nextSearch = now + 0.15
@@ -1676,7 +1782,9 @@ local function stepAim()
         local eye = camera.CFrame.Position
         -- Keep the camera aligned with the current head position each frame.
         -- No interpolation delay; preserve the camera origin.
-        camera.CFrame = CFrame.lookAt(eye, point)
+        local desired = CFrame.lookAt(eye, point)
+        camera.CFrame = desired
+        rememberAim(desired, camera, character)
         if now >= nextStatus then
             status.Text = string.format("%s | %.0f studs\n%s | %.1f°", target.Parent.Name, distance, source or "Head", finalCorrection)
             nextStatus = now + 0.15
@@ -1717,12 +1825,14 @@ RunService:BindToRenderStep(ALIGN_KEY, Enum.RenderPriority.Last.Value + 1, funct
         local nativeCharacter = player.Character
         rayParams.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character
             and {character, nativeCharacter} or {character}
-        local point = candidate(selected, camera, character, root, rayParams)
+        local previousView = movementReference(character, root, camera)
+        local point = candidate(selected, camera, character, root, rayParams, previousView)
         if not point then return end
         local eye = camera.CFrame.Position
         local desired = CFrame.lookAt(eye, point)
         finalCorrection = math.deg(math.acos(math.clamp(camera.CFrame.LookVector:Dot(desired.LookVector), -1, 1)))
         camera.CFrame = desired
+        rememberAim(desired, camera, character)
     end)
     if not ok and os.clock() >= nextAimWarning then
         nextAimWarning = os.clock() + 3
@@ -1907,6 +2017,9 @@ gui.Destroying:Connect(function()
         end)
     end
     finalAimTarget, finalAimCamera = nil, nil
+    table.clear(aimMotion.sticks)
+    table.clear(aimMotion.touches)
+    aimMotion.view, aimMotion.camera, aimMotion.character, aimMotion.sampleRoot = nil, nil, nil, nil
     fovGui:Destroy()
     table.clear(headCache)
     table.clear(humanoids)
