@@ -1,5 +1,5 @@
--- GYAT HUB v0.91 | Optional jump platform
-local VERSION = "0.91"
+-- GYAT HUB v0.92 | Editable HUD categories and GitHub backups
+local VERSION = "0.92"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -32,7 +32,7 @@ local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
 local ALIGN_KEY = "GyatMobAimFinal"
-local WIDTH, HEIGHT, HEADER = 190, 352, 30
+local WIDTH, HEIGHT, HEADER = 240, 352, 36
 local expansionOn = false
 local restoreExpansionPreference, clearHeadExpansion
 local rearEnabled = false
@@ -66,6 +66,7 @@ local function loadSettings()
     -- Prefer the most recent in-session copy if a disk write failed.
     saved = decodeSettings(playerGui:GetAttribute(SETTINGS_ATTRIBUTE)) or saved
     if not saved then return end
+    if type(saved.layout) == "table" then settings.layout = saved.layout end
     if table.find(ranges, saved.range) then settings.range = saved.range end
     if table.find(AIM_MODES, saved.aimMode) then settings.aimMode = saved.aimMode end
     if table.find(ESP_MODES, saved.espMode) then settings.espMode = saved.espMode end
@@ -87,9 +88,13 @@ local function loadSettings()
 end
 local function saveSettings()
     local ok, raw = pcall(function() return HttpService:JSONEncode(settings) end)
-    if not ok then return end
-    pcall(function() playerGui:SetAttribute(SETTINGS_ATTRIBUTE, raw) end)
-    if type(writefile) == "function" then pcall(writefile, SETTINGS_FILE, raw) end
+    if not ok or #raw > 8192 then return "Falha ao salvar" end
+    local session = pcall(function() playerGui:SetAttribute(SETTINGS_ATTRIBUTE, raw) end)
+    if type(writefile) == "function" then
+        local wrote, result = pcall(writefile, SETTINGS_FILE, raw)
+        if wrote and result ~= false then return "Salvo no aparelho" end
+    end
+    return session and "Salvo só nesta sessão" or "Falha ao salvar"
 end
 loadSettings()
 rangeIndex = table.find(ranges, settings.range) or 2
@@ -183,116 +188,504 @@ local function button(name, x, y, w, h)
 end
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.fromOffset(128, HEADER)
-title.Position = UDim2.fromOffset(6, 0)
+title.Size = UDim2.fromOffset(101, HEADER)
+title.Position = UDim2.fromOffset(8, 0)
 title.BackgroundTransparency = 1
 title.Text = "GYAT MOBS v" .. VERSION
 title.TextColor3 = Color3.fromRGB(240, 240, 245)
-title.TextSize = 12
+title.TextSize = 11
 title.Font = Enum.Font.GothamBold
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Active = true
 title.Parent = frame
 
-local minimize = button("-", 138, 4, 22, 22)
-local close = button("X", 164, 4, 22, 22)
-local toggle = button("Aimbot: OFF", 6, 32, 178, 28)
-local espButton = button("ESP: OFF", 6, 64, 86, 26)
-espButton.TextSize = 11
-local npcClipButton = button("NPC Clip: OFF", 96, 64, 88, 26)
-npcClipButton.TextSize = 10
-local rangeButton = button(string.format("Range: %d studs", ranges[rangeIndex]), 6, 94, 178, 26)
-local speedMinus = button("-", 6, 124, 32, 26)
-local speedReset = button("Speed: Normal", 42, 124, 106, 26)
-local speedPlus = button("+", 152, 124, 32, 26)
-local speedModeButton = button("Speed mode: Motion", 6, 154, 178, 26)
-local padCenterEnabled = settings.padCenter
-local padCenterButton = button(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF", 6, 184, 178, 26)
-padCenterButton.TextSize = 10
-padCenterButton.TextWrapped = true
-local flipScreenButton = button("Flip Screen", 6, 214, 86, 26)
-flipScreenButton.TextSize = 11
-local rearButton = button("Atrás: OFF", 96, 214, 88, 26)
-rearButton.TextSize = 10
-local headModeButton = button("Head: Mobs 1.00x", 6, 244, 178, 20)
-local headSlider = button("", 6, 266, 178, 20)
-headSlider.AutoButtonColor = false
-headSlider.Active = true
-local jumpPlatformButton = button("Plataforma: OFF", 6, 290, 90, 26)
-jumpPlatformButton.TextSize = 10
-local update = button("Update Script", 100, 290, 84, 26)
-update.TextSize = 10
-update.TextWrapped = true
-local status = Instance.new("TextLabel")
-status.Size = UDim2.fromOffset(178, 28)
-status.Position = UDim2.fromOffset(6, 319)
-status.BackgroundTransparency = 1
-status.TextColor3 = Color3.fromRGB(190, 196, 209)
-status.Font = Enum.Font.Gotham
-status.TextSize = 11
-status.TextWrapped = true
-status.Text = "Aim OFF | Ready"
-status.Parent = frame
-
+local minimize = button("-", 180, 5, 24, 25)
+local close = button("X", 208, 5, 24, 25)
 local minimized = settings.minimized
-local body = {toggle, espButton, npcClipButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, jumpPlatformButton, update, status}
-if minimized then
-    for _, item in ipairs(body) do item.Visible = false end
-    frame.Size = UDim2.fromOffset(WIDTH, HEADER)
-    minimize.Text = "+"
-end
-local function clampPosition(x, y)
-    local size = gui.AbsoluteSize
-    if size.X <= 0 or size.Y <= 0 then return end
-    frame.Position = UDim2.fromOffset(
-        math.clamp(x, 0, math.max(0, size.X - WIDTH)),
-        math.clamp(y, 0, math.max(0, size.Y - (minimized and HEADER or HEIGHT)))
-    )
-end
-local function clampCurrent()
-    local p = frame.AbsolutePosition - gui.AbsolutePosition
-    clampPosition(p.X, p.Y)
-end
-local function saveHudPosition()
-    local p = frame.Position
-    if p.X.Scale == 0 and p.Y.Scale == 0 then
-        settings.x, settings.y = p.X.Offset, p.Y.Offset
+local padCenterEnabled = settings.padCenter
+local status = Instance.new("TextLabel")
+local toggle, espButton, npcClipButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton
+local padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, jumpPlatformButton, update
+
+-- Navigation and editing only change the presentation of existing controls.
+do
+    local accent = Color3.fromRGB(54, 91, 174)
+    local neutral = Color3.fromRGB(49, 51, 61)
+    local panel = Instance.new("Frame")
+    panel.Name = "Menu"
+    panel.Size = UDim2.new(1, 0, 1, -HEADER)
+    panel.Position = UDim2.fromOffset(0, HEADER)
+    panel.BackgroundTransparency = 1
+    panel.Parent = frame
+    local organize = button("Organizar", 111, 5, 65, 25)
+    organize.TextSize = 11
+    local function nav(text, x, w)
+        local b = button(text, x, 0, w, 31)
+        b.Parent = panel
+        return b
     end
-    settings.minimized = minimized
-    saveSettings()
-end
-minimize.Activated:Connect(function()
-    minimized = not minimized
-    for _, item in ipairs(body) do item.Visible = not minimized end
-    frame.Size = UDim2.fromOffset(WIDTH, minimized and HEADER or HEIGHT)
-    minimize.Text = minimized and "+" or "-"
-    clampCurrent()
-    saveHudPosition()
-end)
-local dragInput, dragStart, startPosition
-title.InputBegan:Connect(function(input)
-    if dragInput then return end
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        dragInput = input
-        dragStart = input.Position
-        startPosition = frame.AbsolutePosition - gui.AbsolutePosition
+    local previousPage = nav("<", 8, 30)
+    local category = nav("", 42, WIDTH - 84)
+    category.TextTruncate = Enum.TextTruncate.AtEnd
+    category.BackgroundColor3 = accent
+    local nextPage = nav(">", WIDTH - 38, 30)
+
+    local list = Instance.new("ScrollingFrame")
+    list.Name = "Items"
+    list.BackgroundTransparency = 1
+    list.BorderSizePixel = 0
+    list.ScrollBarThickness = 3
+    list.ScrollBarImageColor3 = Color3.fromRGB(126, 158, 230)
+    list.ScrollingDirection = Enum.ScrollingDirection.Y
+    list.Position = UDim2.fromOffset(8, 38)
+    list.Parent = panel
+    local width = WIDTH - 22
+    local function control(text)
+        local b = button(text, 0, 0, width, 32)
+        b.Parent = list
+        return b
     end
-end)
-table.insert(connections, UserInputService.InputChanged:Connect(function(input)
-    if not dragInput then return end
-    if input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
-        local delta = input.Position - dragStart
-        clampPosition(startPosition.X + delta.X, startPosition.Y + delta.Y)
+    toggle = control("Aimbot: OFF")
+    espButton = control("ESP: OFF")
+    npcClipButton = control("NPC Clip: OFF")
+    rangeButton = control(string.format("Range: %d studs", ranges[rangeIndex]))
+    speedMinus = control("-")
+    speedReset = control("Speed: Normal")
+    speedPlus = control("+")
+    speedModeButton = control("Speed mode: Motion")
+    padCenterButton = control(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF")
+    padCenterButton.TextSize = 11
+    padCenterButton.TextWrapped = true
+    flipScreenButton = control("Flip Screen")
+    rearButton = control("Atrás: OFF")
+    headModeButton = control("Head: Mobs 1.00x")
+    headSlider = control("")
+    headSlider.AutoButtonColor = false
+    headSlider.Active = true
+    jumpPlatformButton = control("Plataforma: OFF")
+    update = control("Update Script")
+    update.TextWrapped = true
+
+    -- Stable IDs survive renaming. Related controls always travel as a unit.
+    local items = {
+        {id = "aim", label = "Aimbot", home = 1, controls = {toggle}},
+        {id = "esp", label = "ESP", home = 1, controls = {espButton}},
+        {id = "range", label = "Alcance", home = 1, controls = {rangeButton}},
+        {id = "rear", label = "Alerta atrás", home = 1, controls = {rearButton}},
+        {id = "head", label = "Head e ajuste", home = 1, controls = {headModeButton, headSlider}},
+        {id = "speed", label = "Velocidade", home = 2, controls = {speedMinus, speedReset, speedPlus}},
+        {id = "speedMode", label = "Modo de velocidade", home = 2, controls = {speedModeButton}},
+        {id = "npcClip", label = "NPC Clip", home = 2, controls = {npcClipButton}},
+        {id = "platform", label = "Plataforma", home = 2, controls = {jumpPlatformButton}},
+        {id = "pad", label = "Pad Center", home = 3, controls = {padCenterButton}},
+        {id = "flip", label = "Flip Screen", home = 3, controls = {flipScreenButton}},
+        {id = "update", label = "Update Script", home = 3, controls = {update}},
+    }
+
+    local function cleanName(value)
+        if type(value) ~= "string" or #value > 80 or value:find("%c") then return end
+        local name = value:gsub("%s+", " "):match("^%s*(.-)%s*$")
+        local length = utf8.len(name)
+        if length and length > 0 and length <= 16 then return name end
     end
-end))
-table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-    if input == dragInput then
-        dragInput = nil
+    local function restoreLayout(saved)
+        local names, used = {}, {}
+        if type(saved) ~= "table" then saved = {} end
+        if type(saved.names) == "table" and #saved.names >= 1 and #saved.names <= 8 then
+            for i = 1, #saved.names do
+                local name = cleanName(saved.names[i])
+                if not name or used[name:lower()] then names = {} break end
+                names[i], used[name:lower()] = name, true
+            end
+        end
+        if #names == 0 then
+            names, saved = {"Combate", "Movimento", "Tela"}, {}
+        end
+        local function valid(i)
+            return finiteNumber(i) and i % 1 == 0 and i >= 1 and i <= #names
+        end
+        local layout = {names = names, active = valid(saved.active) and saved.active or 1, items = {}}
+        local mapping = type(saved.items) == "table" and saved.items or {}
+        for _, item in ipairs(items) do
+            local index = mapping[item.id]
+            layout.items[item.id] = valid(index) and index or math.min(item.home, #names)
+        end
+        return layout
+    end
+    local layout = restoreLayout(settings.layout)
+    settings.layout = layout
+
+    local function caption(label, parent, size)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = Color3.fromRGB(202, 212, 233)
+        label.Font = Enum.Font.Gotham
+        label.TextSize = size or 11
+        label.TextWrapped = true
+        label.Parent = parent
+        return label
+    end
+    caption(status, panel)
+    status.Size = UDim2.new(1, -16, 0, 30)
+    status.Position = UDim2.new(0, 8, 1, -34)
+    status.Text = "Aim OFF | Ready"
+    local hint = caption(Instance.new("TextLabel"), panel)
+    hint.Name = "Notice"
+    hint.Size = UDim2.new(1, -16, 0, 28)
+    hint.Position = UDim2.new(0, 8, 1, -71)
+    local function footer(text, x)
+        local b = button(text, 0, 0, 109, 32)
+        b.Position = UDim2.new(0, x, 1, -39)
+        b.Parent = panel
+        return b
+    end
+    local save = footer("Salvar", 8)
+    save.BackgroundColor3 = Color3.fromRGB(28, 118, 85)
+    local github = footer("GitHub", 123)
+    github.BackgroundColor3 = accent
+
+    local function visibleHeight()
+        if minimized then return HEADER end
+        local available = gui.AbsoluteSize.Y
+        return available > 0 and math.clamp(available - 8, 220, HEIGHT) or HEIGHT
+    end
+    local function clampPosition(x, y)
+        local size = gui.AbsoluteSize
+        if size.X <= 0 or size.Y <= 0 then return end
+        frame.Position = UDim2.fromOffset(
+            math.clamp(x, 0, math.max(0, size.X - WIDTH)),
+            math.clamp(y, 0, math.max(0, size.Y - visibleHeight()))
+        )
+    end
+    local function resize()
+        frame.Size = UDim2.fromOffset(WIDTH, visibleHeight())
+        panel.Visible = not minimized
+        organize.Visible = not minimized
+        minimize.Text = minimized and "+" or "-"
+        local p = frame.AbsolutePosition - gui.AbsolutePosition
+        clampPosition(p.X, p.Y)
+    end
+    local function saveHudPosition()
+        local p = frame.Position
+        if p.X.Scale == 0 and p.Y.Scale == 0 then
+            settings.x, settings.y = p.X.Offset, p.Y.Offset
+        end
+        settings.minimized = minimized
+        return saveSettings()
+    end
+    minimize.Activated:Connect(function()
+        minimized = not minimized
+        resize()
         saveHudPosition()
+    end)
+    local dragInput, dragStart, startPosition
+    title.InputBegan:Connect(function(input)
+        if dragInput then return end
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragInput = input
+            dragStart = input.Position
+            startPosition = frame.AbsolutePosition - gui.AbsolutePosition
+        end
+    end)
+    table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+        if not dragInput then return end
+        if input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = input.Position - dragStart
+            clampPosition(startPosition.X + delta.X, startPosition.Y + delta.Y)
+        end
+    end))
+    table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+        if input == dragInput then
+            dragInput = nil
+            saveHudPosition()
+        end
+    end))
+    table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize))
+    resize()
+    task.defer(function() if alive then resize() end end)
+
+    -- Only temporary editor widgets are recreated. The original buttons keep
+    -- their handlers and live text even while another category is displayed.
+    local temporary, y = {}, 0
+    local editing, page, moving = false, "items", nil
+    local serial = 0
+    local render
+    local function place(widget, x, w, h)
+        widget.Position = UDim2.fromOffset(x, y)
+        widget.Size = UDim2.fromOffset(w, h)
+        widget.Visible = true
     end
-end))
-table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(clampCurrent))
-task.defer(function() if alive then clampCurrent() end end)
+    local function action(text, run, x, w, keepRow)
+        local b = control(text)
+        table.insert(temporary, b)
+        place(b, x or 0, w or width, 32)
+        b.Activated:Connect(run)
+        if not keepRow then y = y + 38 end
+        return b
+    end
+    local function note(text, height)
+        local label = caption(Instance.new("TextLabel"), list, 12)
+        table.insert(temporary, label)
+        label.Text = text
+        place(label, 0, width, height)
+        y = y + height + 6
+    end
+    local function field(text, placeholder)
+        local box = Instance.new("TextBox")
+        table.insert(temporary, box)
+        box.BackgroundColor3 = Color3.fromRGB(36, 40, 54)
+        box.TextColor3 = Color3.new(1, 1, 1)
+        box.PlaceholderColor3 = Color3.fromRGB(175, 187, 210)
+        box.Font = Enum.Font.Gotham
+        box.TextSize = 13
+        box.ClearTextOnFocus = false
+        box.MultiLine = false
+        box.Text = text
+        box.PlaceholderText = placeholder
+        box.ClipsDescendants = true
+        box.Parent = list
+        round(box, 7)
+        place(box, 0, width, 36)
+        y = y + 42
+        return box
+    end
+    local function home(message)
+        page, moving = "items", nil
+        render(message)
+    end
+    local function selectCategory(index)
+        layout.active = index
+        saveSettings()
+        home()
+    end
+    local function drawPicker()
+        for index, name in ipairs(layout.names) do
+            if not moving or index ~= layout.active then
+                local b = action(name, function()
+                    if not moving then selectCategory(index) return end
+                    local label = moving.label
+                    layout.items[moving.id] = index
+                    local result = saveSettings()
+                    home(label .. " → " .. name .. "\n" .. result)
+                end)
+                if index == layout.active then b.BackgroundColor3 = accent end
+            end
+        end
+        if moving and #layout.names == 1 then
+            note("Crie outra categoria antes de mover este item.", 46)
+        end
+    end
+
+    local function drawName()
+        local adding = page == "add"
+        local input = field(adding and "" or layout.names[layout.active], "Nome da categoria")
+        local function applyName()
+            if not alive or not input.Parent then return end
+            local name = cleanName(input.Text)
+            if not name then hint.Text = "Use de 1 a 16 caracteres." return end
+            for i, existing in ipairs(layout.names) do
+                if (adding or i ~= layout.active) and name:lower() == existing:lower() then
+                    hint.Text = "Esse nome já está em uso."
+                    return
+                end
+            end
+            if adding then layout.active = #layout.names + 1 end
+            layout.names[layout.active] = name
+            home(saveSettings())
+        end
+        input.FocusLost:Connect(function(enter) if enter then applyName() end end)
+        action(adding and "Criar categoria" or "Salvar nome", applyName).BackgroundColor3 = accent
+        action("Cancelar", function() home() end)
+    end
+
+    local function drawItems()
+        if editing then
+            local canAdd = #layout.names < 8
+            action("Renomear", function() page = "rename" render() end, 0, canAdd and 106 or width, canAdd)
+            if canAdd then
+                action("+ Categoria", function() page = "add" render() end, 112, width - 112)
+            end
+        end
+        local count = 0
+        for _, item in ipairs(items) do
+            if layout.items[item.id] == layout.active then
+                count = count + 1
+                local parts = item.controls
+                if editing then
+                    action(item.label .. "    → Mover", function()
+                        moving, page = item, "pick"
+                        render()
+                    end)
+                elseif item.id == "speed" then
+                    place(parts[1], 0, 38, 32)
+                    place(parts[2], 43, width - 86, 32)
+                    place(parts[3], width - 38, 38, 32)
+                    y = y + 38
+                else
+                    for _, part in ipairs(parts) do
+                        local h = part == headSlider and 25 or 32
+                        place(part, 0, width, h)
+                        y = y + h + 6
+                    end
+                end
+            end
+        end
+        if count == 0 then
+            note("Categoria vazia. Em Organizar, escolha um item de outra categoria e mova para cá.", 58)
+            if editing and #layout.names > 1 then
+                action("Excluir categoria vazia", function()
+                    local removed = layout.active
+                    table.remove(layout.names, removed)
+                    for key, index in pairs(layout.items) do
+                        if index > removed then layout.items[key] = index - 1 end
+                    end
+                    layout.active = math.min(removed, #layout.names)
+                    home(saveSettings())
+                end)
+            end
+        end
+    end
+
+    -- Public backups go through GitHub's signed-in file editor. The HUD
+    -- never asks for an access token and never executes a backup as code.
+    local backup
+    local function drawGitHub()
+        local snapshot = {}
+        for _, key in ipairs({"schema", "layout", "aimMode", "espMode", "range", "rearMode",
+            "speedMode", "speedBonus", "padCenter", "headScale", "headMode", "npcClip", "jumpPlatform"}) do
+            snapshot[key] = settings[key]
+        end
+        local raw = HttpService:JSONEncode(snapshot)
+        if not backup or raw ~= backup.raw then
+            local file = "hud-" .. os.date("!%Y%m%d-%H%M%S") .. "-" .. HttpService:GenerateGUID(false):sub(1, 8) .. ".json"
+            local repo = "kurofunways-cpu/Gyat"
+            backup = {
+                raw = raw,
+                url = "https://github.com/" .. repo .. "/new/main/configs?filename=" .. file
+                    .. "&value=" .. HttpService:UrlEncode(raw),
+                source = "https://raw.githubusercontent.com/" .. repo .. "/main/configs/" .. file,
+            }
+        end
+        local data, view = backup, serial
+        note("Arquivo público em Gyat/configs.\nRevise no GitHub e toque em\nCommit changes.", 48)
+        local preview
+        local function copy(text, message)
+            preview.Text = text
+            if type(setclipboard) == "function" then
+                local ok, result = pcall(setclipboard, text)
+                if ok and result ~= false then hint.Text = message return end
+            end
+            hint.Text = "Selecione e copie o texto do campo."
+            preview:CaptureFocus()
+            preview.CursorPosition = #text + 1
+            preview.SelectionStart = 1
+        end
+        action("Abrir GitHub", function()
+            local opened, result = pcall(function()
+                return game:GetService("GuiService"):OpenBrowserWindow(data.url)
+            end)
+            if not alive or view ~= serial then return end
+            if opened and result ~= false then
+                hint.Text = "Confirme no GitHub. Se não abrir, copie o link."
+            else
+                copy(data.url, "Link copiado. Abra no navegador.")
+            end
+        end).BackgroundColor3 = accent
+        action("Copiar link", function()
+            copy(data.url, "Link copiado. Abra no navegador.")
+        end, 0, 106, true)
+        action("Copiar JSON", function()
+            copy(data.raw, "Cole no editor se o GitHub abrir em branco.")
+        end, 112, width - 112)
+        preview = field(data.url, "")
+        preview.TextSize = 10
+        preview.TextXAlignment = Enum.TextXAlignment.Left
+        local checking = false
+        action("Verificar envio", function()
+            if checking then return end
+            checking = true
+            hint.Text = "Consultando o GitHub..."
+            local ok, response = pcall(function()
+                return game:HttpGet(data.source .. "?v=" .. HttpService:GenerateGUID(false), true)
+            end)
+            checking = false
+            if not alive or view ~= serial then return end
+            if not ok or type(response) ~= "string" then
+                hint.Text = "Envio não confirmado. Confira o commit e tente de novo."
+            elseif response:match("^%s*(.-)%s*$") == data.raw then
+                hint.Text = "Publicação confirmada no GitHub."
+            else
+                hint.Text = "O conteúdo publicado difere desta cópia."
+            end
+        end)
+    end
+
+    render = function(message)
+        serial = serial + 1
+        for _, widget in ipairs(temporary) do widget:Destroy() end
+        temporary, y = {}, 0
+        for _, item in ipairs(items) do
+            for _, widget in ipairs(item.controls) do widget.Visible = false end
+        end
+        local main = page == "items"
+        local tools = main and editing
+        local titles = {
+            pick = moving and ("Mover " .. moving.label) or "Categorias",
+            rename = "Renomear categoria", add = "Nova categoria", github = "Enviar ao GitHub",
+        }
+        organize.Text = editing and "Pronto" or "Organizar"
+        organize.BackgroundColor3 = editing and accent or neutral
+        previousPage.Text = main and "<" or "‹"
+        nextPage.Visible = main
+        category.Size = UDim2.fromOffset(main and WIDTH - 84 or WIDTH - 50, 31)
+        category.Text = titles[page] or string.format("%s   %d/%d", layout.names[layout.active], layout.active, #layout.names)
+        status.Visible = main and not editing
+        hint.Visible = not status.Visible
+        hint.Position = UDim2.new(0, 8, 1, tools and -71 or -34)
+        save.Visible, github.Visible = tools, tools
+        list.Size = UDim2.new(1, -16, 1, tools and -112 or -76)
+        list.CanvasPosition = Vector2.new(0, 0)
+        if page == "pick" then
+            hint.Text = moving and "Escolha a categoria de destino." or "Toque em uma categoria para abrir."
+            drawPicker()
+        elseif page == "add" or page == "rename" then
+            hint.Text = "Use um nome único de até 16 caracteres."
+            drawName()
+        elseif page == "github" then
+            hint.Text = "Se o editor abrir vazio, use Copiar JSON."
+            drawGitHub()
+        else
+            hint.Text = message or "Toque em um item para movê-lo."
+            drawItems()
+        end
+        list.CanvasSize = UDim2.fromOffset(0, math.max(0, y - 6))
+    end
+
+    previousPage.Activated:Connect(function()
+        if page ~= "items" then home() return end
+        selectCategory((layout.active - 2) % #layout.names + 1)
+    end)
+    nextPage.Activated:Connect(function()
+        selectCategory(layout.active % #layout.names + 1)
+    end)
+    category.Activated:Connect(function()
+        if page ~= "items" then home() return end
+        page = "pick"
+        render()
+    end)
+    organize.Activated:Connect(function()
+        editing = not editing
+        home()
+    end)
+    save.Activated:Connect(function()
+        hint.Text = saveHudPosition()
+    end)
+    github.Activated:Connect(function()
+        saveHudPosition()
+        page = "github"
+        render()
+    end)
+    render()
+end
 
 -- Mixed-input workaround: request the native centered cursor after switching
 -- from touch to a physical gamepad. Do not synthesize touch or fire events.
@@ -2194,7 +2587,7 @@ do
         setScale(1 + math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1) * 3)
     end
     headSlider.InputBegan:Connect(function(input)
-        if drag or minimized or not alive then return end
+        if drag or minimized or not headSlider.Visible or not alive then return end
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
             drag = input
             updateFromX(input.Position.X)
@@ -2202,7 +2595,7 @@ do
     end)
     table.insert(connections, UserInputService.InputChanged:Connect(function(input)
         if not drag or not alive then return end
-        if minimized then drag = nil; saveSettings(); return end
+        if minimized or not headSlider.Visible then drag = nil; saveSettings(); return end
         if input == drag or (drag.UserInputType == Enum.UserInputType.MouseButton1
             and input.UserInputType == Enum.UserInputType.MouseMovement) then
             updateFromX(input.Position.X)
@@ -2210,7 +2603,7 @@ do
     end))
     table.insert(connections, UserInputService.InputEnded:Connect(function(input)
         if input == drag then
-            if not minimized then updateFromX(input.Position.X) end
+            if not minimized and headSlider.Visible then updateFromX(input.Position.X) end
             drag = nil
             saveSettings()
         end

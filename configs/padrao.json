@@ -1,0 +1,36 @@
+{
+  "aimMode": "OFF",
+  "espMode": "OFF",
+  "headMode": "Mobs",
+  "headScale": 1,
+  "jumpPlatform": false,
+  "layout": {
+    "active": 1,
+    "items": {
+      "aim": 1,
+      "esp": 1,
+      "flip": 3,
+      "head": 1,
+      "npcClip": 2,
+      "pad": 3,
+      "platform": 2,
+      "range": 1,
+      "rear": 1,
+      "speed": 2,
+      "speedMode": 2,
+      "update": 3
+    },
+    "names": [
+      "Combate",
+      "Movimento",
+      "Tela"
+    ]
+  },
+  "npcClip": false,
+  "padCenter": false,
+  "range": 150,
+  "rearMode": "OFF",
+  "schema": 1,
+  "speedBonus": 0,
+  "speedMode": "Motion"
+}
