@@ -1,5 +1,5 @@
--- GYAT HUB v0.92 | Editable HUD categories and GitHub backups
-local VERSION = "0.92"
+-- GYAT HUB v0.93 | Tabbed HUD, scroll controls and editable order
+local VERSION = "0.93"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -32,7 +32,7 @@ local nextSearch = 0
 local nextStatus = 0
 local RENDER_KEY = "GyatMobAim"
 local ALIGN_KEY = "GyatMobAimFinal"
-local WIDTH, HEIGHT, HEADER = 240, 352, 36
+local WIDTH, HEIGHT, HEADER = 288, 390, 46
 local expansionOn = false
 local restoreExpansionPreference, clearHeadExpansion
 local rearEnabled = false
@@ -159,9 +159,10 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 end))
 
 local frame = Instance.new("Frame")
+frame.Name = "GyatWindow"
 frame.Size = UDim2.fromOffset(WIDTH, HEIGHT)
-frame.Position = settings.x and UDim2.fromOffset(settings.x, settings.y) or UDim2.new(1, -WIDTH - 8, 0.2, 0)
-frame.BackgroundColor3 = Color3.fromRGB(23, 24, 30)
+frame.Position = settings.x and UDim2.fromOffset(settings.x, settings.y) or UDim2.new(1, -WIDTH - 12, 0.1, 0)
+frame.BackgroundColor3 = Color3.fromRGB(15, 20, 30)
 frame.BorderSizePixel = 0
 frame.ClipsDescendants = true
 frame.Parent = gui
@@ -171,86 +172,115 @@ local function round(item, radius)
     corner.CornerRadius = UDim.new(0, radius)
     corner.Parent = item
 end
-round(frame, 10)
+round(frame, 15)
 
-local function button(name, x, y, w, h)
-    local item = Instance.new("TextButton")
-    item.Size = UDim2.fromOffset(w, h)
-    item.Position = UDim2.fromOffset(x, y)
-    item.BackgroundColor3 = Color3.fromRGB(49, 51, 61)
-    item.TextColor3 = Color3.new(1, 1, 1)
-    item.TextSize = 12
-    item.Font = Enum.Font.GothamBold
-    item.Text = name
-    item.Parent = frame
-    round(item, 7)
-    return item
-end
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.fromOffset(101, HEADER)
-title.Position = UDim2.fromOffset(8, 0)
-title.BackgroundTransparency = 1
-title.Text = "GYAT MOBS v" .. VERSION
-title.TextColor3 = Color3.fromRGB(240, 240, 245)
-title.TextSize = 11
-title.Font = Enum.Font.GothamBold
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Active = true
-title.Parent = frame
-
-local minimize = button("-", 180, 5, 24, 25)
-local close = button("X", 208, 5, 24, 25)
 local minimized = settings.minimized
 local padCenterEnabled = settings.padCenter
-local status = Instance.new("TextLabel")
+local close, status
 local toggle, espButton, npcClipButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton
 local padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, jumpPlatformButton, update
 
 -- Navigation and editing only change the presentation of existing controls.
 do
-    local accent = Color3.fromRGB(54, 91, 174)
-    local neutral = Color3.fromRGB(49, 51, 61)
-    local panel = Instance.new("Frame")
-    panel.Name = "Menu"
-    panel.Size = UDim2.new(1, 0, 1, -HEADER)
-    panel.Position = UDim2.fromOffset(0, HEADER)
-    panel.BackgroundTransparency = 1
-    panel.Parent = frame
-    local organize = button("Organizar", 111, 5, 65, 25)
-    organize.TextSize = 11
-    local function nav(text, x, w)
-        local b = button(text, x, 0, w, 31)
-        b.Parent = panel
+    local rgb = Color3.fromRGB
+    local accent, ink = rgb(91, 233, 201), rgb(8, 41, 38)
+    local textColor, muted = rgb(239, 244, 251), rgb(157, 172, 194)
+    local card, soft, selected = rgb(29, 38, 53), rgb(39, 51, 69), rgb(23, 62, 61)
+    local width = WIDTH - 26
+    local scale = Instance.new("UIScale")
+    scale.Parent = frame
+    local outline = Instance.new("UIStroke")
+    outline.Color = rgb(62, 79, 99)
+    outline.Transparency = 0.22
+    outline.Parent = frame
+
+    local function box(class, parent, x, y, w, h, color, radius)
+        local b = Instance.new(class)
+        b.Position = UDim2.fromOffset(x, y)
+        b.Size = UDim2.fromOffset(w, h)
+        b.BorderSizePixel = 0
+        if color then b.BackgroundColor3 = color else b.BackgroundTransparency = 1 end
+        if radius then round(b, radius) end
+        b.Parent = parent
         return b
     end
-    local previousPage = nav("<", 8, 30)
-    local category = nav("", 42, WIDTH - 84)
-    category.TextTruncate = Enum.TextTruncate.AtEnd
-    category.BackgroundColor3 = accent
-    local nextPage = nav(">", WIDTH - 38, 30)
-
-    local list = Instance.new("ScrollingFrame")
-    list.Name = "Items"
-    list.BackgroundTransparency = 1
-    list.BorderSizePixel = 0
-    list.ScrollBarThickness = 3
-    list.ScrollBarImageColor3 = Color3.fromRGB(126, 158, 230)
-    list.ScrollingDirection = Enum.ScrollingDirection.Y
-    list.Position = UDim2.fromOffset(8, 38)
-    list.Parent = panel
-    local width = WIDTH - 22
-    local function control(text)
-        local b = button(text, 0, 0, width, 32)
-        b.Parent = list
+    local function label(parent, text, x, y, w, h, size, tint)
+        local t = box("TextLabel", parent, x, y, w, h)
+        t.Text = text
+        t.TextColor3 = tint or textColor
+        t.TextSize = size or 12
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextTruncate = Enum.TextTruncate.AtEnd
+        t.Font = Enum.Font.GothamMedium
+        return t
+    end
+    local function button(parent, text, x, y, w, h, color)
+        local b = box("TextButton", parent, x, y, w, h, color or card, 9)
+        b.Text = text
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 12
+        b.TextColor3 = textColor
+        b.TextTruncate = Enum.TextTruncate.AtEnd
         return b
+    end
+    local function line(parent, x, y, length, angle, tint)
+        local bar = box("Frame", parent, x, y, length, 2, tint, 1)
+        bar.Rotation = angle
+        return bar
+    end
+    local function chevron(parent, direction, tint, double)
+        local cx, cy = parent.Size.X.Offset / 2, parent.Size.Y.Offset / 2 - 1
+        local strokes = {}
+        for _, offset in ipairs(double and {-3, 3} or {0}) do
+            table.insert(strokes, line(parent, cx - 7, cy + offset, 9, direction * 42, tint))
+            table.insert(strokes, line(parent, cx - 1, cy + offset, 9, -direction * 42, tint))
+        end
+        return function(color)
+            for _, stroke in ipairs(strokes) do stroke.BackgroundColor3 = color end
+        end
+    end
+
+    local title = box("Frame", frame, 0, 0, 126, HEADER)
+    title.Name = "DragHandle"
+    title.Active = true
+    for i = 0, 2 do
+        local mark = box("Frame", title, 13 + 6 * i, 16 - i * 2, 4, 14 + i * 2, accent, 2)
+        mark.Rotation = 16
+    end
+    label(title, "GYAT", 39, 0, 49, HEADER, 16).Font = Enum.Font.GothamBlack
+    label(title, "v" .. VERSION, 89, 1, 37, HEADER, 11, muted)
+    local organize = button(frame, "Organizar", 128, 8, 78, 30, selected)
+    local minimize = button(frame, "", 212, 8, 30, 30)
+    line(minimize, 9, 14, 12, 0, textColor)
+    local plus = line(minimize, 9, 14, 12, 90, textColor)
+    close = button(frame, "", 248, 8, 30, 30)
+    close.Name, minimize.Name = "Close", "Minimize"
+    line(close, 8, 14, 14, 45, rgb(255, 160, 163))
+    line(close, 8, 14, 14, -45, rgb(255, 160, 163))
+
+    local panel = box("Frame", frame, 0, HEADER, WIDTH, HEIGHT - HEADER)
+    panel.Name = "Menu"
+    local nav = box("Frame", panel, 10, 0, WIDTH - 20, 34)
+    local list = box("ScrollingFrame", panel, 10, 42, WIDTH - 20, 0)
+    list.Name = "Items"
+    list.Active = true
+    list.ClipsDescendants = true
+    list.ScrollingEnabled = true
+    list.ScrollingDirection = Enum.ScrollingDirection.Y
+    list.ElasticBehavior = Enum.ElasticBehavior.Never
+    list.ScrollBarThickness = 4
+    list.ScrollBarImageColor3 = accent
+    list.ScrollBarImageTransparency = 0.22
+    list.CanvasSize = UDim2.fromOffset(0, 0)
+    local function control(text)
+        return button(list, text, 0, 0, width, 38)
     end
     toggle = control("Aimbot: OFF")
     espButton = control("ESP: OFF")
     npcClipButton = control("NPC Clip: OFF")
     rangeButton = control(string.format("Range: %d studs", ranges[rangeIndex]))
     speedMinus = control("-")
-    speedReset = control("Speed: Normal")
+    speedReset = control("Velocidade normal")
     speedPlus = control("+")
     speedModeButton = control("Speed mode: Motion")
     padCenterButton = control(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF")
@@ -272,15 +302,18 @@ do
         {id = "esp", label = "ESP", home = 1, controls = {espButton}},
         {id = "range", label = "Alcance", home = 1, controls = {rangeButton}},
         {id = "rear", label = "Alerta atrás", home = 1, controls = {rearButton}},
-        {id = "head", label = "Head e ajuste", home = 1, controls = {headModeButton, headSlider}},
+        {id = "head", label = "Cabeça", home = 1, controls = {headModeButton, headSlider}},
         {id = "speed", label = "Velocidade", home = 2, controls = {speedMinus, speedReset, speedPlus}},
         {id = "speedMode", label = "Modo de velocidade", home = 2, controls = {speedModeButton}},
         {id = "npcClip", label = "NPC Clip", home = 2, controls = {npcClipButton}},
         {id = "platform", label = "Plataforma", home = 2, controls = {jumpPlatformButton}},
         {id = "pad", label = "Pad Center", home = 3, controls = {padCenterButton}},
-        {id = "flip", label = "Flip Screen", home = 3, controls = {flipScreenButton}},
+        {id = "flip", label = "Inverter tela", home = 3, controls = {flipScreenButton}},
         {id = "update", label = "Update Script", home = 3, controls = {update}},
     }
+
+    local byId = {}
+    for _, item in ipairs(items) do byId[item.id] = item end
 
     local function cleanName(value)
         if type(value) ~= "string" or #value > 80 or value:find("%c") then return end
@@ -304,63 +337,169 @@ do
         local function valid(i)
             return finiteNumber(i) and i % 1 == 0 and i >= 1 and i <= #names
         end
-        local layout = {names = names, active = valid(saved.active) and saved.active or 1, items = {}}
+        local layout = {names = names, active = valid(saved.active) and saved.active or 1, items = {}, order = {}}
         local mapping = type(saved.items) == "table" and saved.items or {}
         for _, item in ipairs(items) do
             local index = mapping[item.id]
             layout.items[item.id] = valid(index) and index or math.min(item.home, #names)
         end
+        -- Keep a complete permutation even after an old or partial save.
+        local seen = {}
+        local function append(id)
+            if type(id) == "string" and byId[id] and not seen[id] then
+                table.insert(layout.order, id)
+                seen[id] = true
+            end
+        end
+        if type(saved.order) == "table" then
+            for _, id in ipairs(saved.order) do append(id) end
+        end
+        for _, item in ipairs(items) do append(item.id) end
         return layout
     end
     local layout = restoreLayout(settings.layout)
     settings.layout = layout
 
-    local function caption(label, parent, size)
-        label.BackgroundTransparency = 1
-        label.TextColor3 = Color3.fromRGB(202, 212, 233)
-        label.Font = Enum.Font.Gotham
-        label.TextSize = size or 11
-        label.TextWrapped = true
-        label.Parent = parent
-        return label
+    -- Keep live state separate from the item name. Each original button
+    -- remains the tap target, including after a move to a different tab.
+    local modes = {OFF = "Desligado", ON = "Ligado", Players = "Jogadores", Mobs = "NPCs", Hybrid = "Todos"}
+    local function decorate(item)
+        local b = item.controls[1]
+        b.Name = item.id
+        if item.id == "speed" or item.id == "update" then return end
+        b.TextTransparency = 1
+        local name = label(b, item.label, 12, 0, 130, 38, 13)
+        local value = label(b, "", width - 122, 7, 110, 24, 11)
+        value.TextXAlignment = Enum.TextXAlignment.Right
+        value.Font = Enum.Font.GothamBold
+        local function refresh()
+            local raw = b.Text
+            local sample = raw:match("^.-: (.*)") or raw
+            local off = sample == "OFF"
+            local binary = off or sample == "ON"
+            local chip = binary or modes[sample] ~= nil
+            value.Text = modes[sample] or sample
+            value.TextColor3 = off and muted or accent
+            value.BackgroundTransparency = chip and 0 or 1
+            value.BackgroundColor3 = off and soft or selected
+            value.TextXAlignment = chip and Enum.TextXAlignment.Center or Enum.TextXAlignment.Right
+            local w = chip and 87 or 117
+            if item.id == "head" then
+                local mode, amount = sample:match("^(%S+) (.+)$")
+                if mode then value.Text = (modes[mode] or mode) .. "  " .. amount end
+            elseif item.id == "pad" and sample:find("|", 1, true) then
+                w = 166
+                value.TextSize = 10
+                value.TextWrapped = true
+            elseif item.id == "speedMode" then
+                name.Text = "Modo"
+                w = 170
+            elseif item.id == "flip" then
+                value.Text = raw == "Flip Screen" and "Girar" or "Falhou"
+            elseif item.id == "npcClip" and raw == "Clip error" then
+                value.Text = "Erro"
+            end
+            value.Position = UDim2.fromOffset(width - w - 11, 7)
+            value.Size = UDim2.fromOffset(w, 24)
+            name.Size = UDim2.fromOffset(width - w - 29, 38)
+        end
+        round(value, 7)
+        b:GetPropertyChangedSignal("Text"):Connect(refresh)
+        refresh()
     end
-    caption(status, panel)
-    status.Size = UDim2.new(1, -16, 0, 30)
-    status.Position = UDim2.new(0, 8, 1, -34)
-    status.Text = "Aim OFF | Ready"
-    local hint = caption(Instance.new("TextLabel"), panel)
-    hint.Name = "Notice"
-    hint.Size = UDim2.new(1, -16, 0, 28)
-    hint.Position = UDim2.new(0, 8, 1, -71)
-    local function footer(text, x)
-        local b = button(text, 0, 0, 109, 32)
-        b.Position = UDim2.new(0, x, 1, -39)
-        b.Parent = panel
-        return b
-    end
-    local save = footer("Salvar", 8)
-    save.BackgroundColor3 = Color3.fromRGB(28, 118, 85)
-    local github = footer("GitHub", 123)
-    github.BackgroundColor3 = accent
+    for _, item in ipairs(items) do decorate(item) end
+    speedMinus.TextSize, speedPlus.TextSize = 19, 19
+    speedMinus.TextColor3, speedPlus.TextColor3 = accent, accent
+    update.BackgroundColor3, update.TextColor3 = selected, accent
 
-    local function visibleHeight()
-        if minimized then return HEADER end
-        local available = gui.AbsoluteSize.Y
-        return available > 0 and math.clamp(available - 8, 220, HEIGHT) or HEIGHT
+    local footer = box("Frame", panel, 10, 0, WIDTH - 20, 36)
+    footer.Name = "Footer"
+    local indicator = box("Frame", footer, 4, 15, 6, 6, accent, 3)
+    status = label(footer, "Pronto", 17, 0, 164, 36, 11, muted)
+    status.TextWrapped = true
+    local hint = label(footer, "", 3, 0, 181, 36, 11, muted)
+    hint.Name, hint.TextWrapped = "Notice", true
+    local save = button(footer, "Salvar", 0, 0, 89, 36, accent)
+    save.TextColor3 = ink
+    local github = button(footer, "GitHub", 95, 0, 89, 36, soft)
+    local up = button(footer, "", 192, 0, 36, 36, selected)
+    local down = button(footer, "", 232, 0, 36, 36, selected)
+    up.Name, down.Name = "ScrollUp", "ScrollDown"
+    local paintUp = chevron(up, -1, muted, true)
+    local paintDown = chevron(down, 1, muted, true)
+    local editing, page, moving = false, "items", nil
+    local serial, feedback = 0, 0
+    local extent, viewport, windowHeight = 0, 0, HEIGHT
+    local positions, viewKey = {}, nil
+    local render
+
+    -- Native touch / wheel scrolling and two independent page buttons.
+    local function scrollLimit()
+        return math.max(0, extent - viewport)
     end
+    local function scrollIndicators()
+        local limit, y = scrollLimit(), list.CanvasPosition.Y
+        up.Visible, down.Visible = limit > 0, limit > 0
+        paintUp(y > 0.5 and accent or rgb(78, 93, 113))
+        paintDown(y < limit - 0.5 and accent or rgb(78, 93, 113))
+        local space = limit > 0 and 180 or WIDTH - 28
+        hint.Size = UDim2.fromOffset(space, 36)
+        status.Size = UDim2.fromOffset(space - 14, 36)
+        local half = limit > 0 and 89 or 131
+        save.Size = UDim2.fromOffset(half, 36)
+        github.Size = save.Size
+        github.Position = UDim2.fromOffset(half + 6, 0)
+    end
+    local function scrollTo(y)
+        list.CanvasPosition = Vector2.new(0, math.clamp(y, 0, scrollLimit()))
+        scrollIndicators()
+    end
+    list:GetPropertyChangedSignal("CanvasPosition"):Connect(scrollIndicators)
+    local function step(direction)
+        local dy = math.max(38, viewport - 40)
+        scrollTo(list.CanvasPosition.Y + direction * dy)
+    end
+    up.Activated:Connect(function() step(-1) end)
+    down.Activated:Connect(function() step(1) end)
+    local function showNotice(message)
+        feedback = feedback + 1
+        local token = feedback
+        save.TextSize = 10
+        save.Text = message == "Salvo no aparelho" and "Salvo" or (message == "Salvo só nesta sessão" and "Só na sessão" or "Falha ao salvar")
+        task.delay(1.6, function()
+            if alive and token == feedback then save.Text, save.TextSize = "Salvar", 12 end
+        end)
+    end
+
     local function clampPosition(x, y)
         local size = gui.AbsoluteSize
         if size.X <= 0 or size.Y <= 0 then return end
+        local w, h = frame.Size.X.Offset * scale.Scale, frame.Size.Y.Offset * scale.Scale
         frame.Position = UDim2.fromOffset(
-            math.clamp(x, 0, math.max(0, size.X - WIDTH)),
-            math.clamp(y, 0, math.max(0, size.Y - visibleHeight()))
+            math.clamp(x, 0, math.max(0, size.X - w)),
+            math.clamp(y, 0, math.max(0, size.Y - h))
         )
     end
     local function resize()
-        frame.Size = UDim2.fromOffset(WIDTH, visibleHeight())
-        panel.Visible = not minimized
-        organize.Visible = not minimized
-        minimize.Text = minimized and "+" or "-"
+        local size = gui.AbsoluteSize
+        local dy = list.CanvasPosition.Y
+        scale.Scale = 1
+        if size.X > 0 and size.Y > 0 then
+            scale.Scale = math.max(0.1, math.min(1, (size.X - 8) / WIDTH, (size.Y - 8) / 224))
+            windowHeight = math.clamp(math.floor(size.Y * 0.84 / scale.Scale), 224, HEIGHT)
+        end
+        windowHeight = math.min(windowHeight, math.max(224, extent + HEADER + 92))
+        local w = minimized and 202 or WIDTH
+        frame.Size = UDim2.fromOffset(w, minimized and HEADER or windowHeight)
+        panel.Size = UDim2.fromOffset(WIDTH, windowHeight - HEADER)
+        panel.Visible, organize.Visible = not minimized, not minimized
+        minimize.Position = UDim2.fromOffset(w - 76, 8)
+        close.Position = UDim2.fromOffset(w - 40, 8)
+        plus.Visible = minimized
+        viewport = windowHeight - HEADER - 92
+        list.Size = UDim2.fromOffset(WIDTH - 20, viewport)
+        footer.Position = UDim2.fromOffset(10, windowHeight - HEADER - 44)
+        scrollTo(dy)
         local p = frame.AbsolutePosition - gui.AbsolutePosition
         clampPosition(p.X, p.Y)
     end
@@ -399,16 +538,18 @@ do
             saveHudPosition()
         end
     end))
+    table.insert(connections, UserInputService.WindowFocusReleased:Connect(function()
+        if dragInput then
+            dragInput = nil
+            saveHudPosition()
+        end
+    end))
     table.insert(connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize))
     resize()
-    task.defer(function() if alive then resize() end end)
 
     -- Only temporary editor widgets are recreated. The original buttons keep
     -- their handlers and live text even while another category is displayed.
-    local temporary, y = {}, 0
-    local editing, page, moving = false, "items", nil
-    local serial = 0
-    local render
+    local temporary, y, focusTop, focusBottom = {}, 0, nil, nil
     local function place(widget, x, w, h)
         widget.Position = UDim2.fromOffset(x, y)
         widget.Size = UDim2.fromOffset(w, h)
@@ -417,22 +558,23 @@ do
     local function action(text, run, x, w, keepRow)
         local b = control(text)
         table.insert(temporary, b)
-        place(b, x or 0, w or width, 32)
+        place(b, x or 0, w or width, 36)
         b.Activated:Connect(run)
-        if not keepRow then y = y + 38 end
+        if not keepRow then y = y + 42 end
         return b
     end
     local function note(text, height)
-        local label = caption(Instance.new("TextLabel"), list, 12)
+        local label = label(list, text, 0, y, width, height, 12, muted)
+        label.TextWrapped = true
+        label.TextXAlignment = Enum.TextXAlignment.Center
         table.insert(temporary, label)
-        label.Text = text
         place(label, 0, width, height)
         y = y + height + 6
     end
     local function field(text, placeholder)
         local box = Instance.new("TextBox")
         table.insert(temporary, box)
-        box.BackgroundColor3 = Color3.fromRGB(36, 40, 54)
+        box.BackgroundColor3 = soft
         box.TextColor3 = Color3.new(1, 1, 1)
         box.PlaceholderColor3 = Color3.fromRGB(175, 187, 210)
         box.Font = Enum.Font.Gotham
@@ -448,26 +590,112 @@ do
         y = y + 42
         return box
     end
-    local function home(message)
+    local function home(focus)
         page, moving = "items", nil
-        render(message)
+        render(focus)
     end
     local function selectCategory(index)
         layout.active = index
         saveSettings()
         home()
     end
-    local function drawPicker()
+    local function drawTabs()
+        local function tab(text, x, w, run)
+            local b = button(nav, text, x, 0, w, 34)
+            table.insert(temporary, b)
+            b.TextSize = 11
+            b.Activated:Connect(run)
+            return b
+        end
+        if page ~= "items" then
+            local titles = {
+                pick = moving and ("Mover " .. moving.label) or "Categorias",
+                rename = "Renomear categoria", add = "Nova categoria", github = "Enviar ao GitHub",
+            }
+            tab("‹  Voltar", 0, 68, function() home() end).TextColor3 = accent
+            local heading = label(nav, titles[page], 80, 0, 188, 34, 13)
+            heading.Font = Enum.Font.GothamBold
+            table.insert(temporary, heading)
+            return
+        end
+        local count = math.min(3, #layout.names)
+        local first = math.max(1, math.min(#layout.names - count + 1, 1 + 3 * math.floor((layout.active - 1) / 3)))
+        local w = math.floor((230 - (count - 1) * 4) / count)
+        for index = first, first + count - 1 do
+            local b = tab(layout.names[index], (index - first) * (w + 4), w, function() selectCategory(index) end)
+            b.Name = "Tab" .. index
+            if index == layout.active then
+                b.BackgroundColor3, b.TextColor3 = accent, ink
+            else
+                b.TextColor3 = muted
+            end
+        end
+        local menu = tab("", 234, 34, function() page = "pick" render() end)
+        menu.Name = "AllCategories"
+        for i = 0, 2 do
+            line(menu, 10, 11 + i * 5, 14, 0, textColor)
+        end
+    end
+
+    local function orderRow(key, name, onTap, onStep, first, last, focus, isItem)
+        local focused = focus == key
+        if focused then focusTop, focusBottom = y, y + 36 end
+        local target = action(name, onTap, 0, width - 84, true)
+        target.Name = "Choose_" .. key
+        target.TextTransparency = 1
+        if focused then target.BackgroundColor3 = selected end
+        label(target, name, 10, 0, isItem and 116 or 157, 36, 12)
+        if isItem then
+            label(target, "Mover", 128, 0, 46, 36, 11, accent).Font = Enum.Font.GothamBold
+        end
+        local function arrow(direction, disabled, x)
+            local b = action("", function()
+                if not disabled then onStep(direction) end
+            end, x, 36, true)
+            b.Name = (direction < 0 and "Up_" or "Down_") .. key
+            b.AutoButtonColor = not disabled
+            b.Selectable = not disabled
+            chevron(b, direction, disabled and rgb(78, 93, 113) or accent)
+        end
+        arrow(-1, first, width - 78)
+        arrow(1, last, width - 36)
+        y = y + 42
+    end
+
+    local function swapCategories(index, direction)
+        local other = index + direction
+        if not layout.names[other] then return end
+        local function swap(n)
+            if n == index then return other end
+            if n == other then return index end
+            return n
+        end
+        layout.names[index], layout.names[other] = layout.names[other], layout.names[index]
+        for id, n in pairs(layout.items) do layout.items[id] = swap(n) end
+        layout.active = swap(layout.active)
+        saveSettings()
+        render("Category" .. other)
+    end
+    local function drawPicker(focus)
         for index, name in ipairs(layout.names) do
-            if not moving or index ~= layout.active then
-                local b = action(name, function()
-                    if not moving then selectCategory(index) return end
-                    local label = moving.label
-                    layout.items[moving.id] = index
-                    local result = saveSettings()
-                    home(label .. " → " .. name .. "\n" .. result)
-                end)
-                if index == layout.active then b.BackgroundColor3 = accent end
+            if moving then
+                if index ~= layout.active then
+                    action(name, function()
+                        local id = moving.id
+                        table.remove(layout.order, table.find(layout.order, id))
+                        table.insert(layout.order, id)
+                        layout.items[id], layout.active = index, index
+                        saveSettings()
+                        home(id)
+                    end)
+                end
+            elseif editing then
+                orderRow("Category" .. index, name, function() selectCategory(index) end,
+                    function(direction) swapCategories(index, direction) end,
+                    index == 1, index == #layout.names, focus, false)
+            else
+                local b = action(name, function() selectCategory(index) end)
+                if index == layout.active then b.BackgroundColor3, b.TextColor3 = selected, accent end
             end
         end
         if moving and #layout.names == 1 then
@@ -490,47 +718,57 @@ do
             end
             if adding then layout.active = #layout.names + 1 end
             layout.names[layout.active] = name
-            home(saveSettings())
+            saveSettings()
+            home()
         end
         input.FocusLost:Connect(function(enter) if enter then applyName() end end)
-        action(adding and "Criar categoria" or "Salvar nome", applyName).BackgroundColor3 = accent
+        local confirm = action(adding and "Criar categoria" or "Salvar nome", applyName)
+        confirm.BackgroundColor3, confirm.TextColor3 = accent, ink
         action("Cancelar", function() home() end)
     end
 
-    local function drawItems()
+    local function drawItems(focus)
         if editing then
             local canAdd = #layout.names < 8
-            action("Renomear", function() page = "rename" render() end, 0, canAdd and 106 or width, canAdd)
+            action("Renomear", function() page = "rename" render() end, 0, canAdd and 128 or width, canAdd).TextColor3 = accent
             if canAdd then
-                action("+ Categoria", function() page = "add" render() end, 112, width - 112)
+                action("+ Categoria", function() page = "add" render() end, 134, 128).TextColor3 = accent
             end
         end
-        local count = 0
-        for _, item in ipairs(items) do
-            if layout.items[item.id] == layout.active then
-                count = count + 1
-                local parts = item.controls
-                if editing then
-                    action(item.label .. "    → Mover", function()
-                        moving, page = item, "pick"
-                        render()
-                    end)
-                elseif item.id == "speed" then
-                    place(parts[1], 0, 38, 32)
-                    place(parts[2], 43, width - 86, 32)
-                    place(parts[3], width - 38, 38, 32)
-                    y = y + 38
-                else
-                    for _, part in ipairs(parts) do
-                        local h = part == headSlider and 25 or 32
-                        place(part, 0, width, h)
-                        y = y + h + 6
-                    end
+        local visible = {}
+        for index, id in ipairs(layout.order) do
+            if layout.items[id] == layout.active then table.insert(visible, index) end
+        end
+        for row, index in ipairs(visible) do
+            local item = byId[layout.order[index]]
+            local parts = item.controls
+            if editing then
+                orderRow(item.id, item.label, function()
+                    moving, page = item, "pick"
+                    render()
+                end, function(direction)
+                    -- Swap neighbours in this tab, skipping entries from other tabs.
+                    local other = visible[row + direction]
+                    if not other then return end
+                    layout.order[index], layout.order[other] = layout.order[other], layout.order[index]
+                    saveSettings()
+                    render(item.id)
+                end, row == 1, row == #visible, focus, true)
+            elseif item.id == "speed" then
+                place(parts[1], 0, 41, 38)
+                place(parts[2], 47, width - 94, 38)
+                place(parts[3], width - 41, 41, 38)
+                y = y + 44
+            else
+                for _, part in ipairs(parts) do
+                    local h = part == headSlider and 26 or 38
+                    place(part, 0, width, h)
+                    y = y + h + 6
                 end
             end
         end
-        if count == 0 then
-            note("Categoria vazia. Em Organizar, escolha um item de outra categoria e mova para cá.", 58)
+        if #visible == 0 then
+            note("Categoria vazia. Em Organizar, toque em Mover no item que deseja trazer para cá.", 58)
             if editing and #layout.names > 1 then
                 action("Excluir categoria vazia", function()
                     local removed = layout.active
@@ -539,8 +777,9 @@ do
                         if index > removed then layout.items[key] = index - 1 end
                     end
                     layout.active = math.min(removed, #layout.names)
-                    home(saveSettings())
-                end)
+                    saveSettings()
+                    home()
+                end).TextColor3 = rgb(255, 160, 163)
             end
         end
     end
@@ -579,7 +818,7 @@ do
             preview.CursorPosition = #text + 1
             preview.SelectionStart = 1
         end
-        action("Abrir GitHub", function()
+        local open = action("Abrir GitHub", function()
             local opened, result = pcall(function()
                 return game:GetService("GuiService"):OpenBrowserWindow(data.url)
             end)
@@ -589,13 +828,14 @@ do
             else
                 copy(data.url, "Link copiado. Abra no navegador.")
             end
-        end).BackgroundColor3 = accent
+        end)
+        open.BackgroundColor3, open.TextColor3 = accent, ink
         action("Copiar link", function()
             copy(data.url, "Link copiado. Abra no navegador.")
-        end, 0, 106, true)
+        end, 0, 128, true)
         action("Copiar JSON", function()
             copy(data.raw, "Cole no editor se o GitHub abrir em branco.")
-        end, 112, width - 112)
+        end, 134, width - 134)
         preview = field(data.url, "")
         preview.TextSize = 10
         preview.TextXAlignment = Enum.TextXAlignment.Left
@@ -619,72 +859,63 @@ do
         end)
     end
 
-    render = function(message)
-        serial = serial + 1
+    render = function(focus)
+        if viewKey then positions[viewKey] = list.CanvasPosition.Y end
+        local main = page == "items"
+        if main then
+            viewKey = (editing and "edit/" or "tab/") .. layout.names[layout.active]
+        else
+            viewKey = moving and "destination" or page
+        end
+        serial, feedback = serial + 1, feedback + 1
         for _, widget in ipairs(temporary) do widget:Destroy() end
-        temporary, y = {}, 0
+        temporary, y, focusTop, focusBottom = {}, 0, nil, nil
         for _, item in ipairs(items) do
             for _, widget in ipairs(item.controls) do widget.Visible = false end
         end
-        local main = page == "items"
-        local tools = main and editing
-        local titles = {
-            pick = moving and ("Mover " .. moving.label) or "Categorias",
-            rename = "Renomear categoria", add = "Nova categoria", github = "Enviar ao GitHub",
-        }
         organize.Text = editing and "Pronto" or "Organizar"
-        organize.BackgroundColor3 = editing and accent or neutral
-        previousPage.Text = main and "<" or "‹"
-        nextPage.Visible = main
-        category.Size = UDim2.fromOffset(main and WIDTH - 84 or WIDTH - 50, 31)
-        category.Text = titles[page] or string.format("%s   %d/%d", layout.names[layout.active], layout.active, #layout.names)
+        organize.BackgroundColor3 = editing and accent or selected
+        organize.TextColor3 = editing and ink or accent
         status.Visible = main and not editing
-        hint.Visible = not status.Visible
-        hint.Position = UDim2.new(0, 8, 1, tools and -71 or -34)
-        save.Visible, github.Visible = tools, tools
-        list.Size = UDim2.new(1, -16, 1, tools and -112 or -76)
-        list.CanvasPosition = Vector2.new(0, 0)
+        indicator.Visible = status.Visible
+        save.Text, save.TextSize = "Salvar", 12
+        hint.Visible = not main
+        save.Visible, github.Visible = main and editing, main and editing
+        drawTabs()
         if page == "pick" then
-            hint.Text = moving and "Escolha a categoria de destino." or "Toque em uma categoria para abrir."
-            drawPicker()
+            hint.Text = moving and "Escolha o destino." or (editing and "Use as setas para ordenar as abas." or "Escolha uma categoria.")
+            drawPicker(focus)
         elseif page == "add" or page == "rename" then
             hint.Text = "Use um nome único de até 16 caracteres."
             drawName()
         elseif page == "github" then
-            hint.Text = "Se o editor abrir vazio, use Copiar JSON."
+            hint.Text = "Editor vazio? Use Copiar JSON."
             drawGitHub()
         else
-            hint.Text = message or "Toque em um item para movê-lo."
-            drawItems()
+            drawItems(focus)
         end
-        list.CanvasSize = UDim2.fromOffset(0, math.max(0, y - 6))
+        extent = math.max(0, y - 6)
+        list.CanvasSize = UDim2.fromOffset(0, extent)
+        resize()
+        local top = positions[viewKey] or 0
+        if focusTop then
+            top = math.clamp(top, focusBottom - viewport, focusTop)
+        end
+        scrollTo(top)
     end
 
-    previousPage.Activated:Connect(function()
-        if page ~= "items" then home() return end
-        selectCategory((layout.active - 2) % #layout.names + 1)
-    end)
-    nextPage.Activated:Connect(function()
-        selectCategory(layout.active % #layout.names + 1)
-    end)
-    category.Activated:Connect(function()
-        if page ~= "items" then home() return end
-        page = "pick"
-        render()
-    end)
     organize.Activated:Connect(function()
         editing = not editing
         home()
     end)
-    save.Activated:Connect(function()
-        hint.Text = saveHudPosition()
-    end)
+    save.Activated:Connect(function() showNotice(saveHudPosition()) end)
     github.Activated:Connect(function()
         saveHudPosition()
         page = "github"
         render()
     end)
     render()
+    task.defer(function() if alive then resize() end end)
 end
 
 -- Mixed-input workaround: request the native centered cursor after switching
@@ -890,25 +1121,25 @@ local function showSpeed(humanoid)
     speedModeButton.Text = speedBonus > 0 and humanoid
         and string.format("%s | Move: %.0f", speedMode, measuredSpeed)
         or "Speed mode: " .. speedMode
-    local color = Color3.fromRGB(49, 51, 61)
+    local color = Color3.fromRGB(29, 38, 53)
     if speedBonus == 0 then
-        speedReset.Text = "Speed: Normal"
+        speedReset.Text = "Velocidade normal"
     elseif not humanoid then
-        speedReset.Text = string.format("Wait: +%d", speedBonus)
-        color = Color3.fromRGB(145, 95, 40)
+        speedReset.Text = string.format("Aguardando +%d", speedBonus)
+        color = Color3.fromRGB(66, 49, 34)
     elseif speedMode == "Motion" and humanoid.WalkSpeed > 0 then
         speedReset.Text = string.format("Motion: %.0f/+%d", measuredSpeed, speedBonus)
-        color = measuredSpeed > humanoid.WalkSpeed + 1 and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(145, 95, 40)
+        color = measuredSpeed > humanoid.WalkSpeed + 1 and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(66, 49, 34)
     elseif humanoid.WalkSpeed <= 0 then
-        speedReset.Text = "Speed: Paused"
-        color = Color3.fromRGB(145, 95, 40)
+        speedReset.Text = "Velocidade pausada"
+        color = Color3.fromRGB(66, 49, 34)
     elseif appliedSpeed and math.abs(humanoid.WalkSpeed - appliedSpeed) < 0.01 then
         speedReset.Text = string.format("Speed: %.0f", humanoid.WalkSpeed)
-        color = Color3.fromRGB(30, 116, 63)
+        color = Color3.fromRGB(23, 55, 55)
     else
         local desired = originalSpeed and originalSpeed + speedBonus or humanoid.WalkSpeed + speedBonus
         speedReset.Text = string.format("Speed: %.0f/%.0f", humanoid.WalkSpeed, desired)
-        color = Color3.fromRGB(145, 95, 40)
+        color = Color3.fromRGB(66, 49, 34)
     end
     speedReset.BackgroundColor3 = color
 end
@@ -1968,8 +2199,8 @@ local function setEnabled(value)
     nextStatus = 0
     updateFovCircle(workspace.CurrentCamera)
     toggle.Text = "Aimbot: " .. AIM_MODES[aimModeIndex]
-    toggle.BackgroundColor3 = enabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
-    status.Text = enabled and ("Searching | " .. AIM_MODES[aimModeIndex]) or "Aim OFF | Ready"
+    toggle.BackgroundColor3 = enabled and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(29, 38, 53)
+    status.Text = enabled and ("Searching | " .. AIM_MODES[aimModeIndex]) or "Pronto"
     syncIndex(wasActive)
 end
 toggle.Activated:Connect(function()
@@ -1985,7 +2216,7 @@ espButton.Activated:Connect(function()
     saveSettings()
     espEnabled = espModeIndex ~= 1
     espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
-    espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+    espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(29, 38, 53)
     nextEsp = 0
     nextBillboardScan = 0
     table.clear(externalHealthBillboards)
@@ -2059,7 +2290,7 @@ do
         settings.npcClip = npcClipEnabled
         clearNpcClip()
         npcClipButton.Text = npcClipEnabled and "NPC Clip: ON" or "NPC Clip: OFF"
-        npcClipButton.BackgroundColor3 = npcClipEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+        npcClipButton.BackgroundColor3 = npcClipEnabled and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(29, 38, 53)
         syncIndex(wasActive)
     end
     restoreNpcClipPreference = function() setNpcClip(settings.npcClip) end
@@ -2257,7 +2488,7 @@ do
         settings.rearMode = mode
         rearEnabled = mode ~= "OFF"
         rearButton.Text = "Atrás: " .. (modeNames[mode] or "OFF")
-        rearButton.BackgroundColor3 = rearEnabled and Color3.fromRGB(155, 88, 28) or Color3.fromRGB(49, 51, 61)
+        rearButton.BackgroundColor3 = rearEnabled and Color3.fromRGB(66, 49, 34) or Color3.fromRGB(29, 38, 53)
         rearGui.Enabled = rearEnabled
         clearRearAlerts()
         nextRear = 0
@@ -2438,20 +2669,20 @@ do
     local track = Instance.new("Frame")
     track.Size = UDim2.new(1, -20, 0, 4)
     track.Position = UDim2.new(0, 10, 0.5, -2)
-    track.BackgroundColor3 = Color3.fromRGB(90, 92, 102)
+    track.BackgroundColor3 = Color3.fromRGB(56, 71, 92)
     track.BorderSizePixel = 0
     track.Parent = headSlider
     round(track, 2)
     local fill = Instance.new("Frame")
     fill.Size = UDim2.fromScale(0, 1)
-    fill.BackgroundColor3 = Color3.fromRGB(80, 190, 135)
+    fill.BackgroundColor3 = Color3.fromRGB(91, 233, 201)
     fill.BorderSizePixel = 0
     fill.Parent = track
     round(fill, 2)
     local thumb = Instance.new("Frame")
     thumb.AnchorPoint = Vector2.new(0.5, 0.5)
     thumb.Size = UDim2.fromOffset(16, 16)
-    thumb.BackgroundColor3 = Color3.fromRGB(240, 240, 245)
+    thumb.BackgroundColor3 = Color3.fromRGB(91, 233, 201)
     thumb.BorderSizePixel = 0
     thumb.ZIndex = track.ZIndex + 1
     thumb.Parent = track
@@ -2462,7 +2693,7 @@ do
         fill.Size = UDim2.fromScale(fraction, 1)
         thumb.Position = UDim2.fromScale(fraction, 0.5)
         headModeButton.Text = string.format("Head: %s %.2fx", settings.headMode, settings.headScale)
-        headModeButton.BackgroundColor3 = expansionOn and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+        headModeButton.BackgroundColor3 = expansionOn and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(29, 38, 53)
     end
 
     local function restoreProperty(object, state)
@@ -2586,11 +2817,26 @@ do
         if track.AbsoluteSize.X <= 0 then return end
         setScale(1 + math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1) * 3)
     end
+    -- Let the scrolling frame own a vertical swipe that starts on the slider.
+    -- A tap still sets the value, and a horizontal drag keeps live feedback.
+    local startPoint, startScroll, sliding
+    local function verticalSwipe(input)
+        if sliding then return false end
+        local dx = math.abs(input.Position.X - startPoint.X)
+        local dy = math.abs(input.Position.Y - startPoint.Y)
+        if math.abs(headSlider.Parent.CanvasPosition.Y - startScroll) > 5 or (dy > 5 and dy >= dx) then
+            return true
+        end
+        sliding = dx > 5
+        return false
+    end
     headSlider.InputBegan:Connect(function(input)
         if drag or minimized or not headSlider.Visible or not alive then return end
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
             drag = input
-            updateFromX(input.Position.X)
+            startPoint, startScroll = input.Position, headSlider.Parent.CanvasPosition.Y
+            sliding = input.UserInputType == Enum.UserInputType.MouseButton1
+            if sliding then updateFromX(input.Position.X) end
         end
     end)
     table.insert(connections, UserInputService.InputChanged:Connect(function(input)
@@ -2598,14 +2844,17 @@ do
         if minimized or not headSlider.Visible then drag = nil; saveSettings(); return end
         if input == drag or (drag.UserInputType == Enum.UserInputType.MouseButton1
             and input.UserInputType == Enum.UserInputType.MouseMovement) then
-            updateFromX(input.Position.X)
+            if verticalSwipe(input) then drag = nil return end
+            if sliding then updateFromX(input.Position.X) end
         end
     end))
     table.insert(connections, UserInputService.InputEnded:Connect(function(input)
         if input == drag then
-            if not minimized and headSlider.Visible then updateFromX(input.Position.X) end
+            if not minimized and headSlider.Visible and not verticalSwipe(input) then
+                updateFromX(input.Position.X)
+                saveSettings()
+            end
             drag = nil
-            saveSettings()
         end
     end))
     headModeButton.Activated:Connect(function()
@@ -2872,7 +3121,7 @@ do
 
     local function showPreference()
         jumpPlatformButton.Text = settings.jumpPlatform and "Plataforma: ON" or "Plataforma: OFF"
-        jumpPlatformButton.BackgroundColor3 = settings.jumpPlatform and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+        jumpPlatformButton.BackgroundColor3 = settings.jumpPlatform and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(29, 38, 53)
     end
     showPreference()
     jumpPlatformButton.Activated:Connect(function()
@@ -2975,7 +3224,7 @@ local wasActiveAtRestore = enabled or espEnabled or expansionOn or rearEnabled o
 espModeIndex = table.find(ESP_MODES, settings.espMode) or 1
 espEnabled = espModeIndex ~= 1
 espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
-espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(29, 38, 53)
 syncIndex(wasActiveAtRestore)
 restoreExpansionPreference()
 restoreRearPreference()

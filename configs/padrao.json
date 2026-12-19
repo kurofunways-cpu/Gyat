@@ -24,6 +24,20 @@
       "Combate",
       "Movimento",
       "Tela"
+    ],
+    "order": [
+      "aim",
+      "esp",
+      "range",
+      "rear",
+      "head",
+      "speed",
+      "speedMode",
+      "npcClip",
+      "platform",
+      "pad",
+      "flip",
+      "update"
     ]
   },
   "npcClip": false,
