@@ -1,5 +1,5 @@
--- GYAT HUB v0.86 | Broader shared actor discovery
-local VERSION = "0.86"
+-- GYAT HUB v0.87 | Directional rear alerts
+local VERSION = "0.87"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -35,6 +35,8 @@ local ALIGN_KEY = "GyatMobAimFinal"
 local WIDTH, HEIGHT, HEADER = 190, 352, 30
 local expansionOn = false
 local restoreExpansionPreference, clearHeadExpansion
+local rearEnabled = false
+local rearGui, restoreRearPreference, clearRearAlerts
 
 -- Store only validated UI preferences, never live targets or avatar properties.
 -- File APIs are optional (executor-dependent); PlayerGui holds a session fallback.
@@ -43,7 +45,7 @@ local SETTINGS_ATTRIBUTE = "GyatHubSettingsV1"
 local settings = {
     schema = 1, range = 150, aimMode = "OFF", espMode = "OFF",
     speedMode = "Motion", speedBonus = 0, padCenter = false, minimized = false,
-    headScale = 1, headMode = "Mobs"
+    headScale = 1, headMode = "Mobs", rearMode = "OFF"
 }
 local function finiteNumber(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -65,6 +67,7 @@ local function loadSettings()
     if table.find(ranges, saved.range) then settings.range = saved.range end
     if table.find(AIM_MODES, saved.aimMode) then settings.aimMode = saved.aimMode end
     if table.find(ESP_MODES, saved.espMode) then settings.espMode = saved.espMode end
+    if table.find(ESP_MODES, saved.rearMode) then settings.rearMode = saved.rearMode end
     if saved.speedMode == "Motion" or saved.speedMode == "WalkSpeed" then settings.speedMode = saved.speedMode end
     if finiteNumber(saved.speedBonus) then
         settings.speedBonus = math.round(math.clamp(saved.speedBonus, 0, 80) / 8) * 8
@@ -200,7 +203,10 @@ local padCenterEnabled = settings.padCenter
 local padCenterButton = button(padCenterEnabled and "Pad Center: ON" or "Pad Center: OFF", 6, 184, 178, 26)
 padCenterButton.TextSize = 10
 padCenterButton.TextWrapped = true
-local flipScreenButton = button("Flip Screen", 6, 214, 178, 26)
+local flipScreenButton = button("Flip Screen", 6, 214, 86, 26)
+flipScreenButton.TextSize = 11
+local rearButton = button("Rear: OFF", 96, 214, 88, 26)
+rearButton.TextSize = 10
 local headModeButton = button("Head: Mobs 1.00x", 6, 244, 178, 20)
 local headSlider = button("", 6, 266, 178, 20)
 headSlider.AutoButtonColor = false
@@ -218,7 +224,7 @@ status.Text = "Aim OFF | Ready"
 status.Parent = frame
 
 local minimized = settings.minimized
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, headModeButton, headSlider, update, status}
+local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, update, status}
 if minimized then
     for _, item in ipairs(body) do item.Visible = false end
     frame.Size = UDim2.fromOffset(WIDTH, HEADER)
@@ -1502,7 +1508,7 @@ local function reconcileEntities()
     nextProxyScan = 0
 end
 local function syncIndex(wasActive)
-    local active = enabled or espEnabled or expansionOn
+    local active = enabled or espEnabled or expansionOn or rearEnabled
     if active and not wasActive then
         reconcileEntities()
         refreshProxyOwners()
@@ -1522,7 +1528,7 @@ local function syncIndex(wasActive)
     end
 end
 table.insert(connections, workspace.DescendantAdded:Connect(function(object)
-    if enabled or espEnabled or expansionOn then register(object) end
+    if enabled or espEnabled or expansionOn or rearEnabled then register(object) end
 end))
 table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     if object:IsA("BillboardGui") then indexedBillboards[object] = nil end
@@ -1539,13 +1545,13 @@ table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     end
 end))
 table.insert(connections, RunService.Heartbeat:Connect(function()
-    if alive and (enabled or espEnabled or expansionOn) and os.clock() >= nextEntityReconcile then
+    if alive and (enabled or espEnabled or expansionOn or rearEnabled) and os.clock() >= nextEntityReconcile then
         reconcileEntities()
     end
 end))
 
 local function setEnabled(value)
-    local wasActive = enabled or espEnabled or expansionOn
+    local wasActive = enabled or espEnabled or expansionOn or rearEnabled
     enabled = value
     if not enabled then
         aimModeIndex = 1
@@ -1569,7 +1575,7 @@ toggle.Activated:Connect(function()
     setEnabled(aimModeIndex ~= 1)
 end)
 espButton.Activated:Connect(function()
-    local wasActive = enabled or espEnabled or expansionOn
+    local wasActive = enabled or espEnabled or expansionOn or rearEnabled
     espModeIndex = espModeIndex % #ESP_MODES + 1
     settings.espMode = ESP_MODES[espModeIndex]
     saveSettings()
@@ -1594,6 +1600,129 @@ local function currentAimRig()
     local ownHumanoid = rigHumanoid(character)
     if not root or not root:IsA("BasePart") or not entityAlive(ownHumanoid or character, character) then return end
     return character, root
+end
+
+-- Directional warning overlay. Shared actor recognition, independent mode,
+-- short range, and three sectors prevent a crowd of zombies filling the view.
+do
+    local oldRear = playerGui:FindFirstChild("GyatHubRear")
+    if oldRear then oldRear:Destroy() end
+    rearGui = Instance.new("ScreenGui")
+    rearGui.Name = "GyatHubRear"
+    rearGui.ResetOnSpawn = false
+    rearGui.IgnoreGuiInset = true
+    rearGui.ScreenInsets = Enum.ScreenInsets.None
+    rearGui.ClipToDeviceSafeArea = false
+    rearGui.DisplayOrder = 90
+    rearGui.Enabled = false
+    rearGui.Parent = playerGui
+    local indicators = {}
+    local rotations = {45, 0, -45}
+    for i = 1, 3 do
+        local panel = Instance.new("Frame")
+        panel.Name = ({"RearLeft", "RearCenter", "RearRight"})[i]
+        panel.Size = UDim2.fromOffset(68, 50)
+        panel.AnchorPoint = Vector2.new(0.5, 0.5)
+        panel.Position = UDim2.new(0.5, (i - 2) * 76, 0.76, 0)
+        panel.BackgroundColor3 = Color3.fromRGB(20, 21, 28)
+        panel.BackgroundTransparency = 0.28
+        panel.BorderSizePixel = 0
+        panel.Active = false
+        panel.Visible = false
+        panel.Parent = rearGui
+        round(panel, 9)
+        local arrow = Instance.new("TextLabel")
+        arrow.Size = UDim2.fromOffset(34, 30)
+        arrow.Position = UDim2.new(0.5, -17, 0, 1)
+        arrow.BackgroundTransparency = 1
+        arrow.Text = "▼"
+        arrow.Font = Enum.Font.GothamBold
+        arrow.TextSize = 27
+        arrow.TextColor3 = Color3.fromRGB(255, 195, 65)
+        arrow.TextStrokeTransparency = 0.6
+        arrow.Rotation = rotations[i]
+        arrow.Active = false
+        arrow.Parent = panel
+        local detail = Instance.new("TextLabel")
+        detail.Size = UDim2.new(1, -4, 0, 16)
+        detail.Position = UDim2.fromOffset(2, 31)
+        detail.BackgroundTransparency = 1
+        detail.TextColor3 = Color3.new(1, 1, 1)
+        detail.Font = Enum.Font.GothamBold
+        detail.TextSize = 11
+        detail.Active = false
+        detail.Parent = panel
+        indicators[i] = {panel = panel, arrow = arrow, detail = detail}
+    end
+    local nextRear = 0
+    clearRearAlerts = function()
+        for _, indicator in ipairs(indicators) do indicator.panel.Visible = false end
+    end
+
+    local function setRearMode(mode)
+        local wasActive = enabled or espEnabled or expansionOn or rearEnabled
+        settings.rearMode = mode
+        rearEnabled = mode ~= "OFF"
+        rearButton.Text = "Rear: " .. mode
+        rearButton.BackgroundColor3 = rearEnabled and Color3.fromRGB(155, 88, 28) or Color3.fromRGB(49, 51, 61)
+        rearGui.Enabled = rearEnabled
+        clearRearAlerts()
+        nextRear = 0
+        syncIndex(wasActive)
+    end
+    restoreRearPreference = function() setRearMode(settings.rearMode) end
+    rearButton.Activated:Connect(function()
+        if not alive then return end
+        local index = table.find(ESP_MODES, settings.rearMode) or 1
+        setRearMode(ESP_MODES[index % #ESP_MODES + 1])
+        saveSettings()
+    end)
+
+    table.insert(connections, RunService.Heartbeat:Connect(function()
+        if not alive or not rearEnabled or os.clock() < nextRear then return end
+        nextRear = os.clock() + 0.125
+        local character, root = currentAimRig()
+        local camera = workspace.CurrentCamera
+        if not character or not camera then clearRearAlerts(); return end
+        local view = camera.CFrame.LookVector
+        local forward = Vector3.new(view.X, 0, view.Z)
+        if forward.Magnitude < 0.05 then
+            local look = root.CFrame.LookVector
+            forward = Vector3.new(look.X, 0, look.Z)
+        end
+        if forward.Magnitude < 0.05 then clearRearAlerts(); return end
+        forward = forward.Unit
+        local right = Vector3.new(-forward.Z, 0, forward.X)
+        local groups = {{count = 0, nearest = math.huge}, {count = 0, nearest = math.huge}, {count = 0, nearest = math.huge}}
+        local seen = {}
+        local range = math.min(ranges[rangeIndex], 75)
+        for entity in pairs(humanoids) do
+            local model, part, distance = mobInfo(entity, character, root, settings.rearMode)
+            if model and distance <= range and not seen[model] then
+                seen[model] = true
+                local delta = part.Position - root.Position
+                local back = -delta:Dot(forward)
+                if back > 0 then
+                    local side = delta:Dot(right)
+                    local sector = side < -back * 0.58 and 1 or side > back * 0.58 and 3 or 2
+                    local group = groups[sector]
+                    group.count += 1
+                    group.nearest = math.min(group.nearest, distance)
+                end
+            end
+        end
+        for i, indicator in ipairs(indicators) do
+            local group = groups[i]
+            indicator.panel.Visible = group.count > 0
+            if group.count > 0 then
+                local distance = group.nearest
+                indicator.arrow.TextColor3 = distance <= 20 and Color3.fromRGB(255, 75, 75)
+                    or distance <= 40 and Color3.fromRGB(255, 145, 55) or Color3.fromRGB(255, 216, 85)
+                indicator.detail.Text = group.count == 1 and string.format("%.0f st", distance)
+                    or string.format("%d | %.0f st", group.count, distance)
+            end
+        end
+    end))
 end
 
 local function pauseAim()
@@ -1629,6 +1758,7 @@ table.insert(connections, player.CharacterRemoving:Connect(function(character)
     removingCharacter = character
     restoreSpeed()
     if clearHeadExpansion then clearHeadExpansion() end
+    if clearRearAlerts then clearRearAlerts() end
     if speedBonus > 0 then showSpeed(nil) end
     pauseAim()
     clearEsp()
@@ -1784,7 +1914,7 @@ do
 
     local function setScale(value)
         local multiplier = math.round(math.clamp(value, 1, 4) * 4) / 4
-        local wasActive = enabled or espEnabled or expansionOn
+        local wasActive = enabled or espEnabled or expansionOn or rearEnabled
         if multiplier == settings.headScale and expansionOn == (multiplier > 1) then
             paintSlider()
             return
@@ -2111,13 +2241,14 @@ end))
 -- Missing/dead characters pause targeting, never overwrite selected modes.
 aimModeIndex = table.find(AIM_MODES, settings.aimMode) or 1
 setEnabled(aimModeIndex ~= 1)
-local wasActiveAtRestore = enabled or espEnabled or expansionOn
+local wasActiveAtRestore = enabled or espEnabled or expansionOn or rearEnabled
 espModeIndex = table.find(ESP_MODES, settings.espMode) or 1
 espEnabled = espModeIndex ~= 1
 espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
 espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
 syncIndex(wasActiveAtRestore)
 restoreExpansionPreference()
+restoreRearPreference()
 applySpeed(currentHumanoid())
 saveSettings()
 
@@ -2196,6 +2327,7 @@ gui.Destroying:Connect(function()
     restoreSpeed()
     if clearHeadExpansion then clearHeadExpansion() end
     expansionOn = false
+    rearEnabled = false
     enabled = false
     espEnabled = false
     clearEsp()
@@ -2214,6 +2346,7 @@ gui.Destroying:Connect(function()
     table.clear(aimMotion.touches)
     aimMotion.view, aimMotion.camera, aimMotion.character, aimMotion.sampleRoot = nil, nil, nil, nil
     fovGui:Destroy()
+    if rearGui then rearGui:Destroy() end
     table.clear(headCache)
     table.clear(anchorCache)
     table.clear(animationControllers)
