@@ -1,5 +1,5 @@
--- GYAT HUB v0.89 | Rear alert line of sight
-local VERSION = "0.89"
+-- GYAT HUB v0.90 | Selective NPC collision bypass
+local VERSION = "0.90"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -37,6 +37,8 @@ local expansionOn = false
 local restoreExpansionPreference, clearHeadExpansion
 local rearEnabled = false
 local rearGui, restoreRearPreference, clearRearAlerts
+local npcClipEnabled = false
+local restoreNpcClipPreference, clearNpcClip
 
 -- Store only validated UI preferences, never live targets or avatar properties.
 -- File APIs are optional (executor-dependent); PlayerGui holds a session fallback.
@@ -45,7 +47,7 @@ local SETTINGS_ATTRIBUTE = "GyatHubSettingsV1"
 local settings = {
     schema = 1, range = 150, aimMode = "OFF", espMode = "OFF",
     speedMode = "Motion", speedBonus = 0, padCenter = false, minimized = false,
-    headScale = 1, headMode = "Mobs", rearMode = "OFF"
+    headScale = 1, headMode = "Mobs", rearMode = "OFF", npcClip = false
 }
 local function finiteNumber(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -68,6 +70,7 @@ local function loadSettings()
     if table.find(AIM_MODES, saved.aimMode) then settings.aimMode = saved.aimMode end
     if table.find(ESP_MODES, saved.espMode) then settings.espMode = saved.espMode end
     if table.find(ESP_MODES, saved.rearMode) then settings.rearMode = saved.rearMode end
+    if type(saved.npcClip) == "boolean" then settings.npcClip = saved.npcClip end
     if saved.speedMode == "Motion" or saved.speedMode == "WalkSpeed" then settings.speedMode = saved.speedMode end
     if finiteNumber(saved.speedBonus) then
         settings.speedBonus = math.round(math.clamp(saved.speedBonus, 0, 80) / 8) * 8
@@ -193,7 +196,10 @@ title.Parent = frame
 local minimize = button("-", 138, 4, 22, 22)
 local close = button("X", 164, 4, 22, 22)
 local toggle = button("Aimbot: OFF", 6, 32, 178, 28)
-local espButton = button("ESP: OFF", 6, 64, 178, 26)
+local espButton = button("ESP: OFF", 6, 64, 86, 26)
+espButton.TextSize = 11
+local npcClipButton = button("NPC Clip: OFF", 96, 64, 88, 26)
+npcClipButton.TextSize = 10
 local rangeButton = button(string.format("Range: %d studs", ranges[rangeIndex]), 6, 94, 178, 26)
 local speedMinus = button("-", 6, 124, 32, 26)
 local speedReset = button("Speed: Normal", 42, 124, 106, 26)
@@ -224,7 +230,7 @@ status.Text = "Aim OFF | Ready"
 status.Parent = frame
 
 local minimized = settings.minimized
-local body = {toggle, espButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, update, status}
+local body = {toggle, espButton, npcClipButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton, padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, update, status}
 if minimized then
     for _, item in ipairs(body) do item.Visible = false end
     frame.Size = UDim2.fromOffset(WIDTH, HEADER)
@@ -1508,7 +1514,7 @@ local function reconcileEntities()
     nextProxyScan = 0
 end
 local function syncIndex(wasActive)
-    local active = enabled or espEnabled or expansionOn or rearEnabled
+    local active = enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled
     if active and not wasActive then
         reconcileEntities()
         refreshProxyOwners()
@@ -1528,7 +1534,7 @@ local function syncIndex(wasActive)
     end
 end
 table.insert(connections, workspace.DescendantAdded:Connect(function(object)
-    if enabled or espEnabled or expansionOn or rearEnabled then register(object) end
+    if enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled then register(object) end
 end))
 table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     if object:IsA("BillboardGui") then indexedBillboards[object] = nil end
@@ -1545,13 +1551,13 @@ table.insert(connections, workspace.DescendantRemoving:Connect(function(object)
     end
 end))
 table.insert(connections, RunService.Heartbeat:Connect(function()
-    if alive and (enabled or espEnabled or expansionOn or rearEnabled) and os.clock() >= nextEntityReconcile then
+    if alive and (enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled) and os.clock() >= nextEntityReconcile then
         reconcileEntities()
     end
 end))
 
 local function setEnabled(value)
-    local wasActive = enabled or espEnabled or expansionOn or rearEnabled
+    local wasActive = enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled
     enabled = value
     if not enabled then
         aimModeIndex = 1
@@ -1575,7 +1581,7 @@ toggle.Activated:Connect(function()
     setEnabled(aimModeIndex ~= 1)
 end)
 espButton.Activated:Connect(function()
-    local wasActive = enabled or espEnabled or expansionOn or rearEnabled
+    local wasActive = enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled
     espModeIndex = espModeIndex % #ESP_MODES + 1
     settings.espMode = ESP_MODES[espModeIndex]
     saveSettings()
@@ -1600,6 +1606,174 @@ local function currentAimRig()
     local ownHumanoid = rigHumanoid(character)
     if not root or not root:IsA("BasePart") or not entityAlive(ownHumanoid or character, character) then return end
     return character, root
+end
+
+-- Selective local collision constraints. Only local-rig/NPC part pairs
+-- are affected; walls, floors, other players and NPC/world collisions
+-- retain their original collision properties.
+do
+    local container, activeRig
+    local pairsByLocal = {}
+    local nextClip = 0
+    local MAX_PAIRS, MAX_NPCS, MAX_PARTS, CLIP_RANGE = 384, 16, 12, 24
+
+    local leftover = workspace:FindFirstChild("GyatLocalNpcClip")
+    if leftover and leftover:IsA("Folder") and leftover:GetAttribute("GyatNpcClip") == true then
+        leftover:Destroy()
+    end
+
+    clearNpcClip = function()
+        if container then container:Destroy(); container = nil end
+        table.clear(pairsByLocal)
+        activeRig = nil
+        nextClip = 0
+        if alive then
+            npcClipButton.Text = npcClipEnabled and "NPC Clip: ON" or "NPC Clip: OFF"
+        end
+    end
+
+    local function collectParts(model, origin)
+        local parts = {}
+        for _, part in ipairs(model:GetDescendants()) do
+            if part:IsA("BasePart") and part.CanCollide then
+                local node, belongs = part.Parent, true
+                while node and node ~= model do
+                    if node:IsA("Accessory") or node:IsA("Tool")
+                        or (node:IsA("Model") and (Players:GetPlayerFromCharacter(node)
+                            or proxyOwners[node] or proxyAmbiguous[node] or humanoids[node])) then
+                        belongs = false
+                        break
+                    end
+                    node = node.Parent
+                end
+                if belongs and node == model then
+                    table.insert(parts, {part = part, distance = (part.Position - origin).Magnitude})
+                end
+            end
+        end
+        table.sort(parts, function(a, b) return a.distance < b.distance end)
+        return parts
+    end
+
+    local function setNpcClip(value)
+        local wasActive = enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled
+        npcClipEnabled = value == true
+        settings.npcClip = npcClipEnabled
+        clearNpcClip()
+        npcClipButton.Text = npcClipEnabled and "NPC Clip: ON" or "NPC Clip: OFF"
+        npcClipButton.BackgroundColor3 = npcClipEnabled and Color3.fromRGB(30, 116, 63) or Color3.fromRGB(49, 51, 61)
+        syncIndex(wasActive)
+    end
+    restoreNpcClipPreference = function() setNpcClip(settings.npcClip) end
+    npcClipButton.Activated:Connect(function()
+        if not alive then return end
+        setNpcClip(not npcClipEnabled)
+        saveSettings()
+    end)
+
+    table.insert(connections, RunService.Heartbeat:Connect(function()
+        if not alive or not npcClipEnabled or os.clock() < nextClip then return end
+        nextClip = os.clock() + 0.1
+        local character, root = currentAimRig()
+        if not character then clearNpcClip(); nextClip = os.clock() + 0.1; return end
+        if activeRig ~= character then
+            clearNpcClip()
+            activeRig = character
+            nextClip = os.clock() + 0.1
+        end
+
+        local localParts = collectParts(character, root.Position)
+        local nearby, seen = {}, {}
+        if #localParts > 0 then
+            for entity in pairs(humanoids) do
+                local model, _, distance, owner = mobInfo(entity, character, root, "Mobs")
+                if model and not owner and distance <= CLIP_RANGE and not seen[model] then
+                    seen[model] = true
+                    table.insert(nearby, {model = model, distance = distance})
+                end
+            end
+            table.sort(nearby, function(a, b) return a.distance < b.distance end)
+        end
+        local desired, pairCount = {}, 0
+        for i = 1, math.min(MAX_NPCS, #nearby) do
+            if pairCount >= MAX_PAIRS then break end
+            local item = nearby[i]
+            local npcParts = collectParts(item.model, root.Position)
+            for j = 1, math.min(MAX_PARTS, #npcParts) do
+                if pairCount >= MAX_PAIRS then break end
+                local npcPart = npcParts[j].part
+                for k = 1, math.min(MAX_PARTS, #localParts) do
+                    if pairCount >= MAX_PAIRS then break end
+                    local ownPart = localParts[k].part
+                    if ownPart ~= npcPart then
+                        local list = desired[ownPart] or {}
+                        desired[ownPart] = list
+                        if not list[npcPart] then
+                            list[npcPart] = item.model
+                            pairCount += 1
+                        end
+                    end
+                end
+            end
+        end
+        for ownPart, list in pairs(pairsByLocal) do
+            for npcPart, constraint in pairs(list) do
+                if not (desired[ownPart] and desired[ownPart][npcPart])
+                    or not constraint.Parent then
+                    constraint:Destroy()
+                    list[npcPart] = nil
+                end
+            end
+            if next(list) == nil then pairsByLocal[ownPart] = nil end
+        end
+        if pairCount == 0 then
+            if container then container:Destroy(); container = nil end
+            npcClipButton.Text = "NPC Clip: ON"
+            return
+        end
+        if not container or container.Parent ~= workspace then
+            if container then container:Destroy() end
+            table.clear(pairsByLocal)
+            container = Instance.new("Folder")
+            container.Name = "GyatLocalNpcClip"
+            container:SetAttribute("GyatNpcClip", true)
+            container.Parent = workspace
+        end
+
+        local applied, failed = {}, false
+        for ownPart, list in pairs(desired) do
+            local existing = pairsByLocal[ownPart] or {}
+            pairsByLocal[ownPart] = existing
+            for npcPart, model in pairs(list) do
+                local constraint = existing[npcPart]
+                if not constraint then
+                    local created
+                    local ok = pcall(function()
+                        created = Instance.new("NoCollisionConstraint")
+                        created.Name = "GyatNpcPair"
+                        created.Part0 = ownPart
+                        created.Part1 = npcPart
+                        created.Enabled = true
+                        created.Parent = container
+                    end)
+                    if ok then
+                        constraint = created
+                        existing[npcPart] = created
+                    else
+                        if created then created:Destroy() end
+                        failed = true
+                    end
+                end
+                if constraint and constraint.Parent then applied[model] = true end
+            end
+        end
+        local count = 0
+        for _ in pairs(applied) do count += 1 end
+        -- Count of NPCs with local constraint pairs, not proof that the
+        -- game's authoritative movement/damage controller respects them.
+        npcClipButton.Text = count > 0 and string.format("Clip: %d NPC", count)
+            or failed and "Clip error" or "NPC Clip: ON"
+    end))
 end
 
 -- Directional warning overlay. Shared actor recognition, independent mode,
@@ -1681,7 +1855,7 @@ do
     end
 
     local function setRearMode(mode)
-        local wasActive = enabled or espEnabled or expansionOn or rearEnabled
+        local wasActive = enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled
         settings.rearMode = mode
         rearEnabled = mode ~= "OFF"
         rearButton.Text = "Atrás: " .. (modeNames[mode] or "OFF")
@@ -1840,6 +2014,7 @@ table.insert(connections, player.CharacterRemoving:Connect(function(character)
     restoreSpeed()
     if clearHeadExpansion then clearHeadExpansion() end
     if clearRearAlerts then clearRearAlerts() end
+    if clearNpcClip then clearNpcClip() end
     if speedBonus > 0 then showSpeed(nil) end
     pauseAim()
     clearEsp()
@@ -1995,7 +2170,7 @@ do
 
     local function setScale(value)
         local multiplier = math.round(math.clamp(value, 1, 4) * 4) / 4
-        local wasActive = enabled or espEnabled or expansionOn or rearEnabled
+        local wasActive = enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled
         if multiplier == settings.headScale and expansionOn == (multiplier > 1) then
             paintSlider()
             return
@@ -2322,7 +2497,7 @@ end))
 -- Missing/dead characters pause targeting, never overwrite selected modes.
 aimModeIndex = table.find(AIM_MODES, settings.aimMode) or 1
 setEnabled(aimModeIndex ~= 1)
-local wasActiveAtRestore = enabled or espEnabled or expansionOn or rearEnabled
+local wasActiveAtRestore = enabled or espEnabled or expansionOn or rearEnabled or npcClipEnabled
 espModeIndex = table.find(ESP_MODES, settings.espMode) or 1
 espEnabled = espModeIndex ~= 1
 espButton.Text = "ESP: " .. ESP_MODES[espModeIndex]
@@ -2330,6 +2505,7 @@ espButton.BackgroundColor3 = espEnabled and Color3.fromRGB(30, 116, 63) or Color
 syncIndex(wasActiveAtRestore)
 restoreExpansionPreference()
 restoreRearPreference()
+restoreNpcClipPreference()
 applySpeed(currentHumanoid())
 saveSettings()
 
@@ -2407,8 +2583,10 @@ gui.Destroying:Connect(function()
     releasePadCenter()
     restoreSpeed()
     if clearHeadExpansion then clearHeadExpansion() end
+    if clearNpcClip then clearNpcClip() end
     expansionOn = false
     rearEnabled = false
+    npcClipEnabled = false
     enabled = false
     espEnabled = false
     clearEsp()
