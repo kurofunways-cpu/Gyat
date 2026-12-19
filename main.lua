@@ -1,5 +1,5 @@
--- GYAT HUB v0.88 | Dynamic directional rear indicators
-local VERSION = "0.88"
+-- GYAT HUB v0.89 | Rear alert line of sight
+local VERSION = "0.89"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -1663,6 +1663,14 @@ do
         indicators[i] = {panel = panel, arrow = arrow, detail = detail, outline = outline, scale = scale}
     end
     local nextRear = 0
+    local rearRay = RaycastParams.new()
+    rearRay.FilterType = Enum.RaycastFilterType.Exclude
+    local function clearPath(origin, point, model)
+        local direction = point - origin
+        if direction.Magnitude < 0.1 then return true end
+        local hit = workspace:Raycast(origin, direction, rearRay)
+        return not hit or hit.Instance:IsDescendantOf(model)
+    end
     clearRearAlerts = function()
         for _, indicator in ipairs(indicators) do
             indicator.panel.Visible = false
@@ -1715,13 +1723,29 @@ do
         local groups = {{count = 0, nearest = math.huge}, {count = 0, nearest = math.huge}, {count = 0, nearest = math.huge}}
         local seen = {}
         local range = math.min(ranges[rangeIndex], 75)
+        -- Rear threats are outside the camera view, so test sight from
+        -- the player's head/root instead of a third-person camera offset.
+        local nativeCharacter = player.Character
+        rearRay.FilterDescendantsInstances = nativeCharacter and nativeCharacter ~= character
+            and {character, nativeCharacter} or {character}
+        local origin = headPoint(character, false) or root.Position
         for entity in pairs(humanoids) do
-            local model, part, distance = mobInfo(entity, character, root, settings.rearMode)
+            local model, part, distance, owner = mobInfo(entity, character, root, settings.rearMode)
             if model and distance <= range and not seen[model] then
                 seen[model] = true
                 local delta = part.Position - root.Position
                 local back = -delta:Dot(forward)
+                local visible = false
                 if back > 0 then
+                    visible = clearPath(origin, part.Position, model)
+                    if not visible then
+                        -- A partially exposed head is sufficient, but a
+                        -- completely obstructed actor must not contribute.
+                        local head = headPoint(model, owner == nil)
+                        if head then visible = clearPath(origin, head, model) end
+                    end
+                end
+                if back > 0 and visible then
                     local side = delta:Dot(right)
                     local sector = side < -back * 0.58 and 1 or side > back * 0.58 and 3 or 2
                     local group = groups[sector]
