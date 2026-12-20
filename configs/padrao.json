@@ -3,7 +3,6 @@
   "espMode": "OFF",
   "headMode": "Mobs",
   "headScale": 1,
-  "jumpPlatform": false,
   "layout": {
     "active": 1,
     "items": {
@@ -13,7 +12,6 @@
       "head": 1,
       "npcClip": 2,
       "pad": 3,
-      "platform": 2,
       "range": 1,
       "rear": 1,
       "speed": 2,
@@ -34,7 +32,6 @@
       "speed",
       "speedMode",
       "npcClip",
-      "platform",
       "pad",
       "flip",
       "update"

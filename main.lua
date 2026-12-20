@@ -1,5 +1,5 @@
--- GYAT HUB v0.93 | Tabbed HUD, scroll controls and editable order
-local VERSION = "0.93"
+-- GYAT HUB v0.94 | Removed jump platform
+local VERSION = "0.94"
 local UPDATE_URL = "https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -47,7 +47,7 @@ local SETTINGS_ATTRIBUTE = "GyatHubSettingsV1"
 local settings = {
     schema = 1, range = 150, aimMode = "OFF", espMode = "OFF",
     speedMode = "Motion", speedBonus = 0, padCenter = false, minimized = false,
-    headScale = 1, headMode = "Mobs", rearMode = "OFF", npcClip = false, jumpPlatform = false
+    headScale = 1, headMode = "Mobs", rearMode = "OFF", npcClip = false
 }
 local function finiteNumber(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
@@ -72,7 +72,6 @@ local function loadSettings()
     if table.find(ESP_MODES, saved.espMode) then settings.espMode = saved.espMode end
     if table.find(ESP_MODES, saved.rearMode) then settings.rearMode = saved.rearMode end
     if type(saved.npcClip) == "boolean" then settings.npcClip = saved.npcClip end
-    if type(saved.jumpPlatform) == "boolean" then settings.jumpPlatform = saved.jumpPlatform end
     if saved.speedMode == "Motion" or saved.speedMode == "WalkSpeed" then settings.speedMode = saved.speedMode end
     if finiteNumber(saved.speedBonus) then
         settings.speedBonus = math.round(math.clamp(saved.speedBonus, 0, 80) / 8) * 8
@@ -178,7 +177,7 @@ local minimized = settings.minimized
 local padCenterEnabled = settings.padCenter
 local close, status
 local toggle, espButton, npcClipButton, rangeButton, speedMinus, speedReset, speedPlus, speedModeButton
-local padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, jumpPlatformButton, update
+local padCenterButton, flipScreenButton, rearButton, headModeButton, headSlider, update
 
 -- Navigation and editing only change the presentation of existing controls.
 do
@@ -292,7 +291,6 @@ do
     headSlider = control("")
     headSlider.AutoButtonColor = false
     headSlider.Active = true
-    jumpPlatformButton = control("Plataforma: OFF")
     update = control("Update Script")
     update.TextWrapped = true
 
@@ -306,7 +304,6 @@ do
         {id = "speed", label = "Velocidade", home = 2, controls = {speedMinus, speedReset, speedPlus}},
         {id = "speedMode", label = "Modo de velocidade", home = 2, controls = {speedModeButton}},
         {id = "npcClip", label = "NPC Clip", home = 2, controls = {npcClipButton}},
-        {id = "platform", label = "Plataforma", home = 2, controls = {jumpPlatformButton}},
         {id = "pad", label = "Pad Center", home = 3, controls = {padCenterButton}},
         {id = "flip", label = "Inverter tela", home = 3, controls = {flipScreenButton}},
         {id = "update", label = "Update Script", home = 3, controls = {update}},
@@ -790,7 +787,7 @@ do
     local function drawGitHub()
         local snapshot = {}
         for _, key in ipairs({"schema", "layout", "aimMode", "espMode", "range", "rearMode",
-            "speedMode", "speedBonus", "padCenter", "headScale", "headMode", "npcClip", "jumpPlatform"}) do
+            "speedMode", "speedBonus", "padCenter", "headScale", "headMode", "npcClip"}) do
             snapshot[key] = settings[key]
         end
         local raw = HttpService:JSONEncode(snapshot)
@@ -3096,7 +3093,7 @@ flipScreenButton.Activated:Connect(function()
     end
 end)
 
--- Both the landing pad and the ground check use the standing height of the rig.
+-- The ground check uses the standing height of the rig.
 local function rootToFeet(character, root, humanoid)
     local height = root.Size.Y * 0.5 + humanoid.HipHeight
     if humanoid.RigType == Enum.HumanoidRigType.R6 then
@@ -3104,76 +3101,6 @@ local function rootToFeet(character, root, humanoid)
         height = height + (leg and leg:IsA("BasePart") and leg.Size.Y or 2)
     end
     return height
-end
-
--- Arm only on a real jump. At the apex, place one fixed support for landing.
-do
-    local owner, platform
-    local rising = false
-
-    local function clearPlatform()
-        owner, rising = nil, false
-        if platform then
-            platform:Destroy()
-            platform = nil
-        end
-    end
-
-    local function showPreference()
-        jumpPlatformButton.Text = settings.jumpPlatform and "Plataforma: ON" or "Plataforma: OFF"
-        jumpPlatformButton.BackgroundColor3 = settings.jumpPlatform and Color3.fromRGB(23, 55, 55) or Color3.fromRGB(29, 38, 53)
-    end
-    showPreference()
-    jumpPlatformButton.Activated:Connect(function()
-        if not alive then return end
-        settings.jumpPlatform = not settings.jumpPlatform
-        if not settings.jumpPlatform then clearPlatform() end
-        showPreference()
-        saveSettings()
-    end)
-    gui.Destroying:Connect(clearPlatform)
-    table.insert(connections, player.CharacterRemoving:Connect(clearPlatform))
-
-    table.insert(connections, RunService.PostSimulation:Connect(function()
-        if not alive or not settings.jumpPlatform then return end
-        local humanoid = currentHumanoid()
-        if owner ~= humanoid then
-            clearPlatform()
-            owner = humanoid
-        end
-        if not humanoid then return end
-        local character = humanoid.Parent
-        local root = character:FindFirstChild("HumanoidRootPart")
-        local state = humanoid:GetState()
-        if root.Anchored or humanoid.SeatPart or humanoid.PlatformStand
-            or (state ~= Enum.HumanoidStateType.Jumping and state ~= Enum.HumanoidStateType.Freefall) then
-            rising = false
-            return
-        end
-        if root.AssemblyLinearVelocity.Y > 0 then
-            if state == Enum.HumanoidStateType.Jumping then rising = true end
-            return
-        end
-        if not rising then return end
-        rising = false
-        if humanoid.FloorMaterial ~= Enum.Material.Air then return end
-
-        local position = root.Position
-        local top = position.Y - rootToFeet(character, root, humanoid) - 0.1
-        if not platform or not platform.Parent then
-            platform = Instance.new("Part")
-            platform.Name = "GyatJumpPlatform"
-            platform.Size = Vector3.new(8, 0.5, 8)
-            platform.Anchored = true
-            platform.CanCollide = true
-            platform.CanTouch = false
-            platform.CastShadow = false
-            platform.Color = Color3.fromRGB(72, 196, 235)
-            platform.Transparency = 0.45
-        end
-        platform.Position = Vector3.new(position.X, top - platform.Size.Y * 0.5, position.Z)
-        if not platform.Parent then platform.Parent = workspace end
-    end))
 end
 
 -- Always-on Anti-Fall: brake rapid descent just before predicted ground contact.
