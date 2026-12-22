@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.2
-local VERSAO = "1.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.3
+local VERSAO = "1.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1767,6 +1767,98 @@ local function dentroDeOutro(modelo)
 	return false
 end
 
+-- Alguns jogos escondem o personagem normal do player e usam outro corpo no lugar.
+-- Esse corpo (e bicho ou objeto que pertence a um player) não é NPC.
+local corpoDePlayer
+do
+	local CAMPOS_DE_DONO = {
+		"UserId", "PlayerId", "PlayerUserId", "OwnerUserId", "OwnerId", "CharacterOwnerUserId",
+		"Player", "PlayerName", "Username", "Owner", "OwnerName", "Controller", "ControlledBy",
+	}
+	local PASTAS_DE_PLAYER = { players = true, playercharacters = true, playermodels = true, jogadores = true }
+
+	-- O valor aponta para algum player do servidor?
+	local function apontaParaPlayer(valor)
+		if typeof(valor) == "Instance" then
+			return valor:IsA("Player") or Players:GetPlayerFromCharacter(valor) ~= nil
+		end
+		for _, outro in ipairs(Players:GetPlayers()) do
+			if valor == outro.UserId or valor == tostring(outro.UserId) or valor == outro.Name then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function temVinculo(modelo, humanoide)
+		if Players:GetPlayerFromCharacter(modelo) then
+			return true
+		end
+		for _, campo in ipairs(CAMPOS_DE_DONO) do
+			local atributo = modelo:GetAttribute(campo)
+			if atributo ~= nil and apontaParaPlayer(atributo) then
+				return true
+			end
+			local objeto = modelo:FindFirstChild(campo)
+			if objeto and objeto:IsA("ValueBase") and apontaParaPlayer(objeto.Value) then
+				return true
+			end
+		end
+
+		for _, outro in ipairs(Players:GetPlayers()) do
+			-- nome do player no modelo ("kylo", "kylo_Body") ou no nome que aparece em cima dele
+			if modelo.Name == outro.Name or modelo.Name == tostring(outro.UserId)
+				or (#outro.Name >= 5 and modelo.Name:find(outro.Name, 1, true)) then
+				return true
+			end
+			local apelido = outro.DisplayName
+			if not PISTAS[soLetras(apelido)]
+				and (modelo.Name == apelido or (humanoide and humanoide.DisplayName == apelido)) then
+				return true
+			end
+			-- o player guarda uma referência ao corpo que está usando
+			for _, item in ipairs(outro:GetChildren()) do
+				if item:IsA("ObjectValue") and item.Value
+					and (item.Value == modelo or item.Value:IsDescendantOf(modelo)) then
+					return true
+				end
+			end
+		end
+
+		-- pasta com o nome do player ou pasta só de players
+		local acima = modelo.Parent
+		while acima and acima ~= workspace do
+			if PASTAS_DE_PLAYER[soLetras(acima.Name)] or Players:FindFirstChild(acima.Name) then
+				return true
+			end
+			acima = acima.Parent
+		end
+		return false
+	end
+
+	-- Corpo que anda exatamente junto com um player é dele, mesmo sem nenhum nome ligando os dois
+	local function grudadoEmPlayer(raiz)
+		for _, outro in ipairs(Players:GetPlayers()) do
+			local corpo = outro.Character
+			local raizDele = corpo and corpo:FindFirstChild("HumanoidRootPart")
+			if raizDele and (raizDele.Position - raiz.Position).Magnitude < 1.5 then
+				return true
+			end
+		end
+		return false
+	end
+
+	-- Devolve se é de player e se ainda está em dúvida. Confere cada modelo 1 vez por segundo.
+	corpoDePlayer = function(modelo, info)
+		if os.clock() >= (info.conferirEm or 0) then
+			info.conferirEm = os.clock() + 1
+			info.vinculo = temVinculo(modelo, info.humanoide)
+			info.grudado = info.raiz and grudadoEmPlayer(info.raiz) and (info.grudado or 0) + 1 or 0
+		end
+		return info.vinculo or info.grudado >= 3, info.grudado > 0
+	end
+end
+
 -- Devolve os NPCs vivos mais próximos, até o limite
 local function npcsProximos(origem, camera, limite)
 	local lista = {}
@@ -1781,11 +1873,13 @@ local function npcsProximos(origem, camera, limite)
 			local distancia = info.raiz and (info.raiz.Position - origem).Magnitude
 			if distancia and distancia <= cfg.espAlcance and not dentroDeOutro(modelo) then
 				local vida, vidaMax = vidaDoNpc(modelo, humanoide)
-				if not vida or vida > 0 then
+				local dePlayer, duvida = corpoDePlayer(modelo, info)
+				if not dePlayer and (not vida or vida > 0) then
 					table.insert(lista, {
 						personagem = modelo,
 						nome = humanoide and humanoide.DisplayName ~= "" and humanoide.DisplayName or modelo.Name,
 						npc = true,
+						duvida = duvida, -- a câmera não trava enquanto não tiver certeza
 						humanoide = humanoide,
 						raiz = info.raiz,
 						vida = vida,
@@ -1955,6 +2049,10 @@ local function aindaSegue(camera, origem)
 	if vida and vida <= 0 then
 		return false
 	end
+	local info = npcs[seguindo.modelo]
+	if not info or corpoDePlayer(seguindo.modelo, info) then
+		return false -- era o corpo de um player
+	end
 	if tampado(camera, seguindo.modelo, pontoDaMira(seguindo.mira)) then
 		seguindo.tampadoDesde = seguindo.tampadoDesde or os.clock()
 		return os.clock() - seguindo.tampadoDesde < 1
@@ -1992,7 +2090,7 @@ local function atualizarAlvoDaCamera()
 		if corpoNoCirculo(camera, alvo.raiz, centroX, centroY, cfg.tamanho / 2) then
 			if alvo.personagem == solto then
 				soltoNoCirculo = true
-			else
+			elseif not alvo.duvida then
 				-- com vários no círculo, vale o mais perto do centro
 				local mira = acharMira(alvo.personagem, alvo.raiz)
 				local cabeca = pontoDaMira(mira)
