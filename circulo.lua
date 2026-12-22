@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.1
-local VERSAO = "1.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.2
+local VERSAO = "1.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -20,6 +20,7 @@ local PADRAO = {
 	pularNoCirculo = false,     -- aba Extra
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
+	esconderDelta = false,      -- aba Extra
 	cameraSegue = false,        -- aba 🔥
 	cameraVelocidade = 8,       -- aba 🔥
 }
@@ -506,7 +507,7 @@ end
 
 local DE_OUTRAS_ABAS = {
 	pularNoCirculo = true, pularSentado = true, vidaMinimizado = true,
-	cameraSegue = true, cameraVelocidade = true,
+	cameraSegue = true, cameraVelocidade = true, esconderDelta = true,
 }
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
@@ -634,6 +635,17 @@ adicionarBotao(abaExtra, "Vida errada? Trocar a fonte", function()
 	vidaHud.trocarFonte()
 end)
 vidaHud.status = texto(novaLinha(abaExtra, 48), "", {
+	TextColor3 = COR_TEXTO_FRACO,
+	TextSize = 12,
+})
+
+local bolinhaDelta = {} -- preenchido na seção BOLINHA DO DELTA
+adicionarSecao(abaExtra, "DELTA")
+adicionarOpcao(abaExtra, "Esconder a bolinha do Delta", "esconderDelta")
+adicionarBotao(abaExtra, "Escondeu outra coisa? Tentar outra", function()
+	bolinhaDelta.tentarOutra()
+end)
+bolinhaDelta.status = texto(novaLinha(abaExtra, 36), "", {
 	TextColor3 = COR_TEXTO_FRACO,
 	TextSize = 12,
 })
@@ -2436,6 +2448,250 @@ do
 	end
 end
 
+---------------------------------------------------------------- BOLINHA DO DELTA
+
+-- Só deixa a bolinha transparente: tocar no lugar dela continua abrindo o Delta.
+-- Desligar a opção ou fechar o menu devolve o visual original.
+do
+	local PONTOS_MINIMOS = 70 -- só esconde sozinho se tiver nome de Delta ou estiver no lugar de costume
+	local DO_ROBLOX = { -- telas do próprio Roblox
+		"roblox", "topbar", "playerlist", "chat", "purchase", "devconsole", "headset", "inspect", "emote",
+		"controller", "chrome", "selfie", "capture", "call", "contact", "toast", "teleport", "ingamemenu",
+		"screenshot", "foundation", "intervention", "touch",
+	}
+
+	local alvo = nil
+	local guardados = {} -- [objeto] = { [propriedade] = valor original }
+	local opcoes = {} -- { item, pontos }, da mais provável para a menos
+	local recusadas = {} -- [item] = true
+	local procurando, proximaBusca, tentativas = false, 0, 0
+
+	local function propriedadesDe(objeto)
+		local lista = {}
+		if objeto:IsA("GuiObject") then
+			table.insert(lista, "BackgroundTransparency")
+		end
+		if objeto:IsA("ImageLabel") or objeto:IsA("ImageButton") or objeto:IsA("ViewportFrame") then
+			table.insert(lista, "ImageTransparency")
+		elseif objeto:IsA("TextLabel") or objeto:IsA("TextButton") or objeto:IsA("TextBox") then
+			table.insert(lista, "TextTransparency")
+			table.insert(lista, "TextStrokeTransparency")
+		elseif objeto:IsA("UIStroke") then
+			table.insert(lista, "Transparency")
+		end
+		return lista
+	end
+
+	local function apagarVisual()
+		local objetos = alvo:GetDescendants()
+		table.insert(objetos, alvo)
+		for _, objeto in ipairs(objetos) do
+			for _, propriedade in ipairs(propriedadesDe(objeto)) do
+				if objeto[propriedade] ~= 1 then
+					local original = guardados[objeto] or {}
+					guardados[objeto] = original
+					if original[propriedade] == nil then
+						original[propriedade] = objeto[propriedade]
+					end
+					objeto[propriedade] = 1
+				end
+			end
+		end
+	end
+
+	function bolinhaDelta.restaurar()
+		for objeto, originais in pairs(guardados) do
+			for propriedade, valor in pairs(originais) do
+				pcall(function()
+					objeto[propriedade] = valor
+				end)
+			end
+		end
+		guardados = {}
+		alvo = nil
+	end
+
+	local function quadrado(tamanho)
+		return tamanho.X >= 24 and tamanho.X <= 130 and tamanho.Y >= tamanho.X * 0.8 and tamanho.Y <= tamanho.X * 1.25
+	end
+
+	local function redondo(item)
+		local canto = item:FindFirstChildOfClass("UICorner")
+		if not canto then
+			return false
+		end
+		local raio = canto.CornerRadius
+		return raio.Scale * item.AbsoluteSize.X + raio.Offset >= item.AbsoluteSize.X * 0.4
+	end
+
+	local function visivel(item, tela)
+		if not tela.Enabled then
+			return false
+		end
+		local atual = item
+		while atual and atual ~= tela do
+			if atual:IsA("GuiObject") and not atual.Visible then
+				return false
+			end
+			atual = atual.Parent
+		end
+		return true
+	end
+
+	-- Devolve o desenho inteiro da bolinha e quantos pontos ele tem, ou nil
+	local function avaliar(item, raiz, areaDoExecutor)
+		if not (item:IsA("ImageButton") or item:IsA("ImageLabel") or item:IsA("TextButton")) or not quadrado(item.AbsoluteSize) then
+			return nil
+		end
+		local tela = item:FindFirstAncestorWhichIsA("LayerCollector")
+		if not tela or not tela:IsA("ScreenGui") or not visivel(item, tela) then
+			return nil
+		end
+
+		-- a imagem pode estar dentro de uma moldura redonda um pouco maior
+		local inteiro = item
+		while inteiro.Parent and inteiro.Parent:IsA("GuiObject") and quadrado(inteiro.Parent.AbsoluteSize)
+			and inteiro.Parent.AbsoluteSize.X <= item.AbsoluteSize.X * 1.6 do
+			inteiro = inteiro.Parent
+		end
+
+		local pontos = areaDoExecutor and 30 or 0
+		local temDelta, temRoblox = false, false
+		local atual, dentro = item, true
+		while atual and atual ~= game do
+			local nome = soLetras(atual.Name)
+			temDelta = temDelta or nome:find("delta", 1, true) ~= nil
+			-- a área do executor pode ficar guardada dentro de uma tela do Roblox: daí para cima não conta
+			dentro = dentro and not (areaDoExecutor and atual == raiz)
+			if dentro then
+				for _, palavra in ipairs(DO_ROBLOX) do
+					temRoblox = temRoblox or nome:find(palavra, 1, true) ~= nil
+				end
+			end
+			atual = atual.Parent
+		end
+		if temDelta then
+			pontos = pontos + 100
+		end
+		if temRoblox then
+			pontos = pontos - 60
+		end
+		if redondo(item) or redondo(inteiro) then
+			pontos = pontos + 20
+		end
+		if not item:IsA("TextButton") and item.Image ~= "" then
+			pontos = pontos + 10
+		end
+
+		-- lugar onde ela costuma começar: em cima, no meio
+		local camera = workspace.CurrentCamera
+		if camera then
+			local meio = inteiro.AbsolutePosition + inteiro.AbsoluteSize / 2
+			local medidas = camera.ViewportSize
+			if math.abs(meio.X - medidas.X / 2) < medidas.X * 0.08 and meio.Y < medidas.Y * 0.35 then
+				pontos = pontos + 40
+			end
+		end
+		return inteiro, pontos
+	end
+
+	local function procurar()
+		local core = game:GetService("CoreGui")
+		local raizes = { core }
+		if type(gethui) == "function" then
+			local certo, area = pcall(gethui)
+			if certo and typeof(area) == "Instance" and area ~= core then
+				table.insert(raizes, 1, area)
+			end
+		end
+
+		local melhores, vistos = {}, 0
+		for _, raiz in ipairs(raizes) do
+			for _, item in ipairs(raiz:GetDescendants()) do
+				local inteiro, pontos = avaliar(item, raiz, raiz ~= core)
+				if inteiro and pontos > (melhores[inteiro] or -math.huge) then
+					melhores[inteiro] = pontos
+				end
+				vistos = vistos + 1
+				if vistos % 400 == 0 then
+					task.wait() -- aos poucos, para não travar
+				end
+			end
+		end
+
+		local lista = {}
+		for item, pontos in pairs(melhores) do
+			if pontos >= 10 then
+				table.insert(lista, { item = item, pontos = pontos })
+			end
+		end
+		table.sort(lista, function(a, b)
+			return a.pontos > b.pontos
+		end)
+		opcoes = lista
+	end
+
+	local function proximaOpcao(minimo)
+		for _, opcao in ipairs(opcoes) do
+			if opcao.pontos >= minimo and not recusadas[opcao.item] and opcao.item:IsDescendantOf(game) then
+				return opcao.item
+			end
+		end
+		return nil
+	end
+
+	function bolinhaDelta.atualizar()
+		if not cfg.esconderDelta then
+			if alvo then
+				bolinhaDelta.restaurar()
+			end
+			tentativas, proximaBusca = 0, 0
+			bolinhaDelta.status.Text = "Bolinha: aparecendo"
+			return
+		end
+		if alvo and not alvo:IsDescendantOf(game) then
+			alvo, guardados = nil, {} -- o Delta recriou a bolinha
+			tentativas, proximaBusca = 0, 0
+		end
+		alvo = alvo or proximaOpcao(PONTOS_MINIMOS)
+		if alvo then
+			apagarVisual()
+			bolinhaDelta.status.Text = "Bolinha: escondida. Toque no lugar dela para abrir o Delta."
+			return
+		end
+
+		bolinhaDelta.status.Text = tentativas < 3 and "Bolinha: procurando..." or "Bolinha: não achei nesta tela"
+		if not procurando and os.clock() >= proximaBusca then
+			procurando = true
+			task.spawn(function()
+				local certo, erro = pcall(procurar)
+				if not certo then
+					warn("Círculo HUD: busca da bolinha: " .. tostring(erro))
+				end
+				procurando = false
+				tentativas = tentativas + 1
+				proximaBusca = os.clock() + (tentativas < 5 and 2 or 10)
+			end)
+		end
+	end
+
+	function bolinhaDelta.tentarOutra()
+		if not cfg.esconderDelta then
+			return
+		end
+		if alvo then
+			recusadas[alvo] = true
+			bolinhaDelta.restaurar()
+		end
+		alvo = proximaOpcao(10)
+		if not alvo then
+			recusadas = {} -- acabaram: começa de novo
+			tentativas, proximaBusca = 0, 0
+		end
+		bolinhaDelta.atualizar()
+	end
+end
+
 ---------------------------------------------------------------- LOOP
 
 local proximoEsp, proximaVida = 0, 0
@@ -2460,6 +2716,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function()
 	end
 	if os.clock() >= proximaVida then
 		proximaVida = os.clock() + 0.1
+		pcall(bolinhaDelta.atualizar) -- mexe em telas fora do jogo, então um erro aqui não pode parar o resto
 		vidaHud.atualizar()
 	end
 end))
@@ -2488,6 +2745,7 @@ gui.Destroying:Connect(function()
 	for _, marcador in pairs(marcadores) do
 		apagarMarcador(marcador) -- também devolve os nomes do Roblox
 	end
+	bolinhaDelta.restaurar()
 	pastaEsp:Destroy()
 	guiEsp:Destroy()
 end)
