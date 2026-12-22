@@ -144,3 +144,16 @@ O usuário pediu guardar a versão de Islands e começar do zero com aimbot para
 3. Aumentar versão se houver código executável, publicar main.lua e registrar SHA/versão/testes neste arquivo. Não inventar resultados.
 4. Responder em português, curto, com versão, mudanças, limitações e "Aperte Update Script" quando houver nova versão.
 Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/main.lua"))()`
+
+## 7. Círculo HUD (`circulo.lua`)
+Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não misturar com `main.lua` nem alterar `main.lua` por causa dele.
+
+- Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
+- Versão atual: 1.0, 22/12/2026. Primeira publicação no GitHub, com o botão Atualizar script na aba Extra.
+- A cada mudança publicada, aumentar o número no cabeçalho `-- CÍRCULO HUD vX` e em `local VERSAO = "X"`. O botão só instala versão maior que a atual. Não mudar o nome do arquivo, o texto `CÍRCULO HUD` do cabeçalho nem o nome da ScreenGui `CirculoHUD`, porque o atualizador depende deles.
+- Atualizador: consulta o último commit da main, baixa o arquivo por esse commit e usa raw/main se a consulta falhar. Confere cabeçalho e versão antes de instalar. Se o código novo não compilar, a versão atual continua aberta.
+- Abas: Círculo (forma, posição e cores), Extra (atualizar, pulo automático e aviso de salvamento), ESP (players e NPCs) e 🔥 (câmera segue a cabeça do NPC que entrar no círculo e solta quando o usuário mexe na câmera).
+- A trava da câmera vale só para NPCs, nunca para players.
+- ESP: contorno, skin através da parede (cópia em ViewportFrame), nome, vida, distância, nomes sem sobreposição e fio com física ligada ao movimento do corpo do dono, não ao da câmera. NPCs são reconhecidos por Humanoid, ossos ou partes do corpo, AnimationController, vida em atributos/valores e nomes de pastas ou tags.
+- Configurações em `CirculoHUD.json` (readfile/writefile do executor), salvas 1 s depois da última mudança.
+- Testes: v1.0 revisada só por leitura; sem compilação Luau e sem execução no Studio ou no Delta. O usuário mostrou por prints versões anteriores funcionando no jogo (menu, ESP, textos empilhados e fio). Falta confirmar no jogo: botão de atualizar, NPCs sem Humanoid, trava da câmera e fio ligado ao corpo.

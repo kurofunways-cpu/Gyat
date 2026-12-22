@@ -1,0 +1,2094 @@
+-- CÍRCULO HUD v1.0
+local VERSAO = "1.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+
+-- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
+local PADRAO = {
+	visivel = true,
+	tamanho = 150,              -- diâmetro em pixels
+	posX = 0, posY = 0,         -- deslocamento do centro, em % da tela
+
+	espessura = 2,
+	opacidadeLinha = 100,       -- %
+	linhaR = 255, linhaG = 255, linhaB = 255,
+	arcoIris = false,
+	velocidade = 5,             -- velocidade do arco-íris
+
+	preencher = false,
+	opacidadeFundo = 20,        -- %
+	fundoR = 255, fundoG = 255, fundoB = 255,
+
+	pularNoCirculo = false,     -- aba Extra
+	pularSentado = false,       -- aba Extra
+	cameraSegue = false,        -- aba 🔥
+	cameraVelocidade = 8,       -- aba 🔥
+}
+
+-- Valores iniciais da aba ESP
+local PADRAO_ESP = {
+	espAtivo = false,
+	espCorpo = true,            -- contorno no corpo
+	espSkin = true,             -- atrás de algo, mostra a skin em vez do contorno
+	espNome = true,
+	espVida = true,
+	espDistancia = true,
+	espEsconderNome = true,     -- tira o nome padrão do Roblox para não ficar em dobro
+	espMaxNomes = 10,           -- só os mais próximos ganham texto
+	espLinha = true,            -- fio do nome que subiu até o dono dele
+	espFioEspessura = 1,
+	espBalanco = 100,           -- quanto o nome e o fio balançam, em %
+	espIgnorarTime = false,     -- não marca quem é do seu time
+	espCorDoTime = false,       -- usa a cor do time em vez da cor abaixo
+	espAlcance = 2000,          -- distância máxima, em studs
+	espFundo = 30,              -- opacidade do preenchimento do corpo, em %
+	espR = 255, espG = 60, espB = 60,
+
+	espNpc = true,              -- marca NPCs também
+	espNpcExtra = true,         -- reconhece NPCs que não usam Humanoid
+	espMaxNpcs = 15,            -- só os NPCs mais próximos, para não travar
+	espNpcR = 255, espNpcG = 180, espNpcB = 40,
+}
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local jogador = Players.LocalPlayer
+local playerGui = jogador:WaitForChild("PlayerGui")
+
+-- Remove a versão anterior se o script for executado de novo
+local antigo = playerGui:FindFirstChild("CirculoHUD")
+if antigo then
+	antigo:Destroy()
+end
+
+local cfg = {}
+for chave, valor in pairs(PADRAO) do
+	cfg[chave] = valor
+end
+for chave, valor in pairs(PADRAO_ESP) do
+	cfg[chave] = valor
+end
+
+---------------------------------------------------------------- SALVAR CONFIGURAÇÕES
+
+local HttpService = game:GetService("HttpService")
+local ARQUIVO = "CirculoHUD.json"
+local podeSalvar = type(writefile) == "function" and type(readfile) == "function"
+local salvarEm = nil -- hora do próximo salvamento
+
+local function salvarAgora()
+	salvarEm = nil
+	if podeSalvar then
+		pcall(function()
+			writefile(ARQUIVO, HttpService:JSONEncode(cfg))
+		end)
+	end
+end
+
+-- Carrega o que foi salvo na última vez (na primeira vez o arquivo ainda não existe)
+if podeSalvar then
+	local certo, salvo = pcall(function()
+		return HttpService:JSONDecode(readfile(ARQUIVO))
+	end)
+	if certo and type(salvo) == "table" then
+		for chave, valor in pairs(salvo) do
+			if type(valor) == type(cfg[chave]) then -- ignora opções que não existem mais
+				cfg[chave] = valor
+			end
+		end
+	end
+end
+
+local COR_FUNDO = Color3.fromRGB(25, 25, 25)
+local COR_ITEM = Color3.fromRGB(45, 45, 45)
+local COR_ATIVO = Color3.fromRGB(70, 130, 240)
+local COR_TEXTO = Color3.fromRGB(255, 255, 255)
+local COR_TEXTO_FRACO = Color3.fromRGB(165, 165, 165)
+
+local function criar(classe, props, pai)
+	local objeto = Instance.new(classe)
+	for nome, valor in pairs(props) do
+		objeto[nome] = valor
+	end
+	objeto.Parent = pai
+	return objeto
+end
+
+local function arredondar(objeto, raio)
+	criar("UICorner", { CornerRadius = raio }, objeto)
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "CirculoHUD"
+gui.ResetOnSpawn = false
+gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets -- mesma área usada pela câmera
+gui.DisplayOrder = 100
+
+---------------------------------------------------------------- CÍRCULO
+
+local circulo = criar("Frame", {
+	Name = "Circulo",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BorderSizePixel = 0,
+	Active = false, -- não bloqueia cliques
+}, gui)
+arredondar(circulo, UDim.new(1, 0))
+local linha = criar("UIStroke", {}, circulo)
+
+local function aplicar()
+	circulo.Visible = cfg.visivel
+	circulo.Size = UDim2.fromOffset(cfg.tamanho, cfg.tamanho)
+	circulo.Position = UDim2.fromScale(0.5 + cfg.posX / 100, 0.5 + cfg.posY / 100)
+	circulo.BackgroundColor3 = Color3.fromRGB(cfg.fundoR, cfg.fundoG, cfg.fundoB)
+	circulo.BackgroundTransparency = cfg.preencher and (1 - cfg.opacidadeFundo / 100) or 1
+	linha.Thickness = cfg.espessura
+	linha.Transparency = 1 - cfg.opacidadeLinha / 100
+	if not cfg.arcoIris then
+		linha.Color = Color3.fromRGB(cfg.linhaR, cfg.linhaG, cfg.linhaB)
+	end
+	salvarEm = os.clock() + 1 -- salva 1 segundo depois da última mudança
+end
+
+---------------------------------------------------------------- PAINEL
+
+local LARGURA, ALTURA_TOPO = 240, 36
+local alturaTela = workspace.CurrentCamera.ViewportSize.Y
+local ALTURA = math.max(180, math.min(340, alturaTela - 80)) -- cabe em celular
+
+local painel = criar("Frame", {
+	Name = "Painel",
+	Position = UDim2.fromOffset(16, 64),
+	Size = UDim2.fromOffset(LARGURA, ALTURA),
+	BackgroundColor3 = COR_FUNDO,
+	BorderSizePixel = 0,
+	Active = true,
+}, gui)
+arredondar(painel, UDim.new(0, 8))
+
+local topo = criar("Frame", {
+	Name = "Topo",
+	Size = UDim2.new(1, 0, 0, ALTURA_TOPO),
+	BackgroundTransparency = 1,
+	Active = true,
+}, painel)
+
+criar("TextLabel", {
+	Position = UDim2.fromOffset(12, 0),
+	Size = UDim2.new(1, -84, 1, 0),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBold,
+	Text = "Círculo HUD",
+	TextColor3 = COR_TEXTO,
+	TextSize = 14,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, topo)
+
+local function botaoTopo(nome, texto, cor, distancia)
+	local botao = criar("TextButton", {
+		Name = nome,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -distancia, 0.5, 0),
+		Size = UDim2.fromOffset(28, 26),
+		BackgroundColor3 = cor,
+		BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold,
+		Text = texto,
+		TextColor3 = COR_TEXTO,
+		TextSize = 14,
+	}, topo)
+	arredondar(botao, UDim.new(0, 6))
+	return botao
+end
+
+local fechar = botaoTopo("Fechar", "X", Color3.fromRGB(200, 55, 55), 6)
+local minimizar = botaoTopo("Minimizar", "-", COR_ITEM, 40)
+
+local corpo = criar("Frame", {
+	Name = "Corpo",
+	Position = UDim2.fromOffset(0, ALTURA_TOPO),
+	Size = UDim2.new(1, 0, 1, -ALTURA_TOPO),
+	BackgroundTransparency = 1,
+}, painel)
+
+---------------------------------------------------------------- ARRASTAR (mouse e toque)
+
+local arraste = nil -- { input, mover, soltar }
+
+local function aoArrastar(objeto, iniciar)
+	objeto.InputBegan:Connect(function(input)
+		local tipo = input.UserInputType
+		if not arraste and (tipo == Enum.UserInputType.MouseButton1 or tipo == Enum.UserInputType.Touch) then
+			local mover, soltar = iniciar(input.Position)
+			arraste = { input = input, mover = mover, soltar = soltar }
+		end
+	end)
+end
+
+local conexoes = {}
+
+table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
+	if not arraste then
+		return
+	end
+	local comMouse = arraste.input.UserInputType == Enum.UserInputType.MouseButton1
+	if input == arraste.input or (comMouse and input.UserInputType == Enum.UserInputType.MouseMovement) then
+		arraste.mover(input.Position)
+	end
+end))
+
+table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
+	if not arraste then
+		return
+	end
+	if input == arraste.input or input.UserInputType == arraste.input.UserInputType
+		and input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if arraste.soltar then
+			arraste.soltar()
+		end
+		arraste = nil
+	end
+end))
+
+aoArrastar(topo, function(inicio)
+	local origem = painel.Position
+	return function(posicao)
+		painel.Position = UDim2.fromOffset(
+			origem.X.Offset + posicao.X - inicio.X,
+			origem.Y.Offset + posicao.Y - inicio.Y
+		)
+	end
+end)
+
+---------------------------------------------------------------- CATEGORIAS (ABAS)
+
+local abas = {}
+local TOTAL_ABAS = 4
+local MARGEM_ABAS, ESPACO_ABAS = 10, 8
+
+local function mostrarAba(nome)
+	for nomeAba, aba in pairs(abas) do
+		local ativa = nomeAba == nome
+		aba.lista.Visible = ativa
+		aba.botao.BackgroundColor3 = ativa and COR_ATIVO or COR_ITEM
+	end
+end
+
+local function criarAba(nome, indice)
+	-- quanto cada botão perde de largura para caber margem e espaços
+	local desconto = (2 * MARGEM_ABAS + ESPACO_ABAS * (TOTAL_ABAS - 1)) / TOTAL_ABAS
+	local botao = criar("TextButton", {
+		Name = "Aba" .. indice,
+		Position = UDim2.new((indice - 1) / TOTAL_ABAS, MARGEM_ABAS + (indice - 1) * (ESPACO_ABAS - desconto), 0, 2),
+		Size = UDim2.new(1 / TOTAL_ABAS, -desconto, 0, 28),
+		BorderSizePixel = 0,
+		Font = Enum.Font.GothamMedium,
+		Text = nome,
+		TextColor3 = COR_TEXTO,
+		TextSize = 13,
+	}, corpo)
+	arredondar(botao, UDim.new(0, 6))
+
+	local lista = criar("ScrollingFrame", {
+		Name = "Lista" .. indice,
+		Position = UDim2.fromOffset(10, 38),
+		Size = UDim2.new(1, -16, 1, -46),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, corpo)
+	criar("UIListLayout", {
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, lista)
+
+	local aba = { botao = botao, lista = lista, itens = 0 }
+	abas[nome] = aba
+	botao.Activated:Connect(function()
+		mostrarAba(nome)
+	end)
+	return aba
+end
+
+---------------------------------------------------------------- COMPONENTES
+
+local atualizadores = {} -- redesenham cada controle com o valor atual
+
+local function novaLinha(aba, altura)
+	aba.itens = aba.itens + 1
+	return criar("Frame", {
+		LayoutOrder = aba.itens,
+		Size = UDim2.new(1, -10, 0, altura),
+		BackgroundTransparency = 1,
+	}, aba.lista)
+end
+
+local function texto(pai, conteudo, props)
+	local rotulo = criar("TextLabel", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		Text = conteudo,
+		TextColor3 = COR_TEXTO,
+		TextSize = 13,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, pai)
+	for nome, valor in pairs(props or {}) do
+		rotulo[nome] = valor
+	end
+	return rotulo
+end
+
+local function adicionarSecao(aba, nome)
+	texto(novaLinha(aba, 20), nome, {
+		Font = Enum.Font.GothamBold,
+		TextColor3 = COR_TEXTO_FRACO,
+		TextSize = 12,
+	})
+end
+
+local function adicionarOpcao(aba, nome, chave, altura)
+	local item = novaLinha(aba, altura or 28)
+	texto(item, nome, { Size = UDim2.new(1, -50, 1, 0) })
+
+	local chaveVisual = criar("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(38, 20),
+		BorderSizePixel = 0,
+	}, item)
+	arredondar(chaveVisual, UDim.new(1, 0))
+	local bolinha = criar("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Size = UDim2.fromOffset(16, 16),
+		BackgroundColor3 = COR_TEXTO,
+		BorderSizePixel = 0,
+	}, chaveVisual)
+	arredondar(bolinha, UDim.new(1, 0))
+
+	local botao = criar("TextButton", { -- a linha inteira é clicável
+		Name = "Opcao_" .. chave,
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+	}, item)
+
+	local function atualizar()
+		chaveVisual.BackgroundColor3 = cfg[chave] and COR_ATIVO or COR_ITEM
+		bolinha.Position = UDim2.new(0, cfg[chave] and 20 or 2, 0.5, 0)
+	end
+	table.insert(atualizadores, atualizar)
+
+	botao.Activated:Connect(function()
+		cfg[chave] = not cfg[chave]
+		atualizar()
+		aplicar()
+	end)
+end
+
+local function adicionarSlider(aba, nome, chave, minimo, maximo, passo, unidade)
+	local item = novaLinha(aba, 40)
+	texto(item, nome, { Size = UDim2.new(1, -60, 0, 18) })
+	local valorTexto = texto(item, "", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.fromOffset(60, 18),
+		TextColor3 = COR_TEXTO_FRACO,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	})
+
+	local area = criar("Frame", { -- área de toque maior que a barra visível
+		Name = "Slider_" .. chave,
+		Position = UDim2.fromOffset(0, 18),
+		Size = UDim2.new(1, 0, 0, 22),
+		BackgroundTransparency = 1,
+		Active = true,
+	}, item)
+	local barra = criar("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.new(1, 0, 0, 6),
+		BackgroundColor3 = COR_ITEM,
+		BorderSizePixel = 0,
+	}, area)
+	arredondar(barra, UDim.new(1, 0))
+	local cheio = criar("Frame", {
+		BackgroundColor3 = COR_ATIVO,
+		BorderSizePixel = 0,
+	}, barra)
+	arredondar(cheio, UDim.new(1, 0))
+	local pino = criar("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(14, 14),
+		BackgroundColor3 = COR_TEXTO,
+		BorderSizePixel = 0,
+	}, barra)
+	arredondar(pino, UDim.new(1, 0))
+
+	local function atualizar()
+		local fracao = (cfg[chave] - minimo) / (maximo - minimo)
+		cheio.Size = UDim2.new(fracao, 0, 1, 0)
+		pino.Position = UDim2.new(fracao, 0, 0.5, 0)
+		valorTexto.Text = tostring(cfg[chave]) .. (unidade or "")
+	end
+	table.insert(atualizadores, atualizar)
+
+	local function definir(posicao)
+		local fracao = (posicao.X - area.AbsolutePosition.X) / area.AbsoluteSize.X
+		fracao = math.max(0, math.min(1, fracao))
+		local valor = minimo + (maximo - minimo) * fracao
+		cfg[chave] = math.floor(valor / passo + 0.5) * passo
+		atualizar()
+		aplicar()
+	end
+
+	aoArrastar(area, function(inicio)
+		aba.lista.ScrollingEnabled = false -- não rola a lista enquanto ajusta
+		definir(inicio)
+		return definir, function()
+			aba.lista.ScrollingEnabled = true
+		end
+	end)
+end
+
+local function adicionarBotao(aba, nome, acao)
+	local botao = criar("TextButton", {
+		Name = "Botao",
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = COR_ITEM,
+		BorderSizePixel = 0,
+		Font = Enum.Font.GothamMedium,
+		Text = nome,
+		TextColor3 = COR_TEXTO,
+		TextSize = 13,
+	}, novaLinha(aba, 30))
+	arredondar(botao, UDim.new(0, 6))
+	botao.Activated:Connect(acao)
+	return botao
+end
+
+---------------------------------------------------------------- ABA CÍRCULO
+
+local abaCirculo = criarAba("Círculo", 1)
+
+adicionarSecao(abaCirculo, "GERAL")
+adicionarOpcao(abaCirculo, "Mostrar círculo", "visivel")
+adicionarSlider(abaCirculo, "Tamanho", "tamanho", 10, 800, 1, " px")
+adicionarSlider(abaCirculo, "Posição horizontal", "posX", -50, 50, 0.5, "%")
+adicionarSlider(abaCirculo, "Posição vertical", "posY", -50, 50, 0.5, "%")
+
+adicionarSecao(abaCirculo, "LINHA")
+adicionarSlider(abaCirculo, "Espessura", "espessura", 1, 20, 1, " px")
+adicionarSlider(abaCirculo, "Opacidade", "opacidadeLinha", 0, 100, 1, "%")
+adicionarSlider(abaCirculo, "Vermelho", "linhaR", 0, 255, 1)
+adicionarSlider(abaCirculo, "Verde", "linhaG", 0, 255, 1)
+adicionarSlider(abaCirculo, "Azul", "linhaB", 0, 255, 1)
+adicionarOpcao(abaCirculo, "Arco-íris", "arcoIris")
+adicionarSlider(abaCirculo, "Velocidade do arco-íris", "velocidade", 1, 20, 1)
+
+adicionarSecao(abaCirculo, "PREENCHIMENTO")
+adicionarOpcao(abaCirculo, "Preencher círculo", "preencher")
+adicionarSlider(abaCirculo, "Opacidade", "opacidadeFundo", 0, 100, 1, "%")
+adicionarSlider(abaCirculo, "Vermelho", "fundoR", 0, 255, 1)
+adicionarSlider(abaCirculo, "Verde", "fundoG", 0, 255, 1)
+adicionarSlider(abaCirculo, "Azul", "fundoB", 0, 255, 1)
+
+local function atualizarTudo()
+	for _, atualizar in ipairs(atualizadores) do
+		atualizar()
+	end
+	aplicar()
+end
+
+local DE_OUTRAS_ABAS = { pularNoCirculo = true, pularSentado = true, cameraSegue = true, cameraVelocidade = true }
+
+adicionarBotao(abaCirculo, "Restaurar padrão", function()
+	for chave, valor in pairs(PADRAO) do
+		if not DE_OUTRAS_ABAS[chave] then -- só mexe na aba Círculo
+			cfg[chave] = valor
+		end
+	end
+	atualizarTudo()
+end)
+
+---------------------------------------------------------------- ABA EXTRA
+
+local abaExtra = criarAba("Extra", 2)
+
+---------- Atualizar pelo GitHub
+
+local REPOSITORIO = "kurofunways-cpu/Gyat"
+local ARQUIVO_SCRIPT = "circulo.lua"
+local atualizando = false
+local botaoAtualizar
+
+-- O código no fim do endereço evita receber uma cópia antiga guardada
+local function baixar(endereco)
+	return game:HttpGet(endereco .. "?circulo=" .. HttpService:GenerateGUID(false), true)
+end
+
+-- Confere se o que baixou é mesmo este script e devolve a versão
+local function lerVersao(codigo)
+	assert(type(codigo) == "string" and codigo:find("CÍRCULO HUD", 1, true), "arquivo inválido")
+	local versao = codigo:match('local VERSAO%s*=%s*"([%d%.]+)"')
+	assert(versao, "arquivo sem versão")
+	return versao
+end
+
+-- Compara número por número: 1.10 é mais nova que 1.9
+local function maisNova(nova, atual)
+	local a, b = {}, {}
+	for numero in nova:gmatch("%d+") do
+		table.insert(a, tonumber(numero))
+	end
+	for numero in atual:gmatch("%d+") do
+		table.insert(b, tonumber(numero))
+	end
+	for i = 1, math.max(#a, #b) do
+		local x, y = a[i] or 0, b[i] or 0
+		if x ~= y then
+			return x > y
+		end
+	end
+	return false
+end
+
+local function baixarUltima()
+	-- Pelo último commit, porque o endereço da main pode demorar uns minutos para mudar
+	local certo, codigo = pcall(function()
+		local commit = HttpService:JSONDecode(baixar("https://api.github.com/repos/" .. REPOSITORIO .. "/commits/main"))
+		assert(type(commit.sha) == "string" and commit.sha:match("^%x+$"), "commit inválido")
+		local texto = baixar("https://raw.githubusercontent.com/" .. REPOSITORIO .. "/" .. commit.sha .. "/" .. ARQUIVO_SCRIPT)
+		lerVersao(texto)
+		return texto
+	end)
+	if certo then
+		return codigo
+	end
+	return baixar("https://raw.githubusercontent.com/" .. REPOSITORIO .. "/main/" .. ARQUIVO_SCRIPT)
+end
+
+local function atualizarScript()
+	if atualizando then
+		return
+	end
+	atualizando = true
+	botaoAtualizar.Text = "Procurando..."
+	local certo, resultado = pcall(function()
+		local codigo = baixarUltima()
+		local versao = lerVersao(codigo)
+		if not maisNova(versao, VERSAO) then
+			return "Você já está na última versão"
+		end
+		local rodar, erro = loadstring(codigo)
+		assert(rodar, erro or "o script novo tem erro")
+		if not gui.Parent then
+			return "" -- o menu foi fechado enquanto baixava
+		end
+		botaoAtualizar.Text = "Instalando v" .. versao
+		if salvarEm then
+			salvarAgora() -- a versão nova já abre com a última mudança
+		end
+		rodar() -- a versão nova fecha esta sozinha
+		return ""
+	end)
+	atualizando = false
+	if not certo then
+		warn("Círculo HUD: não atualizou: " .. tostring(resultado))
+		resultado = "Não deu certo, toque de novo"
+	end
+	if gui.Parent then
+		botaoAtualizar.Text = resultado ~= "" and resultado or "Atualizar script"
+		task.delay(3, function()
+			if gui.Parent and not atualizando then
+				botaoAtualizar.Text = "Atualizar script"
+			end
+		end)
+	end
+end
+
+adicionarSecao(abaExtra, "ATUALIZAÇÃO (VERSÃO " .. VERSAO .. ")")
+botaoAtualizar = adicionarBotao(abaExtra, "Atualizar script", atualizarScript)
+
+adicionarSecao(abaExtra, "PULO")
+adicionarOpcao(abaExtra, "Pular quando um player entrar no círculo", "pularNoCirculo", 40)
+adicionarOpcao(abaExtra, "Pular também sentado ou montado (pode te derrubar)", "pularSentado", 40)
+
+local statusTexto = texto(novaLinha(abaExtra, 36), "", {
+	Name = "Status",
+	TextColor3 = COR_TEXTO_FRACO,
+	TextSize = 12,
+})
+
+texto(novaLinha(abaExtra, 36), podeSalvar and "Suas configurações são salvas sozinhas."
+	or "Não dá para salvar as configurações aqui (sem writefile/readfile).", {
+	TextColor3 = COR_TEXTO_FRACO,
+	TextSize = 12,
+})
+
+-- Verdadeiro se qualquer parte do corpo encostar no círculo
+local function corpoNoCirculo(camera, raiz, centroX, centroY, raio)
+	local cima = camera:WorldToViewportPoint(raiz.Position + Vector3.new(0, 2.5, 0))
+	local baixo = camera:WorldToViewportPoint(raiz.Position - Vector3.new(0, 3, 0))
+	if cima.Z <= 0 or baixo.Z <= 0 then
+		return false -- atrás da câmera
+	end
+	local metade = math.abs(baixo.Y - cima.Y) * 0.2 -- meia largura aproximada do corpo
+	local esquerda, direita = math.min(cima.X, baixo.X) - metade, math.max(cima.X, baixo.X) + metade
+	local topoY, baseY = math.min(cima.Y, baixo.Y), math.max(cima.Y, baixo.Y)
+
+	-- distância do centro do círculo até o ponto mais próximo do corpo
+	local dx = centroX - math.max(esquerda, math.min(direita, centroX))
+	local dy = centroY - math.max(topoY, math.min(baseY, centroY))
+	return dx * dx + dy * dy <= raio * raio
+end
+
+local function temPlayerNoCirculo()
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return false
+	end
+	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
+	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
+
+	for _, outro in ipairs(Players:GetPlayers()) do
+		local personagem = outro ~= jogador and outro.Character
+		local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
+		local raiz = personagem and (personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart)
+		if humanoide and humanoide.Health > 0 and raiz
+			and corpoNoCirculo(camera, raiz, centroX, centroY, cfg.tamanho / 2) then
+			return true
+		end
+	end
+	return false
+end
+
+local function puloBloqueado(humanoide)
+	local forca = humanoide.UseJumpPower and humanoide.JumpPower or humanoide.JumpHeight
+	return forca <= 0 or not humanoide:GetStateEnabled(Enum.HumanoidStateType.Jumping)
+end
+
+local proximoPulo = 0
+
+-- Tenta pular e devolve o texto de status
+local function atualizarPulo()
+	if not cfg.pularNoCirculo then
+		return "desligado"
+	end
+	local personagem = jogador.Character
+	local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
+	if not humanoide or humanoide.Health <= 0 then
+		return "esperando seu personagem"
+	end
+	if not temPlayerNoCirculo() then
+		return "nenhum player no círculo"
+	end
+	if humanoide.Sit and not cfg.pularSentado then
+		return "player no círculo, mas você está sentado"
+	end
+	if puloBloqueado(humanoide) then
+		return "player no círculo, mas o jogo bloqueou o pulo"
+	end
+
+	humanoide.Jump = true
+	-- Reforço para jogos em que só o Jump não basta
+	local noChao = humanoide.FloorMaterial ~= Enum.Material.Air
+	if noChao and not humanoide.Sit and os.clock() >= proximoPulo then
+		proximoPulo = os.clock() + 0.25
+		humanoide:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+	return "pulando"
+end
+
+---------------------------------------------------------------- ABA 🔥
+
+local abaFogo = criarAba("🔥", 4)
+
+adicionarSecao(abaFogo, "TRAVAR NO NPC")
+adicionarOpcao(abaFogo, "Travar na cabeça do NPC que entrar no círculo", "cameraSegue", 40)
+adicionarSlider(abaFogo, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
+local statusCamera = texto(novaLinha(abaFogo, 36), "", {
+	TextColor3 = COR_TEXTO_FRACO,
+	TextSize = 12,
+})
+
+---------------------------------------------------------------- ABA ESP
+
+local abaEsp = criarAba("ESP", 3)
+
+adicionarSecao(abaEsp, "GERAL")
+adicionarOpcao(abaEsp, "Ativar ESP", "espAtivo")
+adicionarSlider(abaEsp, "Distância máxima", "espAlcance", 50, 5000, 50, "m")
+adicionarOpcao(abaEsp, "Ignorar meu time", "espIgnorarTime")
+
+adicionarSecao(abaEsp, "MOSTRAR")
+adicionarOpcao(abaEsp, "Contorno do corpo", "espCorpo")
+adicionarOpcao(abaEsp, "Skin atrás da parede", "espSkin")
+adicionarOpcao(abaEsp, "Nome", "espNome")
+adicionarOpcao(abaEsp, "Vida", "espVida")
+adicionarOpcao(abaEsp, "Distância", "espDistancia")
+adicionarOpcao(abaEsp, "Esconder nomes do Roblox", "espEsconderNome")
+adicionarSlider(abaEsp, "Máximo de nomes", "espMaxNomes", 1, 50, 1)
+adicionarOpcao(abaEsp, "Linha do nome até o player", "espLinha")
+adicionarSlider(abaEsp, "Espessura da linha", "espFioEspessura", 1, 5, 1, " px")
+adicionarSlider(abaEsp, "Balanço", "espBalanco", 0, 200, 10, "%")
+
+adicionarSecao(abaEsp, "NPCS")
+adicionarOpcao(abaEsp, "Mostrar NPCs", "espNpc")
+adicionarOpcao(abaEsp, "Reconhecer corpo realista ou diferente", "espNpcExtra", 40)
+adicionarSlider(abaEsp, "Máximo de NPCs", "espMaxNpcs", 1, 50, 1)
+adicionarSlider(abaEsp, "Vermelho", "espNpcR", 0, 255, 1)
+adicionarSlider(abaEsp, "Verde", "espNpcG", 0, 255, 1)
+adicionarSlider(abaEsp, "Azul", "espNpcB", 0, 255, 1)
+
+adicionarSecao(abaEsp, "COR DOS PLAYERS")
+adicionarOpcao(abaEsp, "Usar a cor do time", "espCorDoTime")
+adicionarSlider(abaEsp, "Preenchimento do corpo", "espFundo", 0, 100, 1, "%")
+adicionarSlider(abaEsp, "Vermelho", "espR", 0, 255, 1)
+adicionarSlider(abaEsp, "Verde", "espG", 0, 255, 1)
+adicionarSlider(abaEsp, "Azul", "espB", 0, 255, 1)
+
+adicionarBotao(abaEsp, "Restaurar padrão", function()
+	for chave, valor in pairs(PADRAO_ESP) do
+		cfg[chave] = valor
+	end
+	atualizarTudo()
+end)
+
+-- Fica no workspace para não sumir quando você renasce (só existe no seu cliente)
+local pastaEsp = criar("Folder", { Name = "CirculoHUD_ESP" }, workspace)
+local marcadores = {} -- [player ou modelo do NPC] = { contorno, rotulo, corda, skin }
+
+-- Tela do ESP: skins no fundo, linhas no meio e textos na frente (tudo atrás dos botões do jogo)
+local guiEsp = criar("ScreenGui", {
+	Name = "CirculoHUD_TelaESP",
+	ResetOnSpawn = false,
+	ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	DisplayOrder = -100,
+}, playerGui)
+local telaSkin = criar("ViewportFrame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 1,
+	Visible = false,
+}, guiEsp)
+local camadaLinhas = criar("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	ZIndex = 2,
+}, guiEsp)
+local camadaTextos = criar("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	ZIndex = 3,
+}, guiEsp)
+
+local ATRIBUTO_PARTE = "CirculoHUD_Parte"
+local REMOVER_DA_COPIA = { -- a cópia só precisa da aparência
+	"LuaSourceContainer", "JointInstance", "WeldConstraint", "Constraint",
+	"Sound", "LayerCollector", "Highlight", "AnimationController", "Animator",
+}
+
+-- Copia a aparência do personagem e liga cada parte da cópia à parte original
+local function copiarSkin(personagem)
+	local originais = {}
+	for _, item in ipairs(personagem:GetDescendants()) do
+		if item:IsA("BasePart") or item:IsA("Bone") then
+			table.insert(originais, item)
+			item:SetAttribute(ATRIBUTO_PARTE, #originais)
+		end
+	end
+
+	local arquivavel = personagem.Archivable
+	personagem.Archivable = true -- sem isso o Roblox não deixa copiar personagens
+	local modelo = personagem:Clone()
+	personagem.Archivable = arquivavel
+	for _, parte in ipairs(originais) do
+		parte:SetAttribute(ATRIBUTO_PARTE, nil)
+	end
+	if not modelo then
+		return nil
+	end
+
+	local pares = {}
+	for _, item in ipairs(modelo:GetDescendants()) do
+		if item:IsA("BasePart") then
+			local numero = item:GetAttribute(ATRIBUTO_PARTE)
+			if numero then
+				item.Anchored = true
+				table.insert(pares, { original = originais[numero], copia = item, osso = false })
+			end
+		elseif item:IsA("Bone") then
+			local numero = item:GetAttribute(ATRIBUTO_PARTE)
+			if numero then
+				table.insert(pares, { original = originais[numero], copia = item, osso = true })
+			end
+		else
+			for _, classe in ipairs(REMOVER_DA_COPIA) do
+				if item:IsA(classe) then
+					item:Destroy()
+					break
+				end
+			end
+		end
+	end
+	return {
+		personagem = personagem,
+		filhos = #personagem:GetChildren(),
+		modelo = modelo,
+		pares = pares,
+		perdeuParte = false,
+	}
+end
+
+-- Coloca a cópia na mesma pose do personagem
+local function sincronizarSkin(skin)
+	for _, par in ipairs(skin.pares) do
+		if par.original.Parent then
+			if par.osso then
+				par.copia.Transform = par.original.Transform -- pose da animação (corpo realista)
+			else
+				par.copia.CFrame = par.original.CFrame
+			end
+		else
+			skin.perdeuParte = true
+		end
+	end
+end
+
+local function apagarSkin(marcador)
+	if marcador.skin then
+		marcador.skin.modelo:Destroy()
+		marcador.skin = nil
+	end
+end
+
+local function esconderSkin(marcador)
+	if marcador.skin then
+		marcador.skin.modelo.Parent = nil -- guarda para usar de novo
+	end
+end
+
+-- Devolve true se a skin está na tela
+local function mostrarSkin(marcador, personagem)
+	local skin = marcador.skin
+	-- Refaz a cópia se ele renasceu, trocou de roupa ou pegou um item
+	if skin and (skin.personagem ~= personagem or skin.perdeuParte
+		or skin.filhos ~= #personagem:GetChildren()) then
+		apagarSkin(marcador)
+	end
+	if not marcador.skin then
+		marcador.skin = copiarSkin(personagem)
+	end
+	skin = marcador.skin
+	if not skin then
+		return false
+	end
+	if not skin.modelo.Parent then
+		sincronizarSkin(skin)
+		skin.modelo.Parent = telaSkin
+	end
+	return true
+end
+
+local filtroRaio = RaycastParams.new()
+filtroRaio.FilterType = Enum.RaycastFilterType.Exclude
+
+-- Verdadeiro se algo tampa a cabeça, o tronco, os lados ou as pernas dele
+local function atrasDeAlgo(camera, personagem, centro, meiaAltura)
+	local ignorar = { personagem }
+	if jogador.Character then
+		table.insert(ignorar, jogador.Character)
+	end
+	filtroRaio.FilterDescendantsInstances = ignorar
+
+	local olho = camera.CFrame.Position
+	local lado = camera.CFrame.RightVector
+	local pontos = {
+		centro,
+		centro + Vector3.new(0, meiaAltura, 0),
+		centro - Vector3.new(0, meiaAltura, 0),
+		centro + lado,
+		centro - lado,
+	}
+	for _, ponto in ipairs(pontos) do
+		if workspace:Raycast(olho, ponto - olho, filtroRaio) then
+			return true
+		end
+	end
+	return false
+end
+
+local function devolverNomeDoRoblox(marcador)
+	local nome = marcador.nomeDoRoblox
+	if nome then
+		nome.humanoide.DisplayDistanceType = nome.tipo
+		marcador.nomeDoRoblox = nil
+	end
+end
+
+local function esconderNomeDoRoblox(marcador, humanoide)
+	local nome = marcador.nomeDoRoblox
+	if nome and nome.humanoide == humanoide then
+		return
+	end
+	devolverNomeDoRoblox(marcador)
+	marcador.nomeDoRoblox = { humanoide = humanoide, tipo = humanoide.DisplayDistanceType }
+	humanoide.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+end
+
+---------- Fio do balão: uma corda elástica, presa no nome e na cabeça, por onde passam ondas
+
+local SEGMENTOS = 12
+local TENSAO = 2300       -- maior = as ondas correm mais rápido
+local RETORNO = 30        -- força que deixa o fio reto de novo
+local ATRITO = 4          -- menor = balança por mais tempo
+local VENTO = 3200        -- tamanho das ondas quando o corpo se mexe
+local ARRASTO_FIO = 100   -- quanto o fio fica para trás quando ele anda
+local ARRASTO_NOME = 60   -- quanto o nome fica para trás quando ele anda
+
+local function criarCorda()
+	local segmentos = {}
+	for i = 1, SEGMENTOS do
+		segmentos[i] = criar("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BorderSizePixel = 0,
+			Visible = false,
+		}, camadaLinhas)
+		arredondar(segmentos[i], UDim.new(1, 0))
+	end
+	local bolinha = criar("Frame", { -- marca onde o fio prende na cabeça
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BorderSizePixel = 0,
+		Visible = false,
+	}, camadaLinhas)
+	arredondar(bolinha, UDim.new(1, 0))
+	return { segmentos = segmentos, bolinha = bolinha, pontos = nil }
+end
+
+local function esconderCorda(corda)
+	if corda and corda.pontos then
+		corda.pontos = nil
+		corda.bolinha.Visible = false
+		for _, segmento in ipairs(corda.segmentos) do
+			segmento.Visible = false
+		end
+	end
+end
+
+-- As posições do fio são contadas a partir da cabeça. Assim, quando só a câmera mexe,
+-- o fio inteiro vai junto sem balançar.
+
+-- Coloca o fio reto e parado, da cabeça até o nome em (x, y)
+local function esticarCorda(corda, x, y)
+	corda.pontos = {}
+	for i = 0, SEGMENTOS do
+		local t = 1 - i / SEGMENTOS
+		corda.pontos[i + 1] = { x = x * t, y = y * t, velX = 0, velY = 0 }
+	end
+end
+
+-- movimento = { lado, cima, agito }, medido no corpo do dono do nome
+local function simularCorda(corda, x, y, movimento, tempo, dt)
+	local pontos = corda.pontos
+	pontos[1].x, pontos[1].y = x, y -- a outra ponta fica sempre em (0, 0), na cabeça
+
+	local forca = cfg.espBalanco / 100 * math.min(1, math.abs(y) / 60) -- fio curto balança menos
+	local puxaX = -movimento.lado * ARRASTO_FIO * forca
+	local puxaY = movimento.cima * ARRASTO_FIO * 0.5 * forca
+	local vento = VENTO * (0.1 + 0.9 * movimento.agito) * forca
+
+	local passos = math.max(1, math.min(4, math.ceil(dt * 120))) -- passos pequenos deixam a física estável
+	local passo = dt / passos
+	for _ = 1, passos do
+		for i = 2, SEGMENTOS do
+			local p, antes, depois = pontos[i], pontos[i - 1], pontos[i + 1]
+			local t = 1 - (i - 1) / SEGMENTOS
+			local forcaX = (antes.x + depois.x - 2 * p.x) * TENSAO
+				+ (x * t - p.x) * RETORNO
+				+ puxaX + vento * math.sin(tempo + i * 0.7)
+				- p.velX * ATRITO
+			local forcaY = (antes.y + depois.y - 2 * p.y) * TENSAO
+				+ (y * t - p.y) * RETORNO
+				+ puxaY
+				- p.velY * ATRITO
+			p.velX = p.velX + forcaX * passo
+			p.velY = p.velY + forcaY * passo
+		end
+		for i = 2, SEGMENTOS do
+			local p = pontos[i]
+			p.x = p.x + p.velX * passo
+			p.y = p.y + p.velY * passo
+		end
+	end
+end
+
+-- Move o fio e desenha: (nomeX, nomeY) e (cabecaX, cabecaY) são posições na tela
+local function atualizarCorda(marcador, nomeX, nomeY, cabecaX, cabecaY, movimento, tela, dt)
+	local corda = marcador.corda or criarCorda()
+	marcador.corda = corda
+	local x, y = nomeX - cabecaX, nomeY - cabecaY
+	local primeiro = corda.pontos and corda.pontos[1]
+	if not primeiro or math.abs(x - primeiro.x) + math.abs(y - primeiro.y) > 150 then
+		esticarCorda(corda, x, y) -- acabou de aparecer ou deu um salto
+	end
+	simularCorda(corda, x, y, movimento, marcador.tempoVento, dt)
+
+	local espessura = cfg.espFioEspessura
+	for i, segmento in ipairs(corda.segmentos) do
+		local a, b = corda.pontos[i], corda.pontos[i + 1]
+		local dx, dy = b.x - a.x, b.y - a.y
+		segmento.Position = UDim2.fromScale(
+			(cabecaX + (a.x + b.x) / 2) / tela.X,
+			(cabecaY + (a.y + b.y) / 2) / tela.Y
+		)
+		segmento.Size = UDim2.fromOffset(math.ceil(math.sqrt(dx * dx + dy * dy) + espessura), espessura)
+		segmento.Rotation = math.deg(math.atan2(dy, dx))
+		segmento.BackgroundColor3 = marcador.cor
+		segmento.Visible = true
+	end
+	corda.bolinha.Position = UDim2.fromScale(cabecaX / tela.X, cabecaY / tela.Y)
+	corda.bolinha.Size = UDim2.fromOffset(espessura + 4, espessura + 4)
+	corda.bolinha.BackgroundColor3 = marcador.cor
+	corda.bolinha.Visible = true
+end
+
+local function apagarMarcador(marcador)
+	devolverNomeDoRoblox(marcador)
+	apagarSkin(marcador)
+	marcador.contorno:Destroy()
+	marcador.rotulo:Destroy()
+	if marcador.corda then
+		marcador.corda.bolinha:Destroy()
+		for _, segmento in ipairs(marcador.corda.segmentos) do
+			segmento:Destroy()
+		end
+	end
+end
+
+local TOPO_PLAYER = 2.3 -- do centro do corpo até o alto da cabeça, em studs
+local ESPACO_TEXTO = 0.7 -- da cabeça até o texto, em studs
+local SUBIDA_MAXIMA = 110 -- quanto um texto pode subir para fugir dos outros, em pixels
+local SUBIDA_PARA_LINHA = 8 -- subiu menos que isso, não precisa de linha
+
+local function criarMarcador()
+	local contorno = criar("Highlight", {
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+		Enabled = false,
+	}, pastaEsp)
+	local rotulo = texto(camadaTextos, "", {
+		AnchorPoint = Vector2.new(0.5, 1), -- a posição marca a base do texto
+		Size = UDim2.fromOffset(240, 40),
+		Visible = false,
+		Font = Enum.Font.GothamBold,
+		RichText = true,
+		TextWrapped = false,
+		TextStrokeTransparency = 0,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextYAlignment = Enum.TextYAlignment.Bottom,
+	})
+	return {
+		contorno = contorno,
+		rotulo = rotulo,
+		corda = nil, -- criada só quando o nome sobe
+		npc = false,
+		topo = TOPO_PLAYER,
+		meio = 0, -- do centro (raiz) até o meio do corpo, em studs
+		meiaAltura = 2,
+		medirEm = 0,
+		mostrarTexto = false,
+		subida = nil, -- quanto o texto está acima do lugar normal, em pixels
+		subidaAlvo = 0,
+		velSubida = 0,
+		lado = 0, -- quanto o texto está para o lado, em pixels
+		velLado = 0,
+		mira = nil, -- cabeça, mãos e pés dele
+		miraDe = nil,
+		miraEm = 0,
+		posAntes = nil,
+		velocidade = Vector3.new(),
+		agito = 0,
+		tempoVento = math.random() * 2 * math.pi, -- para cada fio ondular no seu tempo
+	}
+end
+
+local function colorir(conteudo, r, g, b)
+	return string.format('<font color="rgb(%d,%d,%d)">%s</font>', math.floor(r), math.floor(g), math.floor(b), conteudo)
+end
+
+-- Devolve o texto, quantas letras tem a linha mais longa e quantas linhas são
+local function textoDoEsp(nome, vidaAtual, vidaMax, distancia)
+	local linhas, letras = {}, 0
+	if cfg.espNome then
+		letras = utf8.len(nome) or #nome
+		nome = nome:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+		table.insert(linhas, nome)
+	end
+
+	local detalhes, letrasDetalhes = {}, 0
+	if cfg.espVida and vidaAtual then
+		local vida = math.ceil(vidaAtual) .. " HP"
+		local fracao = vidaAtual / math.max(1, vidaMax or vidaAtual)
+		if fracao ~= fracao or fracao > 1 then -- vida infinita ou acima do máximo
+			fracao = 1
+		end
+		-- verde com vida cheia, amarelo na metade, vermelho quase morto
+		table.insert(detalhes, colorir(vida, 255 * math.min(1, 2 - 2 * fracao), 255 * math.min(1, 2 * fracao), 70))
+		letrasDetalhes = letrasDetalhes + #vida
+	end
+	if cfg.espDistancia then
+		local metros = math.floor(distancia + 0.5) .. "m"
+		table.insert(detalhes, colorir(metros, 255, 255, 255))
+		letrasDetalhes = letrasDetalhes + #metros
+	end
+	if #detalhes > 0 then
+		table.insert(linhas, table.concat(detalhes, "  "))
+		letras = math.max(letras, letrasDetalhes + 2)
+	end
+	return table.concat(linhas, "\n"), letras, #linhas
+end
+
+-- Quem está longe ganha letra menor
+local function tamanhoDoTexto(distancia)
+	if distancia <= 60 then
+		return 13
+	elseif distancia <= 200 then
+		return 11
+	end
+	return 10
+end
+
+-- Parte que representa a posição do personagem
+local function acharRaiz(personagem)
+	local raiz = personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart
+		or personagem:FindFirstChild("HumanoidRootPart", true)
+	if raiz and raiz:IsA("BasePart") then
+		return raiz
+	end
+	-- Corpo diferente: usa a maior parte dele
+	local maior, volume = nil, 0
+	for _, item in ipairs(personagem:GetDescendants()) do
+		if item:IsA("BasePart") then
+			local atual = item.Size.X * item.Size.Y * item.Size.Z
+			if atual > volume then
+				maior, volume = item, atual
+			end
+		end
+	end
+	return maior
+end
+
+-- NPC pode ser pequeno, gigante ou ter a raiz no pé, então mede o corpo de 2 em 2 segundos
+local function medirCorpo(marcador, modelo, raiz)
+	if os.clock() < marcador.medirEm then
+		return
+	end
+	marcador.medirEm = os.clock() + 2
+	local centro, tamanho = modelo:GetBoundingBox()
+	local meio = centro.Position.Y - raiz.Position.Y
+	marcador.meio = math.max(-60, math.min(60, meio))
+	marcador.topo = math.max(0.5, math.min(120, meio + tamanho.Y / 2))
+	marcador.meiaAltura = math.max(0.3, math.min(2, tamanho.Y * 0.33))
+end
+
+local function soLetras(nome)
+	local limpo = nome:lower():gsub("[^%a]", "")
+	return limpo
+end
+
+local NOMES_MEMBRO = {
+	"LeftHand", "RightHand", "LeftFoot", "RightFoot", "Left Arm", "Right Arm", "Left Leg", "Right Leg",
+}
+
+-- Acha a cabeça: a parte "Head", o osso da cabeça ou, se não tiver, perto do alto do corpo.
+-- Também guarda mãos e pés, para saber quando o corpo se mexe.
+local function acharMira(modelo, raiz)
+	local centro, tamanho = modelo:GetBoundingBox()
+	local mira = {
+		raiz = raiz,
+		alto = centro.Position.Y + tamanho.Y * 0.4 - raiz.Position.Y,
+		subirOsso = tamanho.Y * 0.06, -- o osso fica na base da cabeça, então sobe um pouco
+		meiaCabeca = tamanho.Y * 0.06,
+		membros = {},
+	}
+	for _, nome in ipairs(NOMES_MEMBRO) do
+		local membro = modelo:FindFirstChild(nome)
+		if membro and membro:IsA("BasePart") then
+			table.insert(mira.membros, { item = membro, antes = nil })
+		end
+	end
+
+	local cabeca = modelo:FindFirstChild("Head")
+	if not (cabeca and cabeca:IsA("BasePart")) then
+		cabeca = nil
+		local osso, letras = nil, math.huge
+		for _, item in ipairs(modelo:GetDescendants()) do
+			local nome = soLetras(item.Name)
+			if item:IsA("BasePart") and nome == "head" then
+				cabeca = cabeca or item
+			elseif item:IsA("Bone") then
+				-- nome mais curto primeiro: "Head" ganha de "HeadTop_End"
+				if nome:find("head", 1, true) and #nome < letras then
+					osso, letras = item, #nome
+				elseif #mira.membros < 4 and (nome:find("hand$") or nome:find("foot$")) then
+					table.insert(mira.membros, { item = item, antes = nil })
+				end
+			end
+		end
+		mira.osso = osso
+	end
+	if cabeca then
+		mira.cabeca = cabeca
+		mira.meiaCabeca = math.min(3, cabeca.Size.Y / 2)
+	end
+	return mira
+end
+
+local function posicaoDe(item)
+	if item:IsA("Bone") then
+		return item.TransformedWorldCFrame.Position
+	end
+	return item.Position
+end
+
+local function pontoDaMira(mira)
+	if mira.cabeca and mira.cabeca.Parent then
+		return mira.cabeca.Position
+	elseif mira.osso and mira.osso.Parent then
+		return posicaoDe(mira.osso) + Vector3.new(0, mira.subirOsso, 0)
+	end
+	return mira.raiz.Position + Vector3.new(0, mira.alto, 0)
+end
+
+-- A cabeça guardada ainda serve? Sem cabeça, procura de novo de 2 em 2 segundos
+local function atualizarMira(marcador, personagem, raiz)
+	local mira = marcador.mira
+	if marcador.miraDe == personagem and mira.raiz == raiz then
+		local parte = mira.cabeca or mira.osso
+		if parte and parte.Parent or not parte and os.clock() < marcador.miraEm then
+			return
+		end
+	else
+		marcador.posAntes = nil
+	end
+	marcador.mira = acharMira(personagem, raiz)
+	marcador.miraDe = personagem
+	marcador.miraEm = os.clock() + 2
+end
+
+-- alvo = { personagem, nome, time, npc, humanoide, raiz, vida, vidaMax }
+-- (humanoide e vida podem ser nil: nem todo NPC tem)
+-- Devolve true se a skin dele está sendo mostrada através da parede
+local function atualizarMarcador(alvo, marcador, origem, camera)
+	local personagem = alvo.personagem
+	local raiz = alvo.raiz
+	local distancia = raiz and (raiz.Position - origem).Magnitude
+	local morto = alvo.vida ~= nil and alvo.vida <= 0
+	local mesmoTime = alvo.time ~= nil and alvo.time == jogador.Team
+
+	if not personagem or not raiz or morto
+		or distancia > cfg.espAlcance or (cfg.espIgnorarTime and mesmoTime) then
+		marcador.distancia = nil
+		marcador.mostrarTexto = false
+		marcador.contorno.Enabled = false
+		esconderSkin(marcador)
+		devolverNomeDoRoblox(marcador)
+		return false
+	end
+
+	marcador.npc = alvo.npc
+	if alvo.npc then
+		medirCorpo(marcador, personagem, raiz)
+	end
+	atualizarMira(marcador, personagem, raiz)
+
+	if cfg.espEsconderNome and alvo.humanoide then
+		esconderNomeDoRoblox(marcador, alvo.humanoide)
+	else
+		devolverNomeDoRoblox(marcador)
+	end
+
+	local comSkin = cfg.espSkin
+		and atrasDeAlgo(camera, personagem, raiz.Position + Vector3.new(0, marcador.meio, 0), marcador.meiaAltura)
+		and mostrarSkin(marcador, personagem)
+	if not comSkin then
+		esconderSkin(marcador)
+	end
+
+	local cor = Color3.fromRGB(cfg.espR, cfg.espG, cfg.espB)
+	if alvo.npc then
+		cor = Color3.fromRGB(cfg.espNpcR, cfg.espNpcG, cfg.espNpcB)
+	elseif cfg.espCorDoTime and alvo.time then
+		cor = alvo.time.TeamColor.Color
+	end
+
+	marcador.contorno.Adornee = personagem
+	marcador.contorno.FillColor = cor
+	marcador.contorno.FillTransparency = 1 - cfg.espFundo / 100
+	marcador.contorno.OutlineColor = cor
+	marcador.contorno.Enabled = cfg.espCorpo and not comSkin
+
+	local conteudo, letras, linhas = textoDoEsp(alvo.nome, alvo.vida, alvo.vidaMax, distancia)
+	local tamanho = tamanhoDoTexto(distancia)
+	marcador.rotulo.Text = conteudo
+	marcador.rotulo.TextSize = tamanho
+	marcador.rotulo.TextColor3 = cor
+
+	-- usado por organizarTextos e desenharTextos
+	marcador.cor = cor
+	marcador.distancia = distancia
+	marcador.raiz = raiz
+	marcador.largura = letras * tamanho * 0.62 -- largura aproximada em pixels
+	marcador.altura = linhas * tamanho * 1.25
+	return comSkin
+end
+
+-- Sobe o texto até não encostar em nenhum outro; devolve nil se teria que subir demais
+local function acharEspaco(ocupados, x, y, largura, altura)
+	local base = y
+	local livre
+	repeat
+		livre = true
+		for _, area in ipairs(ocupados) do
+			if math.abs(x - area.x) < (largura + area.largura) / 2
+				and base > area.base - area.altura and base - altura < area.base then
+				base = area.base - area.altura - 4 -- espaço para balançar sem encostar
+				livre = false
+			end
+		end
+	until livre
+	if y - base > SUBIDA_MAXIMA then
+		return nil
+	end
+	return base
+end
+
+-- Players escolhem o lugar antes dos NPCs, e os mais próximos antes dos distantes.
+-- Os outros empilham em cima ou ficam sem texto.
+local function organizarTextos(camera)
+	local fila = {}
+	for _, marcador in pairs(marcadores) do
+		if marcador.distancia then
+			table.insert(fila, marcador)
+		end
+	end
+	table.sort(fila, function(a, b)
+		if a.npc ~= b.npc then
+			return b.npc
+		end
+		return a.distancia < b.distancia
+	end)
+
+	local ocupados = {}
+	local tela = camera.ViewportSize
+	for _, marcador in ipairs(fila) do
+		local ponto = camera:WorldToViewportPoint(marcador.raiz.Position + Vector3.new(0, marcador.topo + ESPACO_TEXTO, 0))
+		local naTela = ponto.Z > 0 and ponto.X > -100 and ponto.X < tela.X + 100
+			and ponto.Y > -100 and ponto.Y < tela.Y + 100
+
+		local base = nil
+		if naTela and marcador.altura > 0 and #ocupados < cfg.espMaxNomes then
+			base = acharEspaco(ocupados, ponto.X, ponto.Y, marcador.largura, marcador.altura)
+		end
+		marcador.mostrarTexto = base ~= nil
+		if base then
+			marcador.subidaAlvo = ponto.Y - base
+			table.insert(ocupados, {
+				x = ponto.X, base = base, largura = marcador.largura, altura = marcador.altura,
+			})
+		end
+	end
+end
+
+-- Deixa movimento pequeno visível e movimento enorme sob controle (16 = andar normal)
+local function equilibrar(velocidade)
+	local valor = math.min(40, 16 * (math.abs(velocidade) / 16) ^ 0.6)
+	return velocidade < 0 and -valor or valor
+end
+
+-- Mede quanto o corpo se mexeu no mapa. A câmera não entra na conta.
+-- lado e cima: para onde ele foi, visto da tela; agito: de 0 (parado) a 1 (correndo, dançando, batendo)
+local function medirMovimento(marcador, camera, dt)
+	dt = math.max(dt, 1 / 240)
+	local posicao = pontoDaMira(marcador.mira)
+	local andou = marcador.posAntes and posicao - marcador.posAntes or Vector3.new()
+	marcador.posAntes = posicao
+	if andou.Magnitude > 30 then
+		andou = Vector3.new() -- teleporte não conta
+	end
+	local rapidez = math.min(1, dt * 12) -- suaviza os trancos da internet
+	marcador.velocidade = marcador.velocidade:Lerp(andou / dt, rapidez)
+
+	-- Mãos e pés em relação ao corpo: pega soco, dança, emote e giro
+	local maior = 0
+	local centro = marcador.raiz.Position
+	for _, membro in ipairs(marcador.mira.membros) do
+		if membro.item.Parent then
+			local relativa = posicaoDe(membro.item) - centro
+			if membro.antes then
+				maior = math.max(maior, (relativa - membro.antes).Magnitude / dt)
+			end
+			membro.antes = relativa
+		end
+	end
+	local agito = math.min(1, math.max(marcador.velocidade.Magnitude, maior * 0.7) / 14)
+	marcador.agito = marcador.agito + (agito - marcador.agito) * math.min(1, dt * 6)
+
+	return {
+		lado = equilibrar(marcador.velocidade:Dot(camera.CFrame.RightVector)),
+		cima = equilibrar(marcador.velocidade.Y),
+		agito = marcador.agito,
+	}
+end
+
+-- Física do nome: sobe quicando como um balão solto e é puxado pelo corpo do dono
+local function moverBalao(marcador, movimento, dt)
+	if not marcador.subida then -- acabou de aparecer: sai da cabeça e sobe
+		marcador.subida, marcador.velSubida = 0, 0
+		marcador.lado, marcador.velLado = 0, 0
+	end
+	marcador.tempoVento = marcador.tempoVento + dt * (2 + 7 * movimento.agito) -- ondula mais rápido com mais agito
+	local solto = math.min(1, marcador.subidaAlvo / 40) * cfg.espBalanco / 100 -- fio curto balança menos
+
+	-- Pulou: o nome atrasa e depois quica
+	marcador.velSubida = marcador.velSubida
+		+ ((marcador.subidaAlvo - marcador.subida) * 90 - marcador.velSubida * 8
+			- movimento.cima * 15 * solto) * dt
+	marcador.subida = marcador.subida + marcador.velSubida * dt
+	if marcador.subida < 0 then
+		marcador.subida, marcador.velSubida = 0, 0
+	end
+
+	-- Andou: o nome fica para trás; parou: volta balançando
+	marcador.velLado = marcador.velLado
+		+ (-movimento.lado * ARRASTO_NOME * solto - marcador.lado * 50 - marcador.velLado * 3) * dt
+	marcador.lado = marcador.lado + marcador.velLado * dt
+
+	local limite = math.min(28, marcador.subida * 0.4) * cfg.espBalanco / 100
+	if math.abs(marcador.lado) > limite then
+		marcador.lado = marcador.lado > 0 and limite or -limite
+		marcador.velLado = 0
+	end
+end
+
+-- A cada quadro: move os nomes e os fios
+local function desenharTextos(camera, dtReal)
+	local dt = math.min(dtReal, 1 / 30) -- uma travada não faz a física explodir
+	local tela = camera.ViewportSize
+	for _, marcador in pairs(marcadores) do
+		local ponto = marcador.mostrarTexto and camera:WorldToViewportPoint(marcador.raiz.Position + Vector3.new(0, marcador.topo + ESPACO_TEXTO, 0))
+		if ponto and ponto.Z > 0 then
+			local movimento = medirMovimento(marcador, camera, dtReal)
+			moverBalao(marcador, movimento, dt)
+			local x, base = ponto.X + marcador.lado, ponto.Y - marcador.subida
+			marcador.rotulo.Position = UDim2.fromScale(x / tela.X, base / tela.Y)
+			marcador.rotulo.Visible = true
+
+			if cfg.espLinha and marcador.subida > SUBIDA_PARA_LINHA then
+				-- prende no alto da cabeça de verdade, então segue a animação também
+				local cabeca = camera:WorldToViewportPoint(
+					pontoDaMira(marcador.mira) + Vector3.new(0, marcador.mira.meiaCabeca, 0))
+				atualizarCorda(marcador, x, base + 2, cabeca.X, cabeca.Y, movimento, tela, dt)
+			else
+				esconderCorda(marcador.corda)
+			end
+		else
+			marcador.subida = nil
+			marcador.posAntes = nil
+			marcador.rotulo.Visible = false
+			esconderCorda(marcador.corda)
+		end
+	end
+end
+
+---------- NPCs: como reconhecer
+-- 1. Tem Humanoid (o normal do Roblox)
+-- 2. Tem ossos ou partes com nome de corpo (cabeça, tronco, braço, perna) e se mexe
+-- 3. É animado por AnimationController e tem vida ou muitos ossos
+-- 4. Está numa pasta ou tem uma tag tipo "NPCs", "Enemies", "Zombies"
+
+local CollectionService = game:GetService("CollectionService")
+
+local PISTAS = {} -- nomes de pastas e tags
+for _, nome in ipairs({
+	"npc", "npcs", "enemy", "enemies", "mob", "mobs", "zombie", "zombies", "monster", "monsters",
+	"bot", "bots", "boss", "bosses", "creature", "creatures", "animal", "animals", "villager", "villagers",
+	"inimigo", "inimigos", "zumbi", "zumbis", "monstro", "monstros", "animais",
+}) do
+	PISTAS[nome] = true
+end
+
+local PALAVRAS_OSSO = {
+	cabeca = { "head", "skull", "cabeca" },
+	tronco = { "spine", "chest", "torso", "pelvis", "hips", "neck" },
+	braco = { "arm", "hand", "shoulder", "clavicle" },
+	perna = { "leg", "foot", "thigh", "calf", "knee", "shin" },
+}
+local NOMES_PARTE = {
+	head = "cabeca", torso = "tronco", uppertorso = "tronco", lowertorso = "tronco", humanoidrootpart = "tronco",
+}
+for _, lado in ipairs({ "left", "right" }) do
+	for _, nome in ipairs({ "arm", "upperarm", "lowerarm", "hand" }) do
+		NOMES_PARTE[lado .. nome] = "braco"
+	end
+	for _, nome in ipairs({ "leg", "upperleg", "lowerleg", "foot" }) do
+		NOMES_PARTE[lado .. nome] = "perna"
+	end
+end
+
+local NOMES_VIDA = { "Health", "health", "HP", "Hp", "hp", "CurrentHealth", "Vida", "vida" }
+local NOMES_VIDA_MAX = { "MaxHealth", "maxHealth", "maxhealth", "MaxHP", "MaxHp", "maxHp", "VidaMax", "VidaMaxima" }
+
+local function parteDoCorpo(nome, osso)
+	nome = soLetras(nome)
+	if not osso then
+		return NOMES_PARTE[nome]
+	end
+	nome = nome:gsub("armature", ""):gsub("handle", "") -- não são braço nem mão
+	for categoria, palavras in pairs(PALAVRAS_OSSO) do
+		for _, palavra in ipairs(palavras) do
+			if nome:find(palavra, 1, true) then
+				return categoria
+			end
+		end
+	end
+	return nil
+end
+
+-- Procura um número com um desses nomes, em atributos ou em valores dentro do modelo
+local function lerNumero(modelo, nomes)
+	for _, nome in ipairs(nomes) do
+		local valor = modelo:GetAttribute(nome)
+		if type(valor) == "number" then
+			return valor
+		end
+		local objeto = modelo:FindFirstChild(nome)
+		if objeto and objeto:IsA("ValueBase") and type(objeto.Value) == "number" then
+			return objeto.Value
+		end
+	end
+	return nil
+end
+
+-- Vida do próprio jogo primeiro, depois a do Humanoid; nil quando não dá para saber
+local function vidaDoNpc(modelo, humanoide)
+	local vida = lerNumero(modelo, NOMES_VIDA)
+	if vida then
+		return vida, lerNumero(modelo, NOMES_VIDA_MAX)
+	end
+	if humanoide and humanoide.MaxHealth > 0 then
+		return humanoide.Health, humanoide.MaxHealth
+	end
+	return nil, nil
+end
+
+local function temPista(modelo)
+	for _, tag in ipairs(CollectionService:GetTags(modelo)) do
+		if PISTAS[soLetras(tag)] then
+			return true
+		end
+	end
+	local acima = modelo.Parent
+	while acima and acima ~= workspace do
+		if PISTAS[soLetras(acima.Name)] then
+			return true
+		end
+		acima = acima.Parent
+	end
+	return false
+end
+
+-- Devolve se é NPC e o Humanoid dele (se tiver)
+local function reconhecerNpc(modelo)
+	local humanoide = modelo:FindFirstChildOfClass("Humanoid") or modelo:FindFirstChildWhichIsA("Humanoid", true)
+	if humanoide then
+		return true, humanoide
+	end
+
+	local itens = modelo:GetDescendants()
+	if #itens > 2000 then
+		return false, nil -- grande demais: deve ser um pedaço do mapa
+	end
+	local partes, ossos, corpo = 0, 0, 0
+	local animado, juntas = false, false
+	local achadas = {}
+	for _, item in ipairs(itens) do
+		local osso, parte = item:IsA("Bone"), item:IsA("BasePart")
+		if osso then
+			ossos = ossos + 1
+		elseif parte then
+			partes = partes + 1
+		elseif item:IsA("AnimationController") then
+			animado = true
+		elseif item:IsA("Motor6D") then
+			juntas = true
+		end
+		local categoria = (osso or parte) and parteDoCorpo(item.Name, osso)
+		if categoria and not achadas[categoria] then
+			achadas[categoria] = true
+			corpo = corpo + 1
+		end
+	end
+	if partes == 0 then
+		return false, nil
+	end
+
+	local temVida = lerNumero(modelo, NOMES_VIDA) ~= nil
+	local seMexe = animado or juntas or ossos > 0
+	local direto = modelo.Parent ~= nil and modelo.Parent ~= workspace and PISTAS[soLetras(modelo.Parent.Name)]
+	local sim = (corpo >= 2 and seMexe)
+		or (animado and ossos >= 12)
+		or (temVida and (corpo >= 1 or animado))
+		or direto
+		or ((corpo >= 1 or animado or temVida) and temPista(modelo))
+	return sim and true or false, nil
+end
+
+---------- NPCs: procurar no mapa
+
+local GATILHOS = { Humanoid = true, AnimationController = true, Bone = true, Motor6D = true }
+local candidatos = {} -- [modelo] = { quando, tentativa }, para avaliar aos poucos
+local npcs = {} -- [modelo] = { humanoide, raiz }
+
+local function modeloAcima(item)
+	while item and item ~= workspace do
+		if item:IsA("Model") then
+			return item
+		end
+		item = item.Parent
+	end
+	return nil
+end
+
+-- O corpo pode estar em um modelo dentro do NPC; aqui acha o modelo de fora
+local function donoDoCorpo(modelo)
+	local dono, acima = modelo, modelo.Parent
+	while acima and acima ~= workspace do
+		if acima:IsA("Model") and (acima:FindFirstChildOfClass("Humanoid")
+			or acima:FindFirstChildOfClass("AnimationController")
+			or lerNumero(acima, NOMES_VIDA)
+			or Players:GetPlayerFromCharacter(acima)) then
+			dono = acima
+		end
+		acima = acima.Parent
+	end
+	return dono
+end
+
+local function anotarCandidato(item)
+	local classe = item.ClassName
+	if classe == "Model" then
+		local pai = item.Parent
+		if not pai or pai == workspace or not PISTAS[soLetras(pai.Name)] then
+			return
+		end
+	elseif not GATILHOS[classe] then
+		return
+	end
+	local modelo = modeloAcima(item)
+	if modelo and not candidatos[modelo] then
+		candidatos[modelo] = { quando = os.clock() + 0.5, tentativa = 1 } -- espera o corpo carregar
+	end
+end
+table.insert(conexoes, workspace.DescendantAdded:Connect(anotarCandidato))
+table.insert(conexoes, workspace.DescendantRemoving:Connect(function(item)
+	candidatos[item] = nil
+	npcs[item] = nil
+end))
+for _, item in ipairs(workspace:GetDescendants()) do
+	anotarCandidato(item)
+end
+
+-- Avalia no máximo 3 milésimos de segundo por vez, para não travar
+local function avaliarCandidatos()
+	local inicio = os.clock()
+	for modelo, espera in pairs(candidatos) do
+		if os.clock() - inicio > 0.003 then
+			break
+		end
+		if inicio >= espera.quando then
+			local depois = nil
+			if modelo:IsDescendantOf(workspace) then
+				local dono = donoDoCorpo(modelo)
+				local sim, humanoide = reconhecerNpc(dono)
+				if sim then
+					npcs[dono] = npcs[dono] or {}
+					npcs[dono].humanoide = humanoide
+				elseif espera.tentativa == 1 then
+					depois = { quando = inicio + 5, tentativa = 2 } -- pode ter faltado carregar algo
+				end
+			end
+			candidatos[modelo] = depois
+		end
+	end
+end
+
+-- Arma ou corpo dentro de um NPC ou player já marcado não ganha outra marca
+local function dentroDeOutro(modelo)
+	local acima = modelo.Parent
+	while acima and acima ~= workspace do
+		if npcs[acima] or (acima:IsA("Model") and Players:GetPlayerFromCharacter(acima)) then
+			return true
+		end
+		acima = acima.Parent
+	end
+	return false
+end
+
+-- Devolve os NPCs vivos mais próximos, até o limite
+local function npcsProximos(origem, camera, limite)
+	local lista = {}
+	for modelo, info in pairs(npcs) do
+		local humanoide = info.humanoide
+		if (humanoide or cfg.espNpcExtra)
+			and not Players:GetPlayerFromCharacter(modelo)
+			and not modelo:IsDescendantOf(camera) then -- braços de jogo em 1ª pessoa ficam na câmera
+			if not info.raiz or not info.raiz.Parent then
+				info.raiz = acharRaiz(modelo)
+			end
+			local distancia = info.raiz and (info.raiz.Position - origem).Magnitude
+			if distancia and distancia <= cfg.espAlcance and not dentroDeOutro(modelo) then
+				local vida, vidaMax = vidaDoNpc(modelo, humanoide)
+				if not vida or vida > 0 then
+					table.insert(lista, {
+						personagem = modelo,
+						nome = humanoide and humanoide.DisplayName ~= "" and humanoide.DisplayName or modelo.Name,
+						npc = true,
+						humanoide = humanoide,
+						raiz = info.raiz,
+						vida = vida,
+						vidaMax = vidaMax,
+						distancia = distancia,
+					})
+				end
+			end
+		end
+	end
+	table.sort(lista, function(a, b)
+		return a.distancia < b.distancia
+	end)
+	for i = #lista, limite + 1, -1 do
+		lista[i] = nil
+	end
+	return lista
+end
+
+local function atualizarEsp()
+	if not cfg.espAtivo then
+		for _, marcador in pairs(marcadores) do
+			apagarMarcador(marcador)
+		end
+		marcadores = {}
+		telaSkin.Visible = false
+		return
+	end
+
+	local camera = workspace.CurrentCamera
+	local personagem = jogador.Character
+	local minhaRaiz = personagem and personagem:FindFirstChild("HumanoidRootPart")
+	if not camera then
+		return
+	end
+	local origem = minhaRaiz and minhaRaiz.Position or camera.CFrame.Position
+
+	local algumaSkin = false
+	local vistos = {}
+	local function marcar(chave, alvo)
+		vistos[chave] = true
+		marcadores[chave] = marcadores[chave] or criarMarcador()
+		if atualizarMarcador(alvo, marcadores[chave], origem, camera) then
+			algumaSkin = true
+		end
+	end
+
+	for _, outro in ipairs(Players:GetPlayers()) do
+		if outro ~= jogador then
+			local corpo = outro.Character
+			local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+			marcar(outro, {
+				personagem = corpo,
+				nome = outro.DisplayName,
+				time = outro.Team,
+				npc = false,
+				humanoide = humanoide,
+				raiz = corpo and acharRaiz(corpo),
+				vida = humanoide and humanoide.Health,
+				vidaMax = humanoide and humanoide.MaxHealth,
+			})
+		end
+	end
+	if cfg.espNpc then
+		for _, alvo in ipairs(npcsProximos(origem, camera, cfg.espMaxNpcs)) do
+			marcar(alvo.personagem, alvo)
+		end
+	end
+
+	-- Apaga a marca de quem saiu do jogo, morreu ou ficou longe demais
+	for chave, marcador in pairs(marcadores) do
+		if not vistos[chave] then
+			apagarMarcador(marcador)
+			marcadores[chave] = nil
+		end
+	end
+	telaSkin.Visible = algumaSkin
+	organizarTextos(camera)
+end
+
+---------------------------------------------------------------- CÂMERA SEGUE NPC
+
+local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, tampadoDesde }
+local solto = nil -- NPC que você largou: só vale de novo depois de sair do círculo
+local ultimoManual = 0 -- última vez que você mexeu na câmera
+
+local function mexeuNaCamera()
+	ultimoManual = os.clock()
+	if seguindo then
+		solto = seguindo.modelo
+		seguindo = nil
+	end
+end
+
+-- O dedo que anda com o personagem não conta como mexer na câmera
+local function noAnalogico(posicao)
+	local toque = playerGui:FindFirstChild("TouchGui")
+	local controles = toque and toque:FindFirstChild("TouchControlFrame")
+	for _, nome in ipairs({ "DynamicThumbstickFrame", "ThumbstickFrame" }) do
+		local area = controles and controles:FindFirstChild(nome)
+		if area and area.Visible then
+			local canto, tamanho = area.AbsolutePosition, area.AbsoluteSize
+			if posicao.X >= canto.X and posicao.X <= canto.X + tamanho.X
+				and posicao.Y >= canto.Y and posicao.Y <= canto.Y + tamanho.Y then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local toquesCamera = {} -- [toque] = posição onde começou
+
+table.insert(conexoes, UserInputService.InputBegan:Connect(function(input, usadoPorBotao)
+	if usadoPorBotao then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.Touch then
+		if not noAnalogico(input.Position) then
+			toquesCamera[input] = input.Position
+		end
+	elseif input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
+		mexeuNaCamera() -- setas do teclado giram a câmera
+	end
+end))
+
+table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
+	local tipo = input.UserInputType
+	if tipo == Enum.UserInputType.Touch then
+		local inicio = toquesCamera[input]
+		if inicio and (input.Position - inicio).Magnitude > 8 then
+			mexeuNaCamera()
+		end
+	elseif tipo == Enum.UserInputType.MouseMovement then
+		-- o mouse só gira a câmera quando está preso (botão direito ou 1ª pessoa)
+		if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default and input.Delta.Magnitude > 2 then
+			mexeuNaCamera()
+		end
+	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > 0.25 then
+		mexeuNaCamera()
+	end
+end))
+
+table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
+	toquesCamera[input] = nil
+end))
+
+-- Verdadeiro se tem algo entre a câmera e o ponto
+local function tampado(camera, modelo, ponto)
+	local ignorar = { modelo }
+	if jogador.Character then
+		table.insert(ignorar, jogador.Character)
+	end
+	filtroRaio.FilterDescendantsInstances = ignorar
+	local olho = camera.CFrame.Position
+	return workspace:Raycast(olho, ponto - olho, filtroRaio) ~= nil
+end
+
+-- Continua valendo? Para se ele morreu, sumiu, ficou longe ou passou 1 segundo escondido
+local function aindaSegue(camera, origem)
+	local raiz = seguindo.raiz
+	if not seguindo.modelo:IsDescendantOf(workspace) or not raiz.Parent
+		or (raiz.Position - origem).Magnitude > cfg.espAlcance then
+		return false
+	end
+	local vida = vidaDoNpc(seguindo.modelo, seguindo.humanoide)
+	if vida and vida <= 0 then
+		return false
+	end
+	if tampado(camera, seguindo.modelo, pontoDaMira(seguindo.mira)) then
+		seguindo.tampadoDesde = seguindo.tampadoDesde or os.clock()
+		return os.clock() - seguindo.tampadoDesde < 1
+	end
+	seguindo.tampadoDesde = nil
+	return true
+end
+
+-- Escolhe quem seguir e devolve o texto de status
+local function atualizarAlvoDaCamera()
+	local camera = workspace.CurrentCamera
+	if not cfg.cameraSegue or not camera then
+		seguindo, solto = nil, nil
+		return "desligada"
+	end
+	if camera.CameraType == Enum.CameraType.Scriptable then
+		seguindo = nil
+		return "o jogo está controlando a câmera"
+	end
+
+	local corpo = jogador.Character
+	local minhaRaiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+	local origem = minhaRaiz and minhaRaiz.Position or camera.CFrame.Position
+	if seguindo and not aindaSegue(camera, origem) then
+		seguindo = nil
+	end
+	if seguindo then
+		return "seguindo " .. seguindo.nome
+	end
+
+	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
+	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
+	local melhor, menor, soltoNoCirculo = nil, math.huge, false
+	for _, alvo in ipairs(npcsProximos(origem, camera, 100)) do
+		if corpoNoCirculo(camera, alvo.raiz, centroX, centroY, cfg.tamanho / 2) then
+			if alvo.personagem == solto then
+				soltoNoCirculo = true
+			else
+				-- com vários no círculo, vale o mais perto do centro
+				local mira = acharMira(alvo.personagem, alvo.raiz)
+				local cabeca = pontoDaMira(mira)
+				local ponto = camera:WorldToViewportPoint(cabeca)
+				local distancia = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
+				if distancia < menor and not tampado(camera, alvo.personagem, cabeca) then
+					melhor, menor = alvo, distancia
+					alvo.mira = mira
+				end
+			end
+		end
+	end
+	if not soltoNoCirculo then
+		solto = nil
+	end
+	if os.clock() - ultimoManual < 0.25 then
+		return "parada, você está mexendo"
+	end
+	if not melhor then
+		return "nenhum NPC no círculo"
+	end
+
+	seguindo = {
+		modelo = melhor.personagem,
+		humanoide = melhor.humanoide,
+		raiz = melhor.raiz,
+		mira = melhor.mira,
+		nome = melhor.nome,
+		tampadoDesde = nil,
+	}
+	return "seguindo " .. seguindo.nome
+end
+
+local function moverCamera(camera, dt)
+	if not seguindo or camera.CameraType == Enum.CameraType.Scriptable then
+		return
+	end
+	local atual = camera.CFrame
+	local ponto = pontoDaMira(seguindo.mira)
+	if (ponto - atual.Position).Magnitude > 1 then
+		local quanto = 1 - math.exp(-cfg.cameraVelocidade * dt)
+		camera.CFrame = atual:Lerp(CFrame.lookAt(atual.Position, ponto), quanto)
+	end
+end
+
+-- A cada quadro, depois que a câmera do jogo já se mexeu
+local NOME_RENDER = "CirculoHUD_" .. os.clock() -- nome diferente a cada execução
+RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, function(dt)
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	moverCamera(camera, dt)
+	desenharTextos(camera, dt)
+
+	-- As skins copiam a pose dos personagens e usam a mesma câmera do jogo
+	if telaSkin.Visible then
+		if telaSkin.CurrentCamera ~= camera then
+			telaSkin.CurrentCamera = camera
+		end
+		for _, marcador in pairs(marcadores) do
+			if marcador.skin and marcador.skin.modelo.Parent then
+				sincronizarSkin(marcador.skin)
+			end
+		end
+	end
+end)
+
+---------------------------------------------------------------- LOOP
+
+local proximoEsp = 0
+
+-- PreSimulation roda depois dos controles do Roblox, então o pulo não é cancelado por eles
+table.insert(conexoes, RunService.PreSimulation:Connect(function()
+	if cfg.arcoIris then
+		linha.Color = Color3.fromHSV((os.clock() * cfg.velocidade / 20) % 1, 1, 1)
+	end
+	statusTexto.Text = "Status: " .. atualizarPulo()
+	-- 10x por segundo basta: o contorno e o texto já seguem o player sozinhos
+	if os.clock() >= proximoEsp then
+		proximoEsp = os.clock() + 0.1
+		if cfg.cameraSegue or (cfg.espAtivo and cfg.espNpc) then
+			avaliarCandidatos()
+		end
+		atualizarEsp()
+		statusCamera.Text = "Câmera: " .. atualizarAlvoDaCamera()
+	end
+	if salvarEm and os.clock() >= salvarEm then
+		salvarAgora()
+	end
+end))
+
+---------------------------------------------------------------- BOTÕES DO TOPO
+
+local minimizado = false
+minimizar.Activated:Connect(function()
+	minimizado = not minimizado
+	corpo.Visible = not minimizado
+	painel.Size = UDim2.fromOffset(LARGURA, minimizado and ALTURA_TOPO or ALTURA)
+	minimizar.Text = minimizado and "+" or "-"
+end)
+
+-- Limpeza: roda quando a interface é destruída (pelo X ou ao executar de novo)
+gui.Destroying:Connect(function()
+	for _, conexao in ipairs(conexoes) do
+		conexao:Disconnect()
+	end
+	RunService:UnbindFromRenderStep(NOME_RENDER)
+	if salvarEm then
+		salvarAgora() -- não perde a última mudança
+	end
+	for _, marcador in pairs(marcadores) do
+		apagarMarcador(marcador) -- também devolve os nomes do Roblox
+	end
+	pastaEsp:Destroy()
+	guiEsp:Destroy()
+end)
+
+-- X: apaga tudo
+fechar.Activated:Connect(function()
+	gui:Destroy()
+end)
+
+mostrarAba("Círculo")
+atualizarTudo()
+gui.Parent = playerGui
