@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.5
-local VERSAO = "1.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.6
+local VERSAO = "1.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1992,17 +1992,34 @@ end
 
 ---------------------------------------------------------------- CÂMERA SEGUE NPC
 
-local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, olhar, desde, tampadoDesde }
+-- Enquanto trava, o script assume a câmera inteira (posição e direção) e desliga a do jogo.
+-- Ao soltar, devolve a câmera do jogo do jeito que estava.
+
+local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, visao, desde, tampadoDesde }
+local cameraAntes = nil -- { camera, tipo }: o que devolver ao soltar
 local solto, soltoEm = nil, 0 -- NPC que você largou e quando
 local toquesCamera = {} -- [toque] = { inicio, atual }
 local mouseAndou = 0 -- pixels desde que travou
 local analogico, analogicoEm = 0, 0 -- força do analógico direito e hora do último aviso dele
 local ARRASTE_PARA_SOLTAR = 30 -- pixels: menos que isso é tremida do dedo, não é vontade de sair
 
+local function pararDeSeguir()
+	seguindo = nil
+	if cameraAntes then
+		local camera, tipo = cameraAntes.camera, cameraAntes.tipo
+		cameraAntes = nil
+		-- se o jogo já trocou o tipo por conta própria, não mexe
+		if camera.CameraType == Enum.CameraType.Scriptable then
+			camera.CameraType = tipo
+		end
+	end
+end
+
+-- Você mexeu na câmera: solta e guarda qual NPC era
 local function largarNpc()
 	if seguindo then
 		solto = seguindo.modelo
-		seguindo = nil
+		pararDeSeguir()
 	end
 	soltoEm = os.clock()
 end
@@ -2095,6 +2112,10 @@ end
 -- também param, quando as opções da aba 🔥 estão desligadas.
 local function aindaSegue(camera, origem)
 	local raiz = seguindo.raiz
+	local minha = seguindo.visao.raiz
+	if minha and not minha.Parent then
+		return false -- você renasceu
+	end
 	if not seguindo.modelo:IsDescendantOf(workspace) or not raiz.Parent
 		or (raiz.Position - origem).Magnitude > alcanceDaTrava() then
 		return false
@@ -2115,11 +2136,104 @@ local function aindaSegue(camera, origem)
 	return true
 end
 
+-- Guarda onde a câmera está em relação a você (zoom e ombro) e desliga a câmera do jogo
+local function assumirCamera(camera)
+	local atual = camera.CFrame
+	local visao = { giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil }
+
+	local corpo = jogador.Character
+	local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+	if raiz then
+		local foco = camera.Focus.Position
+		if (foco - raiz.Position).Magnitude > 8 then
+			foco = raiz.Position + Vector3.new(0, 1.5, 0) -- foco estranho: usa a altura do pescoço
+		end
+		local recuo = atual.Rotation:Inverse() * (atual.Position - foco)
+		if recuo.Magnitude <= 60 then -- mais longe que isso, a câmera não está seguindo o seu corpo
+			visao.raiz, visao.foco, visao.recuo = raiz, foco - raiz.Position, recuo
+		end
+	end
+
+	cameraAntes = { camera = camera, tipo = camera.CameraType }
+	camera.CameraType = Enum.CameraType.Scriptable
+	return visao
+end
+
+-- Não deixa a câmera entrar na parede: aproxima ela de você
+local function semParede(foco, posicao)
+	local caminho = posicao - foco
+	if caminho.Magnitude < 0.5 then
+		return posicao
+	end
+	local ignorar = { seguindo.modelo }
+	if jogador.Character then
+		table.insert(ignorar, jogador.Character)
+	end
+	for _ = 1, 4 do
+		filtroRaio.FilterDescendantsInstances = ignorar
+		local batida = workspace:Raycast(foco, caminho, filtroRaio)
+		if not batida then
+			return posicao
+		end
+		local parte = batida.Instance
+		local modelo = parte:FindFirstAncestorOfClass("Model")
+		local corpoDeAlguem = modelo and modelo:FindFirstChildOfClass("Humanoid")
+		if parte.CanCollide and parte.Transparency < 0.3 and not corpoDeAlguem then
+			return batida.Position - caminho.Unit * 0.3
+		end
+		table.insert(ignorar, parte) -- vidro, folha ou personagem: olha através
+	end
+	return posicao
+end
+
+-- A cada quadro enquanto trava: põe a câmera atrás de você, virada para a cabeça do NPC
+local function conduzirCamera(camera, dt)
+	if not seguindo then
+		return
+	end
+	if not cameraAntes or cameraAntes.camera ~= camera then
+		pararDeSeguir() -- o jogo trocou de câmera
+		return
+	end
+	if camera.CameraType ~= Enum.CameraType.Scriptable then
+		camera.CameraType = Enum.CameraType.Scriptable
+	end
+
+	local visao = seguindo.visao
+	local cabeca = pontoDaMira(seguindo.mira)
+	local quanto = 1 - math.exp(-cfg.cameraVelocidade * dt)
+
+	if not visao.raiz then -- sem o seu corpo como referência: só gira, a posição fica com o jogo
+		local posicao = camera.CFrame.Position
+		if (cabeca - posicao).Magnitude > 1 then
+			visao.giro = visao.giro:Lerp(CFrame.lookAt(posicao, cabeca).Rotation, quanto)
+		end
+		camera.CFrame = CFrame.new(posicao) * visao.giro
+		return
+	end
+
+	local foco = visao.raiz.Position + visao.foco
+	if (cabeca - foco).Magnitude > 2 then -- colado em você, a direção ficaria girando sem parar
+		-- a posição depende da direção e a direção depende da posição, então acerta em algumas voltas
+		local giro = CFrame.lookAt(foco, cabeca).Rotation
+		for _ = 1, 6 do
+			local posicao = foco + giro * visao.recuo
+			if (cabeca - posicao).Magnitude > 0.5 then
+				giro = CFrame.lookAt(posicao, cabeca).Rotation
+			end
+		end
+		visao.giro = visao.giro:Lerp(giro, quanto)
+	end
+	camera.CFrame = CFrame.new(semParede(foco, foco + visao.giro * visao.recuo)) * visao.giro
+	camera.Focus = CFrame.new(foco)
+end
+
 -- Escolhe quem seguir e devolve o texto de status
 local function atualizarAlvoDaCamera()
 	local camera = workspace.CurrentCamera
 	if not cfg.cameraSegue or not camera then
-		seguindo, solto = nil, nil
+		pararDeSeguir()
+		solto = nil
 		return "desligada"
 	end
 
@@ -2135,8 +2249,13 @@ local function atualizarAlvoDaCamera()
 	local corpo = jogador.Character
 	local minhaRaiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
 	local origem = minhaRaiz and minhaRaiz.Position or camera.CFrame.Position
+	local meuHumanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+	if meuHumanoide and meuHumanoide.Health <= 0 then
+		pararDeSeguir() -- morto, a câmera precisa voltar para o jogo
+		return "esperando você renascer"
+	end
 	if seguindo and not aindaSegue(camera, origem) then
-		seguindo = nil
+		pararDeSeguir()
 	end
 	if seguindo then
 		return "seguindo " .. seguindo.nome
@@ -2186,7 +2305,7 @@ local function atualizarAlvoDaCamera()
 		raiz = melhor.raiz,
 		mira = melhor.mira,
 		nome = melhor.nome,
-		olhar = camera.CFrame.Rotation,
+		visao = assumirCamera(camera),
 		desde = os.clock(),
 		tampadoDesde = nil,
 	}
@@ -2198,37 +2317,14 @@ local function atualizarAlvoDaCamera()
 	return "seguindo " .. seguindo.nome
 end
 
--- A direção fica guardada em seguindo.olhar. Assim ela chega na cabeça mesmo se o jogo
--- tiver câmera própria e refizer a direção dela a cada quadro.
-local function moverCamera(camera, dt)
-	if not seguindo then
-		return
-	end
-	local posicao = camera.CFrame.Position
-	local ponto = pontoDaMira(seguindo.mira)
-	if (ponto - posicao).Magnitude > 1 then
-		local quanto = 1 - math.exp(-cfg.cameraVelocidade * dt)
-		seguindo.olhar = seguindo.olhar:Lerp(CFrame.lookAt(posicao, ponto).Rotation, quanto)
-	end
-	camera.CFrame = CFrame.new(posicao) * seguindo.olhar
-end
-
--- Alguns jogos mexem na câmera por aqui, então repete a direção sem avançar
-table.insert(conexoes, RunService.RenderStepped:Connect(function()
-	local camera = workspace.CurrentCamera
-	if seguindo and camera then
-		camera.CFrame = CFrame.new(camera.CFrame.Position) * seguindo.olhar
-	end
-end))
-
 -- A cada quadro, depois que a câmera do jogo já se mexeu
 local NOME_RENDER = "CirculoHUD_" .. os.clock() -- nome diferente a cada execução
-RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value + 2, function(dt)
+RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, function(dt)
 	local camera = workspace.CurrentCamera
 	if not camera then
 		return
 	end
-	moverCamera(camera, dt)
+	conduzirCamera(camera, dt)
 	desenharTextos(camera, dt)
 
 	-- As skins copiam a pose dos personagens e usam a mesma câmera do jogo
@@ -2928,6 +3024,7 @@ gui.Destroying:Connect(function()
 	for _, marcador in pairs(marcadores) do
 		apagarMarcador(marcador) -- também devolve os nomes do Roblox
 	end
+	pararDeSeguir() -- devolve a câmera do jogo
 	bolinhaDelta.restaurar()
 	pastaEsp:Destroy()
 	guiEsp:Destroy()
