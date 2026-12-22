@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.4
-local VERSAO = "1.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.5
+local VERSAO = "1.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1635,14 +1635,41 @@ local function temPista(modelo)
 	return false
 end
 
+local function modeloAcima(item)
+	while item and item ~= workspace do
+		if item:IsA("Model") then
+			return item
+		end
+		item = item.Parent
+	end
+	return nil
+end
+
 -- Devolve se é NPC e o Humanoid dele (se tiver)
 local function reconhecerNpc(modelo)
-	local humanoide = modelo:FindFirstChildOfClass("Humanoid") or modelo:FindFirstChildWhichIsA("Humanoid", true)
+	local humanoide = modelo:FindFirstChildOfClass("Humanoid")
 	if humanoide then
 		return true, humanoide
 	end
 
 	local itens = modelo:GetDescendants()
+	local dentro, humanoides, cabecas, animadores = nil, 0, 0, 0
+	for _, item in ipairs(itens) do
+		if item:IsA("Humanoid") then
+			dentro, humanoides = item, humanoides + 1
+		elseif item:IsA("AnimationController") then
+			animadores = animadores + 1
+		elseif item:IsA("BasePart") and soLetras(item.Name) == "head" then
+			cabecas = cabecas + 1
+		end
+	end
+	if humanoides > 1 or cabecas > 1 or animadores > 1 then
+		return false, nil -- é um grupo: cada NPC de dentro é reconhecido sozinho
+	elseif dentro then
+		-- Humanoid numa pasta do próprio modelo, ou num corpo interno de um NPC que guarda a vida fora
+		local dele = modeloAcima(dentro) == modelo or lerNumero(modelo, NOMES_VIDA) ~= nil
+		return dele, dele and dentro or nil
+	end
 	if #itens > 2000 then
 		return false, nil -- grande demais: deve ser um pedaço do mapa
 	end
@@ -1686,16 +1713,6 @@ end
 local GATILHOS = { Humanoid = true, AnimationController = true, Bone = true, Motor6D = true }
 local candidatos = {} -- [modelo] = { quando, tentativa }, para avaliar aos poucos
 local npcs = {} -- [modelo] = { humanoide, raiz }
-
-local function modeloAcima(item)
-	while item and item ~= workspace do
-		if item:IsA("Model") then
-			return item
-		end
-		item = item.Parent
-	end
-	return nil
-end
 
 -- O corpo pode estar em um modelo dentro do NPC; aqui acha o modelo de fora
 local function donoDoCorpo(modelo)
@@ -1751,8 +1768,11 @@ local function avaliarCandidatos()
 				if sim then
 					npcs[dono] = npcs[dono] or {}
 					npcs[dono].humanoide = humanoide
-				elseif espera.tentativa == 1 then
-					depois = { quando = inicio + 5, tentativa = 2 } -- pode ter faltado carregar algo
+				else
+					npcs[dono] = nil -- antes parecia um NPC, agora virou um grupo
+					if espera.tentativa == 1 then
+						depois = { quando = inicio + 5, tentativa = 2 } -- pode ter faltado carregar algo
+					end
 				end
 			end
 			candidatos[modelo] = depois
@@ -1825,7 +1845,12 @@ do
 			for _, item in ipairs(outro:GetChildren()) do
 				if item:IsA("ObjectValue") and item.Value
 					and (item.Value == modelo or item.Value:IsDescendantOf(modelo)) then
-					return true
+					local nome = soLetras(item.Name) -- "Target" ou "Quest" podem apontar para um NPC
+					for _, palavra in ipairs({ "char", "body", "rig", "morph", "avatar", "corpo" }) do
+						if nome:find(palavra, 1, true) then
+							return true
+						end
+					end
 				end
 			end
 		end
@@ -1967,16 +1992,19 @@ end
 
 ---------------------------------------------------------------- CÂMERA SEGUE NPC
 
-local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, tampadoDesde }
-local solto = nil -- NPC que você largou: só vale de novo depois de sair do círculo
-local ultimoManual = 0 -- última vez que você mexeu na câmera
+local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, olhar, desde, tampadoDesde }
+local solto, soltoEm = nil, 0 -- NPC que você largou e quando
+local toquesCamera = {} -- [toque] = { inicio, atual }
+local mouseAndou = 0 -- pixels desde que travou
+local analogico, analogicoEm = 0, 0 -- força do analógico direito e hora do último aviso dele
+local ARRASTE_PARA_SOLTAR = 30 -- pixels: menos que isso é tremida do dedo, não é vontade de sair
 
-local function mexeuNaCamera()
-	ultimoManual = os.clock()
+local function largarNpc()
 	if seguindo then
 		solto = seguindo.modelo
 		seguindo = nil
 	end
+	soltoEm = os.clock()
 end
 
 -- O dedo que anda com o personagem não conta como mexer na câmera
@@ -1996,40 +2024,55 @@ local function noAnalogico(posicao)
 	return false
 end
 
-local toquesCamera = {} -- [toque] = posição onde começou
-
 table.insert(conexoes, UserInputService.InputBegan:Connect(function(input, usadoPorBotao)
 	if usadoPorBotao then
 		return
 	end
 	if input.UserInputType == Enum.UserInputType.Touch then
-		if not noAnalogico(input.Position) then
-			toquesCamera[input] = input.Position
+		-- o lado esquerdo da tela é para andar, mesmo em jogo com controle próprio
+		local camera = workspace.CurrentCamera
+		local ladoDaCamera = not camera or input.Position.X > camera.ViewportSize.X * 0.35
+		if ladoDaCamera and not noAnalogico(input.Position) then
+			toquesCamera[input] = { inicio = input.Position, atual = input.Position }
 		end
 	elseif input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
-		mexeuNaCamera() -- setas do teclado giram a câmera
+		largarNpc() -- setas do teclado giram a câmera
 	end
 end))
 
 table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 	local tipo = input.UserInputType
+	local mexeu, soltar = false, false
 	if tipo == Enum.UserInputType.Touch then
-		local inicio = toquesCamera[input]
-		if inicio and (input.Position - inicio).Magnitude > 8 then
-			mexeuNaCamera()
+		local toque = toquesCamera[input]
+		if toque then
+			toque.atual = input.Position
+			mexeu = true
+			soltar = (toque.atual - toque.inicio).Magnitude > ARRASTE_PARA_SOLTAR
 		end
 	elseif tipo == Enum.UserInputType.MouseMovement then
 		-- o mouse só gira a câmera quando está preso (botão direito ou 1ª pessoa)
-		if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default and input.Delta.Magnitude > 2 then
-			mexeuNaCamera()
+		if UserInputService.MouseEnabled and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+			mouseAndou = mouseAndou + input.Delta.Magnitude
+			mexeu = input.Delta.Magnitude > 2
+			soltar = mouseAndou > ARRASTE_PARA_SOLTAR
 		end
-	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > 0.25 then
-		mexeuNaCamera()
+	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
+		analogico, analogicoEm = input.Position.Magnitude, os.clock()
+	end
+
+	if seguindo and soltar then
+		largarNpc()
+	elseif solto and mexeu then
+		soltoEm = os.clock()
 	end
 end))
 
 table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
 	toquesCamera[input] = nil
+	if input.KeyCode == Enum.KeyCode.Thumbstick2 then
+		analogico = 0
+	end
 end))
 
 -- Verdadeiro se tem algo entre a câmera e o ponto
@@ -2079,9 +2122,14 @@ local function atualizarAlvoDaCamera()
 		seguindo, solto = nil, nil
 		return "desligada"
 	end
-	if camera.CameraType == Enum.CameraType.Scriptable then
-		seguindo = nil
-		return "o jogo está controlando a câmera"
+
+	-- Analógico empurrado de verdade. Sem aviso recente, pode ser um valor preso.
+	if analogico > 0.35 and os.clock() - analogicoEm < 0.3 then
+		if seguindo and os.clock() - seguindo.desde > 0.3 then
+			largarNpc()
+		elseif solto then
+			soltoEm = os.clock()
+		end
 	end
 
 	local corpo = jogador.Character
@@ -2097,31 +2145,39 @@ local function atualizarAlvoDaCamera()
 	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
 	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
 	local melhor, menor, soltoNoCirculo = nil, math.huge, false
-	for _, alvo in ipairs(npcsProximos(origem, camera, math.huge, alcanceDaTrava())) do
+	local lista = npcsProximos(origem, camera, math.huge, alcanceDaTrava())
+	for _, alvo in ipairs(lista) do
 		if corpoNoCirculo(camera, alvo.raiz, centroX, centroY, cfg.tamanho / 2) then
 			if alvo.personagem == solto then
 				soltoNoCirculo = true
 			elseif not alvo.duvida then
-				-- com vários no círculo, vale o mais perto do centro
 				local mira = acharMira(alvo.personagem, alvo.raiz)
 				local cabeca = pontoDaMira(mira)
-				local ponto = camera:WorldToViewportPoint(cabeca)
-				local distancia = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
-				if distancia < menor and (cfg.cameraParede or not tampado(camera, alvo.personagem, cabeca)) then
-					melhor, menor = alvo, distancia
-					alvo.mira = mira
+				local escondido = tampado(camera, alvo.personagem, cabeca)
+				if cfg.cameraParede or not escondido then
+					-- quem está à vista vem antes de quem está atrás da parede; depois, o mais perto do centro
+					local ponto = camera:WorldToViewportPoint(cabeca)
+					local pontos = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2 + (escondido and 1e9 or 0)
+					if pontos < menor then
+						melhor, menor = alvo, pontos
+						alvo.mira = mira
+					end
 				end
 			end
 		end
 	end
-	if not soltoNoCirculo then
+
+	-- O NPC que você largou volta a valer quando sai do círculo ou 1 segundo depois de você parar de mexer
+	if solto and (not soltoNoCirculo or os.clock() - soltoEm > 1) then
 		solto = nil
 	end
-	if os.clock() - ultimoManual < 0.25 then
-		return "parada, você está mexendo"
-	end
 	if not melhor then
-		return "nenhum NPC no círculo"
+		if solto then
+			return "solta, você mexeu na câmera"
+		elseif #lista == 0 then
+			return "não reconheci nenhum NPC aqui"
+		end
+		return "nenhum NPC no círculo (" .. #lista .. " no mapa)"
 	end
 
 	seguindo = {
@@ -2130,26 +2186,44 @@ local function atualizarAlvoDaCamera()
 		raiz = melhor.raiz,
 		mira = melhor.mira,
 		nome = melhor.nome,
+		olhar = camera.CFrame.Rotation,
+		desde = os.clock(),
 		tampadoDesde = nil,
 	}
+	-- só conta como "mexer" o que você arrastar a partir de agora
+	mouseAndou = 0
+	for _, toque in pairs(toquesCamera) do
+		toque.inicio = toque.atual
+	end
 	return "seguindo " .. seguindo.nome
 end
 
+-- A direção fica guardada em seguindo.olhar. Assim ela chega na cabeça mesmo se o jogo
+-- tiver câmera própria e refizer a direção dela a cada quadro.
 local function moverCamera(camera, dt)
-	if not seguindo or camera.CameraType == Enum.CameraType.Scriptable then
+	if not seguindo then
 		return
 	end
-	local atual = camera.CFrame
+	local posicao = camera.CFrame.Position
 	local ponto = pontoDaMira(seguindo.mira)
-	if (ponto - atual.Position).Magnitude > 1 then
+	if (ponto - posicao).Magnitude > 1 then
 		local quanto = 1 - math.exp(-cfg.cameraVelocidade * dt)
-		camera.CFrame = atual:Lerp(CFrame.lookAt(atual.Position, ponto), quanto)
+		seguindo.olhar = seguindo.olhar:Lerp(CFrame.lookAt(posicao, ponto).Rotation, quanto)
 	end
+	camera.CFrame = CFrame.new(posicao) * seguindo.olhar
 end
+
+-- Alguns jogos mexem na câmera por aqui, então repete a direção sem avançar
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	local camera = workspace.CurrentCamera
+	if seguindo and camera then
+		camera.CFrame = CFrame.new(camera.CFrame.Position) * seguindo.olhar
+	end
+end))
 
 -- A cada quadro, depois que a câmera do jogo já se mexeu
 local NOME_RENDER = "CirculoHUD_" .. os.clock() -- nome diferente a cada execução
-RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, function(dt)
+RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value + 2, function(dt)
 	local camera = workspace.CurrentCamera
 	if not camera then
 		return
