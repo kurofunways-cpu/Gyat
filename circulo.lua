@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.6
-local VERSAO = "1.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.7
+local VERSAO = "1.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1995,13 +1995,13 @@ end
 -- Enquanto trava, o script assume a câmera inteira (posição e direção) e desliga a do jogo.
 -- Ao soltar, devolve a câmera do jogo do jeito que estava.
 
-local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, visao, desde, tampadoDesde }
+local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, visao, tampadoDesde }
 local cameraAntes = nil -- { camera, tipo }: o que devolver ao soltar
-local solto, soltoEm = nil, 0 -- NPC que você largou e quando
-local toquesCamera = {} -- [toque] = { inicio, atual }
-local mouseAndou = 0 -- pixels desde que travou
-local analogico, analogicoEm = 0, 0 -- força do analógico direito e hora do último aviso dele
-local ARRASTE_PARA_SOLTAR = 30 -- pixels: menos que isso é tremida do dedo, não é vontade de sair
+local ultimoManual = 0 -- última vez que você mexeu na câmera
+local toquesCamera = {} -- [toque] = { base, baseEm, atual }
+local PAUSA_PARA_TRAVAR = 0.2 -- segundos sem mexer até poder travar de novo
+local TREMIDA = 4 -- pixels em 0,15 s: menos que isso é o dedo parado tremendo
+local ZONA_MORTA = 0.2 -- folga do analógico direito
 
 local function pararDeSeguir()
 	seguindo = nil
@@ -2015,13 +2015,12 @@ local function pararDeSeguir()
 	end
 end
 
--- Você mexeu na câmera: solta e guarda qual NPC era
-local function largarNpc()
+-- Enquanto você mexe na câmera, a trava fica solta
+local function mexeuNaCamera()
+	ultimoManual = os.clock()
 	if seguindo then
-		solto = seguindo.modelo
 		pararDeSeguir()
 	end
-	soltoEm = os.clock()
 end
 
 -- O dedo que anda com o personagem não conta como mexer na câmera
@@ -2050,47 +2049,55 @@ table.insert(conexoes, UserInputService.InputBegan:Connect(function(input, usado
 		local camera = workspace.CurrentCamera
 		local ladoDaCamera = not camera or input.Position.X > camera.ViewportSize.X * 0.35
 		if ladoDaCamera and not noAnalogico(input.Position) then
-			toquesCamera[input] = { inicio = input.Position, atual = input.Position }
+			toquesCamera[input] = { base = input.Position, baseEm = os.clock(), atual = input.Position }
 		end
 	elseif input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
-		largarNpc() -- setas do teclado giram a câmera
+		mexeuNaCamera() -- setas do teclado giram a câmera
 	end
 end))
 
 table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 	local tipo = input.UserInputType
-	local mexeu, soltar = false, false
 	if tipo == Enum.UserInputType.Touch then
 		local toque = toquesCamera[input]
 		if toque then
+			if os.clock() - toque.baseEm > 0.15 then
+				toque.base, toque.baseEm = toque.atual, os.clock()
+			end
 			toque.atual = input.Position
-			mexeu = true
-			soltar = (toque.atual - toque.inicio).Magnitude > ARRASTE_PARA_SOLTAR
+			if (toque.atual - toque.base).Magnitude > TREMIDA then
+				mexeuNaCamera()
+			end
 		end
 	elseif tipo == Enum.UserInputType.MouseMovement then
 		-- o mouse só gira a câmera quando está preso (botão direito ou 1ª pessoa)
-		if UserInputService.MouseEnabled and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
-			mouseAndou = mouseAndou + input.Delta.Magnitude
-			mexeu = input.Delta.Magnitude > 2
-			soltar = mouseAndou > ARRASTE_PARA_SOLTAR
+		if UserInputService.MouseEnabled and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default
+			and input.Delta.Magnitude > 2 then
+			mexeuNaCamera()
 		end
-	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
-		analogico, analogicoEm = input.Position.Magnitude, os.clock()
-	end
-
-	if seguindo and soltar then
-		largarNpc()
-	elseif solto and mexeu then
-		soltoEm = os.clock()
+	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > ZONA_MORTA then
+		mexeuNaCamera()
 	end
 end))
 
 table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
 	toquesCamera[input] = nil
-	if input.KeyCode == Enum.KeyCode.Thumbstick2 then
-		analogico = 0
-	end
 end))
+
+-- Analógico ou seta segurados parados não avisam nada, então pergunta direto
+local function segurandoCamera()
+	if UserInputService:IsKeyDown(Enum.KeyCode.Left) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
+		return true
+	end
+	for _, controle in ipairs(UserInputService:GetConnectedGamepads()) do
+		for _, botao in ipairs(UserInputService:GetGamepadState(controle)) do
+			if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > ZONA_MORTA then
+				return true
+			end
+		end
+	end
+	return false
+end
 
 -- Verdadeiro se tem algo entre a câmera e o ponto
 local function tampado(camera, modelo, ponto)
@@ -2233,17 +2240,13 @@ local function atualizarAlvoDaCamera()
 	local camera = workspace.CurrentCamera
 	if not cfg.cameraSegue or not camera then
 		pararDeSeguir()
-		solto = nil
 		return "desligada"
 	end
-
-	-- Analógico empurrado de verdade. Sem aviso recente, pode ser um valor preso.
-	if analogico > 0.35 and os.clock() - analogicoEm < 0.3 then
-		if seguindo and os.clock() - seguindo.desde > 0.3 then
-			largarNpc()
-		elseif solto then
-			soltoEm = os.clock()
-		end
+	if segurandoCamera() then
+		mexeuNaCamera()
+	end
+	if os.clock() - ultimoManual < PAUSA_PARA_TRAVAR then
+		return "solta enquanto você mexe"
 	end
 
 	local corpo = jogador.Character
@@ -2263,37 +2266,27 @@ local function atualizarAlvoDaCamera()
 
 	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
 	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
-	local melhor, menor, soltoNoCirculo = nil, math.huge, false
+	local melhor, menor = nil, math.huge
 	local lista = npcsProximos(origem, camera, math.huge, alcanceDaTrava())
 	for _, alvo in ipairs(lista) do
-		if corpoNoCirculo(camera, alvo.raiz, centroX, centroY, cfg.tamanho / 2) then
-			if alvo.personagem == solto then
-				soltoNoCirculo = true
-			elseif not alvo.duvida then
-				local mira = acharMira(alvo.personagem, alvo.raiz)
-				local cabeca = pontoDaMira(mira)
-				local escondido = tampado(camera, alvo.personagem, cabeca)
-				if cfg.cameraParede or not escondido then
-					-- quem está à vista vem antes de quem está atrás da parede; depois, o mais perto do centro
-					local ponto = camera:WorldToViewportPoint(cabeca)
-					local pontos = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2 + (escondido and 1e9 or 0)
-					if pontos < menor then
-						melhor, menor = alvo, pontos
-						alvo.mira = mira
-					end
+		if not alvo.duvida and corpoNoCirculo(camera, alvo.raiz, centroX, centroY, cfg.tamanho / 2) then
+			local mira = acharMira(alvo.personagem, alvo.raiz)
+			local cabeca = pontoDaMira(mira)
+			local escondido = tampado(camera, alvo.personagem, cabeca)
+			if cfg.cameraParede or not escondido then
+				-- quem está à vista vem antes de quem está atrás da parede; depois, o mais perto do centro
+				local ponto = camera:WorldToViewportPoint(cabeca)
+				local pontos = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2 + (escondido and 1e9 or 0)
+				if pontos < menor then
+					melhor, menor = alvo, pontos
+					alvo.mira = mira
 				end
 			end
 		end
 	end
 
-	-- O NPC que você largou volta a valer quando sai do círculo ou 1 segundo depois de você parar de mexer
-	if solto and (not soltoNoCirculo or os.clock() - soltoEm > 1) then
-		solto = nil
-	end
 	if not melhor then
-		if solto then
-			return "solta, você mexeu na câmera"
-		elseif #lista == 0 then
+		if #lista == 0 then
 			return "não reconheci nenhum NPC aqui"
 		end
 		return "nenhum NPC no círculo (" .. #lista .. " no mapa)"
@@ -2306,14 +2299,8 @@ local function atualizarAlvoDaCamera()
 		mira = melhor.mira,
 		nome = melhor.nome,
 		visao = assumirCamera(camera),
-		desde = os.clock(),
 		tampadoDesde = nil,
 	}
-	-- só conta como "mexer" o que você arrastar a partir de agora
-	mouseAndou = 0
-	for _, toque in pairs(toquesCamera) do
-		toque.inicio = toque.atual
-	end
 	return "seguindo " .. seguindo.nome
 end
 
