@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.3
-local VERSAO = "1.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.4
+local VERSAO = "1.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -23,6 +23,8 @@ local PADRAO = {
 	esconderDelta = false,      -- aba Extra
 	cameraSegue = false,        -- aba 🔥
 	cameraVelocidade = 8,       -- aba 🔥
+	cameraParede = true,        -- aba 🔥
+	cameraSemLimite = true,     -- aba 🔥
 }
 
 -- Valores iniciais da aba ESP
@@ -507,7 +509,8 @@ end
 
 local DE_OUTRAS_ABAS = {
 	pularNoCirculo = true, pularSentado = true, vidaMinimizado = true,
-	cameraSegue = true, cameraVelocidade = true, esconderDelta = true,
+	cameraSegue = true, cameraVelocidade = true, cameraParede = true, cameraSemLimite = true,
+	esconderDelta = true,
 }
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
@@ -736,6 +739,8 @@ local abaFogo = criarAba("🔥", 4)
 
 adicionarSecao(abaFogo, "TRAVAR NO NPC")
 adicionarOpcao(abaFogo, "Travar na cabeça do NPC que entrar no círculo", "cameraSegue", 40)
+adicionarOpcao(abaFogo, "Travar mesmo atrás da parede", "cameraParede", 40)
+adicionarOpcao(abaFogo, "Travar em qualquer distância", "cameraSemLimite", 40)
 adicionarSlider(abaFogo, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
 local statusCamera = texto(novaLinha(abaFogo, 36), "", {
 	TextColor3 = COR_TEXTO_FRACO,
@@ -1859,8 +1864,8 @@ do
 	end
 end
 
--- Devolve os NPCs vivos mais próximos, até o limite
-local function npcsProximos(origem, camera, limite)
+-- Devolve os NPCs vivos mais próximos, até o limite de quantidade e de distância
+local function npcsProximos(origem, camera, limite, alcance)
 	local lista = {}
 	for modelo, info in pairs(npcs) do
 		local humanoide = info.humanoide
@@ -1871,7 +1876,7 @@ local function npcsProximos(origem, camera, limite)
 				info.raiz = acharRaiz(modelo)
 			end
 			local distancia = info.raiz and (info.raiz.Position - origem).Magnitude
-			if distancia and distancia <= cfg.espAlcance and not dentroDeOutro(modelo) then
+			if distancia and distancia <= alcance and not dentroDeOutro(modelo) then
 				local vida, vidaMax = vidaDoNpc(modelo, humanoide)
 				local dePlayer, duvida = corpoDePlayer(modelo, info)
 				if not dePlayer and (not vida or vida > 0) then
@@ -1944,7 +1949,7 @@ local function atualizarEsp()
 		end
 	end
 	if cfg.espNpc then
-		for _, alvo in ipairs(npcsProximos(origem, camera, cfg.espMaxNpcs)) do
+		for _, alvo in ipairs(npcsProximos(origem, camera, cfg.espMaxNpcs, cfg.espAlcance)) do
 			marcar(alvo.personagem, alvo)
 		end
 	end
@@ -2038,11 +2043,17 @@ local function tampado(camera, modelo, ponto)
 	return workspace:Raycast(olho, ponto - olho, filtroRaio) ~= nil
 end
 
--- Continua valendo? Para se ele morreu, sumiu, ficou longe ou passou 1 segundo escondido
+-- Sem limite, vale qualquer NPC que o jogo tenha carregado no aparelho
+local function alcanceDaTrava()
+	return cfg.cameraSemLimite and math.huge or cfg.espAlcance
+end
+
+-- Continua valendo? Para se ele morreu ou sumiu. Longe demais ou 1 segundo escondido
+-- também param, quando as opções da aba 🔥 estão desligadas.
 local function aindaSegue(camera, origem)
 	local raiz = seguindo.raiz
 	if not seguindo.modelo:IsDescendantOf(workspace) or not raiz.Parent
-		or (raiz.Position - origem).Magnitude > cfg.espAlcance then
+		or (raiz.Position - origem).Magnitude > alcanceDaTrava() then
 		return false
 	end
 	local vida = vidaDoNpc(seguindo.modelo, seguindo.humanoide)
@@ -2053,7 +2064,7 @@ local function aindaSegue(camera, origem)
 	if not info or corpoDePlayer(seguindo.modelo, info) then
 		return false -- era o corpo de um player
 	end
-	if tampado(camera, seguindo.modelo, pontoDaMira(seguindo.mira)) then
+	if not cfg.cameraParede and tampado(camera, seguindo.modelo, pontoDaMira(seguindo.mira)) then
 		seguindo.tampadoDesde = seguindo.tampadoDesde or os.clock()
 		return os.clock() - seguindo.tampadoDesde < 1
 	end
@@ -2086,7 +2097,7 @@ local function atualizarAlvoDaCamera()
 	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
 	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
 	local melhor, menor, soltoNoCirculo = nil, math.huge, false
-	for _, alvo in ipairs(npcsProximos(origem, camera, 100)) do
+	for _, alvo in ipairs(npcsProximos(origem, camera, math.huge, alcanceDaTrava())) do
 		if corpoNoCirculo(camera, alvo.raiz, centroX, centroY, cfg.tamanho / 2) then
 			if alvo.personagem == solto then
 				soltoNoCirculo = true
@@ -2096,7 +2107,7 @@ local function atualizarAlvoDaCamera()
 				local cabeca = pontoDaMira(mira)
 				local ponto = camera:WorldToViewportPoint(cabeca)
 				local distancia = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
-				if distancia < menor and not tampado(camera, alvo.personagem, cabeca) then
+				if distancia < menor and (cfg.cameraParede or not tampado(camera, alvo.personagem, cabeca)) then
 					melhor, menor = alvo, distancia
 					alvo.mira = mira
 				end
