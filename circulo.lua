@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.8
-local VERSAO = "1.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.9
+local VERSAO = "1.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -26,6 +26,8 @@ local PADRAO = {
 	cameraVelocidade = 8,       -- aba 🔥
 	cameraParede = true,        -- aba 🔥
 	cameraSemLimite = true,     -- aba 🔥
+	negraPorNome = true,        -- aba 🔥
+	listaNegra = {},            -- aba 🔥: [jogo] = { nomes que a trava ignora }
 }
 
 -- Valores iniciais da aba ESP
@@ -512,7 +514,7 @@ end
 local DE_OUTRAS_ABAS = {
 	pularNoCirculo = true, pularSentado = true, vidaMinimizado = true,
 	cameraSegue = true, cameraVelocidade = true, cameraParede = true, cameraSemLimite = true,
-	esconderDelta = true, modoLeve = true,
+	esconderDelta = true, modoLeve = true, negraPorNome = true, listaNegra = true,
 }
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
@@ -753,6 +755,164 @@ local statusCamera = texto(novaLinha(abaFogo, 36), "", {
 	TextColor3 = COR_TEXTO_FRACO,
 	TextSize = 12,
 })
+
+---------- Lista negra: NPCs que a trava não pega (o ESP continua mostrando)
+
+local listaNegra = {
+	ultimo = nil, -- { modelo, nome, em }: último NPC travado
+	aoIgnorar = nil, -- a parte da câmera coloca aqui como soltar a trava
+}
+do
+	local TEMPO_DO_BOTAO = 4 -- segundos que o botão continua na tela depois de soltar
+	local jogo = tostring(game.GameId) -- cada jogo tem a sua lista
+	local bloqueados = {} -- [nome sem números] = true
+	local soEstes = {} -- { modelo, nome }: ignorados um por um, não ficam salvos
+	local linhas = {}
+
+	-- "Zombie 1" e "Zombie 2" contam como o mesmo nome
+	local function chaveDe(nome)
+		local letras = nome:lower():gsub("[%d%s%p]", "")
+		return letras ~= "" and letras or nome
+	end
+
+	local function nomesSalvos()
+		local nomes = cfg.listaNegra[jogo]
+		return type(nomes) == "table" and nomes or {}
+	end
+
+	local function guardar(nomes)
+		cfg.listaNegra[jogo] = #nomes > 0 and nomes or nil
+		salvarEm = os.clock() + 1
+	end
+
+	function listaNegra.ignorado(alvo)
+		if alvo.nomeDaChave ~= alvo.nome then
+			alvo.nomeDaChave, alvo.chaveNegra = alvo.nome, chaveDe(alvo.nome)
+		end
+		if bloqueados[alvo.chaveNegra] then
+			return true
+		end
+		for _, item in ipairs(soEstes) do
+			if item.modelo == alvo.personagem then
+				return true
+			end
+		end
+		return false
+	end
+
+	local desenhar
+
+	local function novaLinhaDaLista(conteudo, acao)
+		local botao = adicionarBotao(abaFogo, conteudo, acao)
+		botao.TextTruncate = Enum.TextTruncate.AtEnd
+		table.insert(linhas, botao.Parent)
+	end
+
+	desenhar = function()
+		for _, linhaAntiga in ipairs(linhas) do
+			linhaAntiga:Destroy()
+		end
+		linhas, bloqueados = {}, {}
+
+		local nomes = nomesSalvos()
+		for i, nome in ipairs(nomes) do
+			bloqueados[chaveDe(nome)] = true
+			novaLinhaDaLista("✕  " .. nome, function()
+				table.remove(nomes, i)
+				guardar(nomes)
+				desenhar()
+			end)
+		end
+		for i, item in ipairs(soEstes) do
+			novaLinhaDaLista("✕  " .. item.nome .. " (só este)", function()
+				table.remove(soEstes, i)
+				desenhar()
+			end)
+		end
+		if #nomes + #soEstes > 1 then
+			novaLinhaDaLista("Limpar a lista toda", function()
+				soEstes = {}
+				guardar({})
+				desenhar()
+			end)
+		end
+	end
+
+	-- Manda o NPC travado (ou o que acabou de soltar) para a lista
+	local function ignorarAtual()
+		local alvo = listaNegra.ultimo
+		if not alvo or os.clock() - alvo.em > TEMPO_DO_BOTAO then
+			return false
+		end
+		listaNegra.ultimo = nil
+		if cfg.negraPorNome then
+			if not bloqueados[chaveDe(alvo.nome)] then
+				local nomes = nomesSalvos()
+				table.insert(nomes, alvo.nome)
+				guardar(nomes)
+			end
+		else
+			table.insert(soEstes, { modelo = alvo.modelo, nome = alvo.nome })
+		end
+		desenhar()
+		if listaNegra.aoIgnorar then
+			listaNegra.aoIgnorar()
+		end
+		listaNegra.atualizarBotao()
+		return true
+	end
+
+	-- Botão ao lado do menu: aparece só quando tem um NPC travado, mesmo com o menu minimizado
+	local LARGURA_BOTAO = 170
+	local botaoFora = criar("TextButton", {
+		Name = "IgnorarNpc",
+		Size = UDim2.fromOffset(LARGURA_BOTAO, ALTURA_TOPO),
+		BackgroundColor3 = Color3.fromRGB(200, 55, 55),
+		BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold,
+		Text = "",
+		TextColor3 = COR_TEXTO,
+		TextSize = 13,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Visible = false,
+	}, painel)
+	arredondar(botaoFora, UDim.new(0, 8))
+	botaoFora.Activated:Connect(ignorarAtual)
+
+	function listaNegra.atualizarBotao()
+		local alvo = listaNegra.ultimo
+		local mostrar = alvo ~= nil and os.clock() - alvo.em <= TEMPO_DO_BOTAO
+		if mostrar then
+			botaoFora.Text = "🚫 Ignorar " .. alvo.nome
+			-- do lado direito do menu; se não couber na tela, do esquerdo
+			local direita = painel.AbsolutePosition.X + painel.AbsoluteSize.X + 8 + LARGURA_BOTAO
+			local cabe = direita <= gui.AbsoluteSize.X
+			botaoFora.Position = cabe and UDim2.new(1, 8, 0, 0) or UDim2.new(0, -8 - LARGURA_BOTAO, 0, 0)
+		end
+		if botaoFora.Visible ~= mostrar then
+			botaoFora.Visible = mostrar
+		end
+	end
+
+	adicionarSecao(abaFogo, "LISTA NEGRA")
+	local botaoDaAba
+	botaoDaAba = adicionarBotao(abaFogo, "Ignorar o NPC travado agora", function()
+		if not ignorarAtual() then
+			botaoDaAba.Text = "Nenhum NPC travado"
+			task.delay(2, function()
+				if gui.Parent then
+					botaoDaAba.Text = "Ignorar o NPC travado agora"
+				end
+			end)
+		end
+	end)
+	adicionarOpcao(abaFogo, "Ignorar todos com o mesmo nome", "negraPorNome", 40)
+	texto(novaLinha(abaFogo, 32), "Toque em um nome da lista para tirar ele dela.", {
+		TextColor3 = COR_TEXTO_FRACO,
+		TextSize = 12,
+	})
+	desenhar()
+end
 
 ---------------------------------------------------------------- ABA ESP
 
@@ -2238,6 +2398,8 @@ local function pararDeSeguir()
 	end
 end
 
+listaNegra.aoIgnorar = pararDeSeguir
+
 -- Enquanto você mexe na câmera, a trava fica solta
 local function mexeuNaCamera()
 	ultimoManual = os.clock()
@@ -2484,6 +2646,7 @@ local function atualizarAlvoDaCamera()
 		pararDeSeguir()
 	end
 	if seguindo then
+		listaNegra.ultimo.em = os.clock()
 		return "seguindo " .. seguindo.nome
 	end
 
@@ -2494,7 +2657,7 @@ local function atualizarAlvoDaCamera()
 	for _, alvo in ipairs(lista) do
 		-- teste barato primeiro: a maioria está longe do círculo
 		local meio = not alvo.duvida and alvo.raiz.Parent and camera:WorldToViewportPoint(alvo.raiz.Position)
-		if meio and meio.Z > 0 and math.abs(meio.X - centroX) < raio + 250
+		if meio and meio.Z > 0 and math.abs(meio.X - centroX) < raio + 250 and not listaNegra.ignorado(alvo)
 			and (alvo.raiz.Position - origem).Magnitude <= alcance
 			and corpoNoCirculo(camera, alvo.raiz, centroX, centroY, raio) then
 			local mira = acharMira(alvo.personagem, alvo.raiz)
@@ -2528,6 +2691,7 @@ local function atualizarAlvoDaCamera()
 		visao = assumirCamera(camera),
 		tampadoDesde = nil,
 	}
+	listaNegra.ultimo = { modelo = melhor.personagem, nome = melhor.nome, em = os.clock() }
 	return "seguindo " .. seguindo.nome
 end
 
@@ -3226,6 +3390,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function()
 	if agora >= relogio.camera then
 		relogio.camera = agora + 0.1
 		local estado = atualizarAlvoDaCamera()
+		listaNegra.atualizarBotao()
 		if abaAberta(abaFogo) then
 			statusCamera.Text = "Câmera: " .. estado
 		end
