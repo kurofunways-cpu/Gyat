@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.0
-local VERSAO = "1.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v1.1
+local VERSAO = "1.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -19,6 +19,7 @@ local PADRAO = {
 
 	pularNoCirculo = false,     -- aba Extra
 	pularSentado = false,       -- aba Extra
+	vidaMinimizado = true,      -- aba Extra
 	cameraSegue = false,        -- aba 🔥
 	cameraVelocidade = 8,       -- aba 🔥
 }
@@ -172,7 +173,7 @@ local topo = criar("Frame", {
 	Active = true,
 }, painel)
 
-criar("TextLabel", {
+local titulo = criar("TextLabel", {
 	Position = UDim2.fromOffset(12, 0),
 	Size = UDim2.new(1, -84, 1, 0),
 	BackgroundTransparency = 1,
@@ -503,7 +504,10 @@ local function atualizarTudo()
 	aplicar()
 end
 
-local DE_OUTRAS_ABAS = { pularNoCirculo = true, pularSentado = true, cameraSegue = true, cameraVelocidade = true }
+local DE_OUTRAS_ABAS = {
+	pularNoCirculo = true, pularSentado = true, vidaMinimizado = true,
+	cameraSegue = true, cameraVelocidade = true,
+}
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
 	for chave, valor in pairs(PADRAO) do
@@ -619,6 +623,17 @@ adicionarOpcao(abaExtra, "Pular também sentado ou montado (pode te derrubar)", 
 
 local statusTexto = texto(novaLinha(abaExtra, 36), "", {
 	Name = "Status",
+	TextColor3 = COR_TEXTO_FRACO,
+	TextSize = 12,
+})
+
+local vidaHud = { minimizado = false } -- preenchido na seção VIDA
+adicionarSecao(abaExtra, "VIDA")
+adicionarOpcao(abaExtra, "Mostrar minha vida com o menu minimizado", "vidaMinimizado", 40)
+adicionarBotao(abaExtra, "Vida errada? Trocar a fonte", function()
+	vidaHud.trocarFonte()
+end)
+vidaHud.status = texto(novaLinha(abaExtra, 48), "", {
 	TextColor3 = COR_TEXTO_FRACO,
 	TextSize = 12,
 })
@@ -2034,9 +2049,396 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	end
 end)
 
+---------------------------------------------------------------- VIDA (aparece com o menu minimizado)
+
+-- Junta todos os lugares onde o jogo pode guardar a sua vida, vê quais mudam e usa o mais confiável:
+-- Humanoid, atributos, valores (NumberValue etc.), textos e barras de vida da tela.
+do
+	local TweenService = game:GetService("TweenService")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+	local function conjunto(nomes)
+		local tabela = {}
+		for _, nome in ipairs(nomes) do
+			tabela[nome] = true
+		end
+		return tabela
+	end
+
+	-- comparados sem maiúsculas, números e símbolos: "Current_HP" vira "currenthp"
+	local NOMES_ATUAL = conjunto({
+		"health", "hp", "vida", "life", "saude", "hitpoints", "currenthealth", "currenthp", "curhealth", "curhp",
+		"healthvalue", "hpvalue", "playerhealth", "playerhp", "characterhealth", "charhealth", "vidaatual",
+	})
+	local NOMES_MAXIMO = conjunto({
+		"maxhealth", "maxhp", "maxvida", "maxlife", "maxhitpoints", "maximumhealth", "maximumhp", "healthmax",
+		"hpmax", "vidamax", "vidamaxima", "playermaxhealth", "maxplayerhealth", "maxhealthvalue",
+	})
+	local NOMES_BARRA = conjunto({
+		"fill", "bar", "progress", "inner", "amount", "current", "foreground", "front", "main", "value",
+		"health", "hp", "vida", "healthbar", "hpbar", "healthfill", "hpfill", "barfill",
+	})
+	local OUTRAS_COISAS = { -- barras e textos parecidos que não são a sua vida
+		"mana", "stamina", "energy", "shield", "armor", "hunger", "food", "thirst", "ammo", "boss", "enemy",
+		"mob", "target", "npc", "shop", "upgrade", "regen", "level", "revive", "team", "party",
+	}
+	local MAXIMO_NA_TELA = 12
+
+	local fontes = {} -- [chave] = { nome, base, ler, ultimo, mudou, maior }
+	local escolhida = nil -- chave escolhida no botão; nil = automático
+	local procurando, proximaBusca = false, 0
+
+	local function numero(valor)
+		if type(valor) == "string" then
+			valor = tonumber(valor)
+		end
+		if type(valor) == "number" and valor >= 0 and valor < math.huge then
+			return valor
+		end
+		return nil
+	end
+
+	local function anotar(novas, chave, nome, base, ler)
+		local fonte = fontes[chave] or { mudou = false, maior = 0 } -- guarda o histórico ao renascer
+		fonte.chave, fonte.nome, fonte.base, fonte.ler = chave, nome, base, ler
+		novas[chave] = fonte
+	end
+
+	---------- Dados do jogo
+
+	local function procurarDados(novas, item)
+		local campoMaximo = nil
+		local atributos = item:GetAttributes()
+		for nome, valor in pairs(atributos) do
+			if NOMES_MAXIMO[soLetras(nome)] and numero(valor) then
+				campoMaximo = nome
+			end
+		end
+		for nome, valor in pairs(atributos) do
+			if NOMES_ATUAL[soLetras(nome)] and numero(valor) then
+				anotar(novas, item:GetFullName() .. "@" .. nome, "atributo " .. nome, campoMaximo and 45 or 20, function()
+					if not item:IsDescendantOf(game) then
+						return nil -- era do corpo antigo
+					end
+					return numero(item:GetAttribute(nome)), campoMaximo and numero(item:GetAttribute(campoMaximo))
+				end)
+			end
+		end
+
+		if item:IsA("ValueBase") and NOMES_ATUAL[soLetras(item.Name)] and numero(item.Value) then
+			local maximo = nil
+			for _, irmao in ipairs(item.Parent and item.Parent:GetChildren() or {}) do
+				if irmao:IsA("ValueBase") and NOMES_MAXIMO[soLetras(irmao.Name)] and numero(irmao.Value) then
+					maximo = irmao
+				end
+			end
+			anotar(novas, item:GetFullName(), "valor " .. item.Name, maximo and 42 or 18, function()
+				if not item:IsDescendantOf(game) then
+					return nil
+				end
+				return numero(item.Value), maximo and numero(maximo.Value)
+			end)
+		end
+	end
+
+	---------- Tela do jogo
+
+	local function falaDeVida(nome)
+		nome = soLetras(nome)
+		return nome:find("health", 1, true) or nome:find("vida", 1, true) or nome:find("saude", 1, true)
+			or nome:find("hitpoint", 1, true) or nome:find("^hp") or nome:find("hp$")
+	end
+
+	-- Olha o nome dele e de até 3 pais. Devolve se fala de vida e se fala de outra coisa (chefe, mana...)
+	local function ehDeVida(item, tela)
+		local achou = false
+		local atual, passos = item, 0
+		while atual and atual ~= tela and passos < 4 do
+			local nome = soLetras(atual.Name):gsub("mobile", "") -- "mobile" não é "mob"
+			for _, outra in ipairs(OUTRAS_COISAS) do
+				if nome:find(outra, 1, true) then
+					return false, true
+				end
+			end
+			achou = achou or falaDeVida(nome)
+			atual, passos = atual.Parent, passos + 1
+		end
+		return achou, false
+	end
+
+	local function visivel(item, tela)
+		if not tela.Enabled then
+			return false
+		end
+		local atual = item
+		while atual and atual ~= tela do
+			if atual:IsA("GuiObject") and not atual.Visible then
+				return false
+			end
+			atual = atual.Parent
+		end
+		return atual == tela
+	end
+
+	-- "85/100", "HP: 85", "85%" ou "1,250 / 2,000"; devolve atual, máximo e se é porcentagem
+	local function lerTexto(conteudo)
+		conteudo = conteudo:gsub("<[^>]->", ""):gsub("(%d),(%d%d%d)", "%1%2")
+		local atual, maximo = conteudo:match("(%d+%.?%d*)%s*/%s*(%d+%.?%d*)")
+		if atual then
+			return tonumber(atual), tonumber(maximo), false
+		end
+		local porcento = conteudo:match("(%d+%.?%d*)%s*%%")
+		if porcento then
+			return tonumber(porcento), 100, true
+		end
+		return tonumber(conteudo:match("%d+%.?%d*")), nil, false
+	end
+
+	local function procurarNaTela(novas, item, tela)
+		if item:IsA("TextLabel") or item:IsA("TextButton") then
+			local atual, maximo = lerTexto(item.Text)
+			local deVida, deOutra = false, false
+			if atual then
+				deVida, deOutra = ehDeVida(item, tela)
+				deVida = deVida or (item.Text:find("HP", 1, true) ~= nil and #item.Text < 20)
+			end
+			if deVida and not deOutra then
+				anotar(novas, item:GetFullName(), "texto da tela (" .. item.Name .. ")", maximo and 30 or 8, function()
+					if visivel(item, tela) then
+						return lerTexto(item.Text)
+					end
+					return nil
+				end)
+				return true
+			end
+		elseif (item:IsA("Frame") or item:IsA("ImageLabel")) and NOMES_BARRA[soLetras(item.Name)] then
+			local trilho = item.Parent
+			if trilho and trilho:IsA("GuiObject") and ehDeVida(item, tela) then
+				anotar(novas, item:GetFullName() .. "#barra", "barra da tela (" .. item.Name .. ")", 3, function()
+					if not visivel(item, tela) or trilho.AbsoluteSize.X < 1 or trilho.AbsoluteSize.Y < 1 then
+						return nil
+					end
+					-- barra deitada encolhe na largura; em pé, na altura
+					local largura = item.AbsoluteSize.X / trilho.AbsoluteSize.X
+					local altura = item.AbsoluteSize.Y / trilho.AbsoluteSize.Y
+					local deitada = trilho.AbsoluteSize.X >= trilho.AbsoluteSize.Y
+					return math.min(1, deitada and largura or altura) * 100, 100, true
+				end)
+				return true
+			end
+		end
+		return false
+	end
+
+	---------- Busca (aos poucos, para não travar)
+
+	local function procurar()
+		local novas, vistos = {}, 0
+		local function respirar()
+			vistos = vistos + 1
+			if vistos % 400 == 0 then
+				task.wait()
+			end
+		end
+		local function varrer(raiz)
+			procurarDados(novas, raiz)
+			for _, item in ipairs(raiz:GetDescendants()) do
+				procurarDados(novas, item)
+				respirar()
+			end
+		end
+
+		local personagem = jogador.Character
+		if personagem then
+			procurarDados(novas, personagem)
+			for _, item in ipairs(personagem:GetChildren()) do
+				if not (item:IsA("Tool") or item:IsA("Accoutrement")) then -- arma e acessório têm vida própria
+					varrer(item)
+				end
+			end
+		end
+		procurarDados(novas, jogador)
+		for _, item in ipairs(jogador:GetChildren()) do
+			if not (item:IsA("PlayerGui") or item:IsA("Backpack") or item.Name == "PlayerScripts" or item.Name == "StarterGear") then
+				varrer(item)
+			end
+		end
+		for _, nome in ipairs({ jogador.Name, tostring(jogador.UserId) }) do
+			local ficha = ReplicatedStorage:FindFirstChild(nome, true) -- pasta com os dados do player
+			if ficha then
+				varrer(ficha)
+			end
+		end
+
+		local naTela = 0
+		for _, tela in ipairs(playerGui:GetChildren()) do
+			local nossa = tela == gui or tela == guiEsp or tela.Name:find("^CirculoHUD") or tela.Name:find("^Gyat")
+			if tela:IsA("ScreenGui") and not nossa then
+				for _, item in ipairs(tela:GetDescendants()) do
+					if naTela < MAXIMO_NA_TELA and procurarNaTela(novas, item, tela) then
+						naTela = naTela + 1
+					end
+					respirar()
+				end
+			end
+		end
+		fontes = novas
+	end
+
+	---------- Escolha
+
+	local function lerHumanoid()
+		local personagem = jogador.Character
+		local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
+		if humanoide and humanoide.MaxHealth > 0 then
+			return numero(humanoide.Health), numero(humanoide.MaxHealth)
+		end
+		return nil
+	end
+	local fonteHumanoid = { chave = "Humanoid", nome = "Humanoid", base = 40, ler = lerHumanoid, mudou = false, maior = 0 }
+
+	-- Lê todas as fontes e devolve as que têm valor agora, da mais confiável para a menos
+	local function lerFontes()
+		local validas = {}
+		local function ler(fonte)
+			local certo, atual, maximo, porcento = pcall(fonte.ler)
+			if not certo or not atual then
+				return
+			end
+			if fonte.ultimo and math.abs(fonte.ultimo - atual) > 0.01 then
+				fonte.mudou = true -- mudou de verdade: vale muito mais que uma parada em 100
+			end
+			fonte.ultimo = atual
+			fonte.maior = math.max(fonte.maior, atual)
+			fonte.atual, fonte.porcento = atual, porcento
+			fonte.maximo = maximo and maximo > 0 and maximo or nil
+			table.insert(validas, fonte)
+		end
+		ler(fonteHumanoid)
+		for _, fonte in pairs(fontes) do
+			ler(fonte)
+		end
+		table.sort(validas, function(a, b)
+			local pontosA, pontosB = a.base + (a.mudou and 100 or 0), b.base + (b.mudou and 100 or 0)
+			if pontosA ~= pontosB then
+				return pontosA > pontosB
+			end
+			return a.chave < b.chave
+		end)
+		return validas
+	end
+
+	---------- Desenho
+
+	local faixa = criar("Frame", {
+		Name = "VidaMinimizada",
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -92, 1, 0),
+		BackgroundTransparency = 1,
+		Visible = false,
+	}, topo)
+	local rotuloVida = texto(faixa, "", {
+		Position = UDim2.fromOffset(0, 5),
+		Size = UDim2.new(1, 0, 0, 18),
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		TextWrapped = false,
+	})
+	local trilhoVida = criar("Frame", {
+		Position = UDim2.fromOffset(0, 25),
+		Size = UDim2.new(1, 0, 0, 5),
+		BackgroundColor3 = COR_ITEM,
+		BorderSizePixel = 0,
+	}, faixa)
+	arredondar(trilhoVida, UDim.new(1, 0))
+	local barraVida = criar("Frame", {
+		Size = UDim2.fromScale(0, 1),
+		BackgroundColor3 = COR_TEXTO,
+		BorderSizePixel = 0,
+	}, trilhoVida)
+	arredondar(barraVida, UDim.new(1, 0))
+
+	local ultimaFracao, ultimoCorpo = nil, nil
+
+	function vidaHud.atualizar()
+		local mostrar = cfg.vidaMinimizado and vidaHud.minimizado
+		faixa.Visible = mostrar
+		titulo.Visible = not mostrar
+		if not cfg.vidaMinimizado then
+			vidaHud.status.Text = "Vida: desligada"
+			return
+		end
+
+		if jogador.Character ~= ultimoCorpo then
+			ultimoCorpo = jogador.Character
+			proximaBusca = os.clock() + 0.5 -- renasceu: procura de novo assim que o corpo carregar
+		end
+		if not procurando and os.clock() >= proximaBusca then
+			procurando = true
+			task.spawn(function()
+				local certo, erro = pcall(procurar)
+				if not certo then
+					warn("Círculo HUD: busca da vida: " .. tostring(erro))
+				end
+				procurando = false
+				proximaBusca = os.clock() + 4
+			end)
+		end
+
+		local validas = lerFontes()
+		local fonte = validas[1]
+		for _, opcao in ipairs(validas) do
+			if opcao.chave == escolhida then
+				fonte = opcao
+			end
+		end
+		if not fonte then
+			rotuloVida.Text = "❤ --"
+			vidaHud.status.Text = "Vida: não achei ainda"
+			return
+		end
+
+		local conteudo = tostring(math.ceil(fonte.atual))
+		if fonte.porcento then
+			conteudo = conteudo .. "%"
+		elseif fonte.maximo then
+			conteudo = conteudo .. " / " .. math.ceil(fonte.maximo)
+		end
+		rotuloVida.Text = "❤ " .. conteudo
+		vidaHud.status.Text = "Vida: " .. conteudo .. "\nLendo de: " .. fonte.nome
+			.. (fonte.chave == escolhida and " (escolhida)" or " (automático)")
+
+		-- sem máximo conhecido, compara com a maior vida já vista
+		local fracao = math.max(0, math.min(1, fonte.atual / math.max(1, fonte.maximo or fonte.maior)))
+		if fracao ~= ultimaFracao then
+			ultimaFracao = fracao
+			local cor = Color3.fromRGB(
+				math.floor(255 * math.min(1, 2 - 2 * fracao)), math.floor(255 * math.min(1, 2 * fracao)), 70)
+			rotuloVida.TextColor3 = cor
+			TweenService:Create(barraVida, TweenInfo.new(0.2), {
+				Size = UDim2.fromScale(fracao, 1),
+				BackgroundColor3 = cor,
+			}):Play()
+		end
+	end
+
+	-- Automático → cada fonte encontrada → automático
+	function vidaHud.trocarFonte()
+		local validas = lerFontes()
+		local proxima = 1
+		for i, fonte in ipairs(validas) do
+			if fonte.chave == escolhida then
+				proxima = i + 1
+			end
+		end
+		escolhida = validas[proxima] and validas[proxima].chave or nil
+		vidaHud.atualizar()
+	end
+end
+
 ---------------------------------------------------------------- LOOP
 
-local proximoEsp = 0
+local proximoEsp, proximaVida = 0, 0
 
 -- PreSimulation roda depois dos controles do Roblox, então o pulo não é cancelado por eles
 table.insert(conexoes, RunService.PreSimulation:Connect(function()
@@ -2056,6 +2458,10 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function()
 	if salvarEm and os.clock() >= salvarEm then
 		salvarAgora()
 	end
+	if os.clock() >= proximaVida then
+		proximaVida = os.clock() + 0.1
+		vidaHud.atualizar()
+	end
 end))
 
 ---------------------------------------------------------------- BOTÕES DO TOPO
@@ -2066,6 +2472,8 @@ minimizar.Activated:Connect(function()
 	corpo.Visible = not minimizado
 	painel.Size = UDim2.fromOffset(LARGURA, minimizado and ALTURA_TOPO or ALTURA)
 	minimizar.Text = minimizado and "+" or "-"
+	vidaHud.minimizado = minimizado
+	vidaHud.atualizar()
 end)
 
 -- Limpeza: roda quando a interface é destruída (pelo X ou ao executar de novo)
