@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.5
-local VERSAO = "2.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.6
+local VERSAO = "2.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -2439,7 +2439,11 @@ do
 		end
 		if agora >= (info.grudadoEm or 0) then
 			info.grudadoEm = agora + 1
-			info.grudado = info.raiz and grudadoEmPlayer(info.raiz.Position) and (info.grudado or 0) + 1 or 0
+			-- visto longe de todos 3 vezes seguidas, é um NPC de verdade: pode colar em você à vontade
+			local colado = info.raiz ~= nil and not info.livre and grudadoEmPlayer(info.raiz.Position)
+			info.grudado = colado and (info.grudado or 0) + 1 or 0
+			info.longe = colado and 0 or (info.longe or 0) + 1
+			info.livre = info.livre or (info.raiz ~= nil and info.longe >= 3)
 		end
 		return info.vinculo or info.grudado >= 3, info.grudado > 0
 	end
@@ -2586,13 +2590,14 @@ end
 -- Enquanto trava, o script assume a câmera inteira (posição e direção) e desliga a do jogo.
 -- Ao soltar, devolve a câmera do jogo do jeito que estava.
 
-local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, visao, tampadoDesde }
+local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, visao, info, sumiuEm }
 local cameraAntes = nil -- { camera, tipo }: o que devolver ao soltar
 local ultimoManual = 0 -- última vez que você mexeu na câmera
 local toquesCamera = {} -- [toque] = { base, baseEm, atual }
 local PAUSA_PARA_TRAVAR = 0.2 -- segundos sem mexer até poder travar de novo
-local TREMIDA = 4 -- pixels em 0,15 s: menos que isso é o dedo parado tremendo
-local ZONA_MORTA = 0.2 -- folga do analógico direito
+-- Travado, precisa mexer com vontade: esbarrão no analógico ou dedo tremendo não solta
+local TREMIDA = { solto = 4, travado = 10 } -- pixels em 0,15 s
+local ZONA_MORTA = { solto = 0.3, travado = 0.45 } -- força do analógico direito
 
 local function pararDeSeguir()
 	seguindo = nil
@@ -2658,17 +2663,18 @@ table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 				toque.base, toque.baseEm = toque.atual, os.clock()
 			end
 			toque.atual = input.Position
-			if (toque.atual - toque.base).Magnitude > TREMIDA then
+			if (toque.atual - toque.base).Magnitude > (seguindo and TREMIDA.travado or TREMIDA.solto) then
 				mexeuNaCamera()
 			end
 		end
 	elseif tipo == Enum.UserInputType.MouseMovement then
 		-- o mouse só gira a câmera quando está preso (botão direito ou 1ª pessoa)
 		if UserInputService.MouseEnabled and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default
-			and input.Delta.Magnitude > 2 then
+			and input.Delta.Magnitude > (seguindo and 5 or 2) then
 			mexeuNaCamera()
 		end
-	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > ZONA_MORTA then
+	elseif input.KeyCode == Enum.KeyCode.Thumbstick2
+		and input.Position.Magnitude > (seguindo and ZONA_MORTA.travado or ZONA_MORTA.solto) then
 		mexeuNaCamera()
 	end
 end))
@@ -2682,9 +2688,10 @@ local function segurandoCamera()
 	if UserInputService:IsKeyDown(Enum.KeyCode.Left) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
 		return true
 	end
+	local folga = seguindo and ZONA_MORTA.travado or ZONA_MORTA.solto
 	for _, controle in ipairs(UserInputService:GetConnectedGamepads()) do
 		for _, botao in ipairs(UserInputService:GetGamepadState(controle)) do
-			if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > ZONA_MORTA then
+			if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > folga then
 				return true
 			end
 		end
@@ -2708,38 +2715,48 @@ local function alcanceDaTrava()
 	return cfg.cameraSemLimite and math.huge or cfg.espAlcance
 end
 
--- Continua valendo? Para se ele morreu ou sumiu. Longe demais ou 1 segundo escondido
--- também param, quando as opções da aba 🔥 estão desligadas.
-local function aindaSegue(camera, origem)
-	local raiz = seguindo.raiz
+-- Continua valendo? Travado, só solta se você mexer na câmera, se um dos dois morrer ou se o NPC
+-- sair do jogo. Parede e distância só contam na hora de travar.
+local function aindaSegue()
 	local minha = seguindo.visao.raiz
 	if minha and not minha.Parent then
 		return false -- você renasceu
 	end
-	if not seguindo.modelo:IsDescendantOf(workspace) or not raiz.Parent
-		or (raiz.Position - origem).Magnitude > alcanceDaTrava() then
-		return false
+
+	local modelo, info = seguindo.modelo, seguindo.info
+	local raiz = seguindo.raiz
+	if not raiz.Parent and modelo:IsDescendantOf(workspace) then
+		raiz = acharRaiz(modelo) -- o jogo trocou as partes dele: procura de novo
+		if raiz then
+			seguindo.raiz, seguindo.mira = raiz, acharMira(modelo, raiz)
+			seguindo.visao.cabeca = nil
+			info.raiz = raiz
+		end
 	end
-	local info = npcs[seguindo.modelo]
-	if not info or corpoDePlayer(seguindo.modelo, info) then
+	if not raiz or not raiz:IsDescendantOf(workspace) then
+		-- o Roblox pode ter descarregado ele por um instante: espera um pouco antes de desistir
+		seguindo.sumiuEm = seguindo.sumiuEm or os.clock()
+		return os.clock() - seguindo.sumiuEm < 1.5
+	end
+	seguindo.sumiuEm = nil
+
+	corpoDePlayer(modelo, info)
+	if info.vinculo then
 		return false -- era o corpo de um player
 	end
-	local vida = vidaDoNpc(seguindo.modelo, seguindo.humanoide, info)
-	if vida and vida <= 0 then
-		return false
-	end
-	if not cfg.cameraParede and tampado(camera, seguindo.modelo, pontoDaMira(seguindo.mira)) then
-		seguindo.tampadoDesde = seguindo.tampadoDesde or os.clock()
-		return os.clock() - seguindo.tampadoDesde < 1
-	end
-	seguindo.tampadoDesde = nil
-	return true
+	local vida = vidaDoNpc(modelo, seguindo.humanoide, info)
+	return not vida or vida > 0
 end
 
 -- Guarda onde a câmera está em relação a você (zoom e ombro) e desliga a câmera do jogo
 local function assumirCamera(camera)
 	local atual = camera.CFrame
-	local visao = { giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil, fator = pessoa.fator }
+	local visao = {
+		giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil, fator = pessoa.fator,
+		cabeca = nil, -- da raiz do NPC até a cabeça, sem o balanço da animação
+		tempo = 0, -- segundos desde que travou
+		firme = false, -- true depois que a mira chegou na cabeça: daí em diante não atrasa mais
+	}
 
 	local corpo = jogador.Character
 	local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
@@ -2749,6 +2766,9 @@ local function assumirCamera(camera)
 			foco = raiz.Position + Vector3.new(0, 1.5, 0) -- foco estranho: usa a altura do pescoço
 		end
 		local recuo = atual.Rotation:Inverse() * (atual.Position - foco)
+		if pessoa.zoom then -- estava espremida numa parede: guarda a distância que ela teria sem a parede
+			recuo = Vector3.new(recuo.X, recuo.Y, recuo.Z / math.max(0.2, pessoa.folga))
+		end
 		if recuo.Magnitude <= 60 then -- mais longe que isso, a câmera não está seguindo o seu corpo
 			visao.raiz, visao.foco, visao.recuo = raiz, foco - raiz.Position, recuo
 		end
@@ -2791,10 +2811,11 @@ local function semParede(foco, posicao)
 end
 
 -- Parede na frente: aproxima na hora. Parede saiu: afasta aos poucos, sem tranco.
-function pessoa.semTranco(foco, destino, dt)
+-- Devolve quanto do caminho dá para usar, de 0 a 1.
+function pessoa.medirFolga(foco, destino, dt)
 	local inteiro = (destino - foco).Magnitude
 	if inteiro < 0.5 then
-		return destino
+		return 1
 	end
 	local livre = (semParede(foco, destino) - foco).Magnitude / inteiro
 	if livre < pessoa.folga then
@@ -2802,7 +2823,29 @@ function pessoa.semTranco(foco, destino, dt)
 	else
 		pessoa.folga = pessoa.folga + (livre - pessoa.folga) * (1 - math.exp(-6 * dt))
 	end
-	return foco + (destino - foco) * pessoa.folga
+	return pessoa.folga
+end
+
+function pessoa.semTranco(foco, destino, dt)
+	return foco + (destino - foco) * pessoa.medirFolga(foco, destino, dt)
+end
+
+-- Conta exata: a direção em que a câmera, deslocada de "recuo" (ombro, altura e distância),
+-- aponta bem no alvo. "ate" é o vetor do seu pescoço até o alvo. Devolve a direção e o recuo usado.
+function pessoa.apontar(ate, recuo)
+	local distancia = ate.Magnitude
+	local x, y = recuo.X, recuo.Y
+	local lado = math.sqrt(x * x + y * y)
+	if lado > distancia * 0.6 then -- NPC colado em você: diminui o ombro para a conta existir
+		local menos = distancia * 0.6 / lado
+		x, y = x * menos, y * menos
+	end
+	local frente = math.sqrt(distancia * distancia - x * x - y * y)
+	local raio = math.sqrt(y * y + frente * frente)
+	local cima = math.asin(math.max(-1, math.min(1, ate.Y / raio))) - math.atan2(y, frente)
+	local z = y * math.sin(cima) - frente * math.cos(cima)
+	local volta = math.atan2(ate.X, ate.Z) - math.atan2(x, z)
+	return CFrame.Angles(0, volta, 0) * CFrame.Angles(cima, 0, 0), Vector3.new(x, y, recuo.Z)
 end
 
 -- Descobre se você está mirando: gatilho esquerdo do controle, ou o jogo fechou o campo de visão
@@ -3174,41 +3217,55 @@ local function conduzirCamera(camera, dt)
 		return
 	end
 	if not cameraAntes or cameraAntes.camera ~= camera then
-		pararDeSeguir() -- o jogo trocou de câmera
-		return
+		cameraAntes = { camera = camera, tipo = camera.CameraType } -- o jogo trocou de câmera: assume a nova
 	end
 	if camera.CameraType ~= Enum.CameraType.Scriptable then
 		camera.CameraType = Enum.CameraType.Scriptable
 	end
 
+	-- Ponto da cabeça: segue o corpo do NPC na hora, mas filtra o balanço da animação
 	local visao = seguindo.visao
-	local cabeca = pontoDaMira(seguindo.mira)
-	local quanto = 1 - math.exp(-cfg.cameraVelocidade * dt)
+	local base = seguindo.raiz.Position
+	local ate = pontoDaMira(seguindo.mira) - base
+	visao.cabeca = visao.cabeca and visao.cabeca:Lerp(ate, 1 - math.exp(-14 * dt)) or ate
+	local cabeca = base + visao.cabeca
+
+	-- Vira suave até chegar nele, cada vez mais rápido. Depois que chega, fica firme, sem atraso.
+	visao.tempo = visao.tempo + dt
+	local function virar(certo)
+		if visao.giro.LookVector:Dot(certo.LookVector) > 0.9994 then -- a menos de 2 graus
+			visao.firme = true
+		end
+		if visao.firme then
+			visao.giro = certo
+		else
+			visao.giro = visao.giro:Lerp(certo, 1 - math.exp(-cfg.cameraVelocidade * (1 + 6 * visao.tempo) * dt))
+		end
+	end
 
 	if not visao.raiz then -- sem o seu corpo como referência: só gira, a posição fica com o jogo
 		local posicao = camera.CFrame.Position
 		if (cabeca - posicao).Magnitude > 1 then
-			visao.giro = visao.giro:Lerp(CFrame.lookAt(posicao, cabeca).Rotation, quanto)
+			virar(CFrame.lookAt(posicao, cabeca).Rotation)
 		end
 		camera.CFrame = CFrame.new(posicao) * visao.giro
 		return
 	end
 
 	local foco = visao.raiz.Position + visao.foco
+	local caminho = cabeca - foco
 	local recuo = visao.recuo
 	recuo = Vector3.new(recuo.X, recuo.Y, recuo.Z * pessoa.fator / visao.fator) -- mirar também aproxima com a trava
-	if (cabeca - foco).Magnitude > 2 then -- colado em você, a direção ficaria girando sem parar
-		-- a posição depende da direção e a direção depende da posição, então acerta em algumas voltas
-		local giro = CFrame.lookAt(foco, cabeca).Rotation
-		for _ = 1, 6 do
-			local posicao = foco + giro * recuo
-			if (cabeca - posicao).Magnitude > 0.5 then
-				giro = CFrame.lookAt(posicao, cabeca).Rotation
-			end
-		end
-		visao.giro = visao.giro:Lerp(giro, quanto)
+	if caminho.Magnitude > 1 then
+		-- primeiro vê quanto a parede deixa usar, depois aponta já contando com isso
+		local giro, usado = pessoa.apontar(caminho, recuo)
+		local folga = pessoa.medirFolga(foco, foco + giro * usado, dt)
+		giro, recuo = pessoa.apontar(caminho, recuo * folga)
+		virar(giro)
+	else
+		recuo = recuo * pessoa.folga -- em cima de você: mantém a direção
 	end
-	camera.CFrame = CFrame.new(pessoa.semTranco(foco, foco + visao.giro * recuo, dt)) * visao.giro
+	camera.CFrame = CFrame.new(foco + visao.giro * recuo) * visao.giro
 	camera.Focus = CFrame.new(foco)
 end
 
@@ -3234,7 +3291,7 @@ local function atualizarAlvoDaCamera()
 		pararDeSeguir() -- morto, a câmera precisa voltar para o jogo
 		return "esperando você renascer"
 	end
-	if seguindo and not aindaSegue(camera, origem) then
+	if seguindo and not aindaSegue() then
 		pararDeSeguir()
 	end
 	if seguindo then
@@ -3281,7 +3338,8 @@ local function atualizarAlvoDaCamera()
 		mira = melhor.mira,
 		nome = melhor.nome,
 		visao = assumirCamera(camera),
-		tampadoDesde = nil,
+		info = npcs[melhor.personagem] or {},
+		sumiuEm = nil,
 	}
 	listaNegra.ultimo = { modelo = melhor.personagem, nome = melhor.nome, em = os.clock() }
 	return "seguindo " .. seguindo.nome
