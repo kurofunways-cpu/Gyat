@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.3
-local VERSAO = "2.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.4
+local VERSAO = "2.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -23,12 +23,13 @@ local PADRAO = {
 	esconderDelta = false,      -- aba Extra
 	modoLeve = false,           -- aba Extra
 	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
-	visoes = {},                -- aba Extra: [jogo] = "terceira" ou "primeira"
+	visoes = {},                -- aba Extra: [jogo] = "terceira"; sem nada = visão do jogo
 	visaoDistancia = 12,        -- aba Extra: distância da câmera em 3ª pessoa, em studs
 	ombro = true,               -- aba Extra: câmera no ombro em 3ª pessoa
 	ombroLado = 2.5,            -- positivo = ombro direito, negativo = esquerdo
 	ombroAltura = 1,
 	ombroSuave = true,          -- a câmera segue o corpo com um pequeno atraso
+	ombroMira = true,           -- ao mirar, aproxima a câmera e vira o corpo
 	cameraSegue = false,        -- aba 🔥
 	cameraVelocidade = 8,       -- aba 🔥
 	cameraParede = true,        -- aba 🔥
@@ -544,7 +545,7 @@ local DE_OUTRAS_ABAS = {
 	cameraSegue = true, cameraVelocidade = true, cameraParede = true, cameraSemLimite = true,
 	esconderDelta = true, modoLeve = true, negraPorNome = true, listaNegra = true,
 	velocidades = true, visoes = true, visaoDistancia = true,
-	ombro = true, ombroLado = true, ombroAltura = true, ombroSuave = true,
+	ombro = true, ombroLado = true, ombroAltura = true, ombroSuave = true, ombroMira = true,
 }
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
@@ -738,20 +739,25 @@ do
 	andar.mostrarStatus()
 end
 
----------- Visão: 1ª ou 3ª pessoa, também salva por jogo
+---------- Visão: a do jogo ou 3ª pessoa, também salva por jogo
 
 local pessoa = {
-	modo = nil, -- "terceira", "primeira" ou nil = como o jogo quiser
+	modo = nil, -- "terceira" ou nil = como o jogo quiser
 	original = nil, -- { modo, minimo, maximo }: o que devolver
 	empurrarAte = 0, -- até quando segurar o zoom na distância escolhida
 	limparVisual = nil, -- a parte da câmera coloca aqui como devolver braços e corpo
 	focoSuave = nil, -- posição do seu corpo com o atraso da câmera suave
+	zoom = nil, -- distância atual, mudando aos poucos
+	folga = 1, -- de 0 a 1: quanto do caminho até a câmera está livre de parede
+	fator = 1, -- 1 = distância normal; menor = mais perto, ao mirar
+	mirando = false,
+	fovNormal = nil, -- campo de visão do jogo quando você não está mirando
+	virou = false, -- true se o script mandou o corpo virar para a câmera
 }
 do
 	local jogo = tostring(game.GameId)
-	local NOMES = { terceira = "3ª pessoa", primeira = "1ª pessoa" }
-	if NOMES[cfg.visoes[jogo] or ""] then
-		pessoa.modo = cfg.visoes[jogo]
+	if cfg.visoes[jogo] == "terceira" then
+		pessoa.modo = "terceira"
 		pessoa.empurrarAte = os.clock() + 1
 	end
 
@@ -785,13 +791,6 @@ do
 				maximo = jogador.CameraMaxZoomDistance,
 			}
 		end
-		if pessoa.modo == "primeira" then
-			if jogador.CameraMode ~= Enum.CameraMode.LockFirstPerson then
-				jogador.CameraMode = Enum.CameraMode.LockFirstPerson
-			end
-			return
-		end
-
 		if jogador.CameraMode ~= Enum.CameraMode.Classic then
 			jogador.CameraMode = Enum.CameraMode.Classic
 			pessoa.empurrarAte = os.clock() + 0.5
@@ -806,16 +805,12 @@ do
 	adicionarSecao(abaExtra, "VISÃO")
 	local botao
 	local function mostrarNome()
-		botao.Text = "Visão: " .. (NOMES[pessoa.modo or ""] or "do jogo")
+		botao.Text = "Visão: " .. (pessoa.modo and "3ª pessoa" or "normal do jogo")
 	end
-	-- do jogo → 3ª pessoa → 1ª pessoa → do jogo
 	botao = adicionarBotao(abaExtra, "", function()
 		if not pessoa.modo then
 			pessoa.modo = "terceira"
 			pessoa.empurrarAte = os.clock() + 0.5
-		elseif pessoa.modo == "terceira" then
-			pessoa.modo = "primeira"
-			pessoa.limparVisual()
 		else
 			pessoa.modo = nil
 			pessoa.devolver()
@@ -835,6 +830,7 @@ do
 	adicionarSlider(abaExtra, "Lado do ombro", "ombroLado", -5, 5, 0.5, "m")
 	adicionarSlider(abaExtra, "Altura da câmera", "ombroAltura", -1, 5, 0.5, "m")
 	adicionarOpcao(abaExtra, "Seguir suave", "ombroSuave")
+	adicionarOpcao(abaExtra, "Ao mirar, aproximar e virar o corpo", "ombroMira", 40)
 end
 
 adicionarSecao(abaExtra, "PULO")
@@ -2742,7 +2738,7 @@ end
 -- Guarda onde a câmera está em relação a você (zoom e ombro) e desliga a câmera do jogo
 local function assumirCamera(camera)
 	local atual = camera.CFrame
-	local visao = { giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil }
+	local visao = { giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil, fator = pessoa.fator }
 
 	local corpo = jogador.Character
 	local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
@@ -2777,7 +2773,8 @@ local function semParede(foco, posicao)
 	end
 	for _ = 1, 4 do
 		filtroRaio.FilterDescendantsInstances = ignorar
-		local batida = workspace:Raycast(foco, caminho, filtroRaio)
+		-- uma bolinha em vez de uma linha: a câmera não encosta nem corta a quina da parede
+		local batida = workspace:Spherecast(foco, 0.35, caminho, filtroRaio)
 		if not batida then
 			return posicao
 		end
@@ -2785,11 +2782,56 @@ local function semParede(foco, posicao)
 		local modelo = parte:FindFirstAncestorOfClass("Model")
 		local corpoDeAlguem = modelo and modelo:FindFirstChildOfClass("Humanoid")
 		if parte.CanCollide and parte.Transparency < 0.3 and not corpoDeAlguem then
-			return batida.Position - caminho.Unit * 0.3
+			return foco + caminho.Unit * math.max(0, batida.Distance - 0.1)
 		end
 		table.insert(ignorar, parte) -- vidro, folha ou personagem: olha através
 	end
 	return posicao
+end
+
+-- Parede na frente: aproxima na hora. Parede saiu: afasta aos poucos, sem tranco.
+function pessoa.semTranco(foco, destino, dt)
+	local inteiro = (destino - foco).Magnitude
+	if inteiro < 0.5 then
+		return destino
+	end
+	local livre = (semParede(foco, destino) - foco).Magnitude / inteiro
+	if livre < pessoa.folga then
+		pessoa.folga = livre
+	else
+		pessoa.folga = pessoa.folga + (livre - pessoa.folga) * (1 - math.exp(-6 * dt))
+	end
+	return foco + (destino - foco) * pessoa.folga
+end
+
+-- Descobre se você está mirando: gatilho esquerdo do controle, ou o jogo fechou o campo de visão
+function pessoa.atualizarMira(camera, dt)
+	local mirando = false
+	if pessoa.modo == "terceira" and cfg.ombro and cfg.ombroMira then
+		local fov = camera.FieldOfView
+		pessoa.fovNormal = pessoa.fovNormal or fov
+		mirando = fov < pessoa.fovNormal * 0.8
+		if not mirando then
+			pessoa.fovNormal = pessoa.fovNormal + (fov - pessoa.fovNormal) * math.min(1, dt)
+			for _, controle in ipairs(UserInputService:GetConnectedGamepads()) do
+				mirando = mirando or UserInputService:IsGamepadButtonDown(controle, Enum.KeyCode.ButtonL2)
+			end
+		end
+	end
+	pessoa.mirando = mirando
+	pessoa.fator = pessoa.fator + ((mirando and 0.5 or 1) - pessoa.fator) * (1 - math.exp(-12 * dt))
+end
+
+-- Mirando ou com a trava em um NPC, o corpo olha para onde a câmera olha, e você anda de lado
+function pessoa.virarCorpo()
+	local virar = pessoa.modo == "terceira" and cfg.ombroMira and (pessoa.mirando or seguindo ~= nil)
+	if virar or pessoa.virou then
+		pessoa.virou = virar
+		pcall(function()
+			UserSettings():GetService("UserGameSettings").RotationType =
+				virar and Enum.RotationType.CameraRelative or Enum.RotationType.MovementRelative
+		end)
+	end
 end
 
 -- Jogo com câmera própria em 1ª pessoa não liga para o zoom do Roblox. Nele, depois que o jogo
@@ -2819,28 +2861,47 @@ function pessoa.noOmbro(camera, dt, levada)
 	local refeita = levada or camera.CameraType == Enum.CameraType.Custom or camera.CameraType == Enum.CameraType.Follow
 	if pessoa.modo ~= "terceira" or not cfg.ombro or seguindo or not raiz or not refeita then
 		pessoa.focoSuave = nil
+		if not seguindo then
+			pessoa.zoom = nil
+		end
 		return
 	end
 
 	local atual = camera.CFrame
-	local peso = math.max(0, math.min(1, ((atual.Position - raiz.Position).Magnitude - 2) / 5)) -- bem de perto, volta ao centro
-	local desvio = atual.RightVector * cfg.ombroLado + Vector3.new(0, cfg.ombroAltura, 0)
+	local foco = camera.Focus.Position
+	if (foco - raiz.Position).Magnitude > 8 then
+		foco = raiz.Position + Vector3.new(0, 1.5, 0) -- foco estranho: usa a altura do pescoço
+	end
+
+	-- o zoom muda aos poucos; aproximar é mais rápido que afastar
+	local zoom = (atual.Position - foco).Magnitude
+	local antes = pessoa.zoom or zoom
+	pessoa.zoom = antes + (zoom - antes) * (1 - math.exp(-(zoom < antes and 20 or 6) * dt))
+	local peso = math.max(0, math.min(1, (pessoa.zoom - 2) / 5)) -- bem de perto, volta ao centro
+
 	if cfg.ombroSuave then
-		local foco = pessoa.focoSuave or raiz.Position
-		if (foco - raiz.Position).Magnitude > 15 then
-			foco = raiz.Position -- teleporte
+		local suave = pessoa.focoSuave or raiz.Position
+		if (suave - raiz.Position).Magnitude > 15 then
+			suave = raiz.Position -- teleporte
 		end
-		foco = foco:Lerp(raiz.Position, 1 - math.exp(-10 * dt))
-		pessoa.focoSuave = foco
-		local atraso = foco - raiz.Position
+		-- mirando, o atraso quase some, para não atrapalhar a pontaria
+		suave = suave:Lerp(raiz.Position, 1 - math.exp(-(pessoa.mirando and 30 or 10) * dt))
+		pessoa.focoSuave = suave
+		local atraso = suave - raiz.Position
 		if atraso.Magnitude > 2.5 then
 			atraso = atraso.Unit * 2.5
 		end
-		desvio = desvio + atraso
+		foco = foco + atraso * peso
 	else
 		pessoa.focoSuave = nil
 	end
-	camera.CFrame = CFrame.new(semParede(atual.Position, atual.Position + desvio * peso)) * atual.Rotation
+
+	-- do pescoço para o ombro, e do ombro para trás; cada trecho desvia da parede
+	local desvio = (atual.RightVector * cfg.ombroLado + Vector3.new(0, cfg.ombroAltura, 0)) * peso
+	local ombro = semParede(foco, foco + desvio)
+	local distancia = math.max(math.min(pessoa.zoom, 3), pessoa.zoom * pessoa.fator)
+	local destino = ombro - atual.LookVector * distancia
+	camera.CFrame = CFrame.new(pessoa.semTranco(ombro, destino, dt)) * atual.Rotation
 end
 
 -- Em 3ª pessoa: esconde os braços e a arma que o jogo prende na câmera e mostra o seu corpo inteiro.
@@ -3009,9 +3070,12 @@ do
 	function pessoa.mostrarCorpo(camera)
 		local corpo = jogador.Character
 		local cabeca = corpo and (corpo:FindFirstChild("Head") or corpo:FindFirstChild("HumanoidRootPart"))
-		if pessoa.modo ~= "terceira" or not cabeca or (camera.CFrame.Position - cabeca.Position).Magnitude < 2.5 then
+		if pessoa.modo ~= "terceira" or not cabeca then
 			return
 		end
+		-- câmera quase encostada em você (parede atrás): o corpo vai ficando transparente para não tampar a tela
+		local distancia = (camera.CFrame.Position - cabeca.Position).Magnitude
+		local sumir = math.floor(math.max(0, math.min(1, (3 - distancia) / 1.5)) * 10 + 0.5) / 10
 		if corpo ~= corpoAntigo then
 			corpoAntigo, proximaBusca = corpo, 0
 			originais, mexidos = {}, {} -- eram do corpo antigo
@@ -3027,8 +3091,8 @@ do
 			end
 		end
 		for _, item in ipairs(visiveis) do
-			if item.LocalTransparencyModifier ~= 0 then
-				item.LocalTransparencyModifier = 0
+			if math.abs(item.LocalTransparencyModifier - sumir) > 0.01 then
+				item.LocalTransparencyModifier = sumir
 			end
 			-- só o corpo e o rosto; o resto pode ser invisível de propósito
 			if item.Transparency > 0 and (PARTES_DO_CORPO[item.Name] or item.Name == "face") then
@@ -3060,6 +3124,9 @@ do
 		end
 		for junta, antes in pairs(mexidos) do
 			junta.C0, junta.C1 = antes[1], antes[2]
+		end
+		for _, item in ipairs(visiveis) do
+			item.LocalTransparencyModifier = 0
 		end
 		escondidas, grudadas, suspeitas, visiveis, originais, ombros, mexidos = {}, {}, {}, {}, {}, {}, {}
 		proximaBusca = 0
@@ -3093,18 +3160,20 @@ local function conduzirCamera(camera, dt)
 	end
 
 	local foco = visao.raiz.Position + visao.foco
+	local recuo = visao.recuo
+	recuo = Vector3.new(recuo.X, recuo.Y, recuo.Z * pessoa.fator / visao.fator) -- mirar também aproxima com a trava
 	if (cabeca - foco).Magnitude > 2 then -- colado em você, a direção ficaria girando sem parar
 		-- a posição depende da direção e a direção depende da posição, então acerta em algumas voltas
 		local giro = CFrame.lookAt(foco, cabeca).Rotation
 		for _ = 1, 6 do
-			local posicao = foco + giro * visao.recuo
+			local posicao = foco + giro * recuo
 			if (cabeca - posicao).Magnitude > 0.5 then
 				giro = CFrame.lookAt(posicao, cabeca).Rotation
 			end
 		end
 		visao.giro = visao.giro:Lerp(giro, quanto)
 	end
-	camera.CFrame = CFrame.new(semParede(foco, foco + visao.giro * visao.recuo)) * visao.giro
+	camera.CFrame = CFrame.new(pessoa.semTranco(foco, foco + visao.giro * recuo, dt)) * visao.giro
 	camera.Focus = CFrame.new(foco)
 end
 
@@ -3190,8 +3259,10 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	if not camera then
 		return
 	end
+	pessoa.atualizarMira(camera, dt)
 	conduzirCamera(camera, dt)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
+	pessoa.virarCorpo()
 	pessoa.mostrarCorpo(camera)
 	desenharTextos(camera, dt)
 
@@ -3933,6 +4004,8 @@ gui.Destroying:Connect(function()
 	end
 	andar.devolver()
 	pararDeSeguir() -- devolve a câmera do jogo
+	pessoa.modo = nil
+	pessoa.virarCorpo()
 	pessoa.devolver()
 	bolinhaDelta.restaurar()
 	pastaEsp:Destroy()
