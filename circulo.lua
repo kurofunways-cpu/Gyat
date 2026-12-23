@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.2
-local VERSAO = "2.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.3
+local VERSAO = "2.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -25,6 +25,10 @@ local PADRAO = {
 	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
 	visoes = {},                -- aba Extra: [jogo] = "terceira" ou "primeira"
 	visaoDistancia = 12,        -- aba Extra: distância da câmera em 3ª pessoa, em studs
+	ombro = true,               -- aba Extra: câmera no ombro em 3ª pessoa
+	ombroLado = 2.5,            -- positivo = ombro direito, negativo = esquerdo
+	ombroAltura = 1,
+	ombroSuave = true,          -- a câmera segue o corpo com um pequeno atraso
 	cameraSegue = false,        -- aba 🔥
 	cameraVelocidade = 8,       -- aba 🔥
 	cameraParede = true,        -- aba 🔥
@@ -540,6 +544,7 @@ local DE_OUTRAS_ABAS = {
 	cameraSegue = true, cameraVelocidade = true, cameraParede = true, cameraSemLimite = true,
 	esconderDelta = true, modoLeve = true, negraPorNome = true, listaNegra = true,
 	velocidades = true, visoes = true, visaoDistancia = true,
+	ombro = true, ombroLado = true, ombroAltura = true, ombroSuave = true,
 }
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
@@ -740,6 +745,7 @@ local pessoa = {
 	original = nil, -- { modo, minimo, maximo }: o que devolver
 	empurrarAte = 0, -- até quando segurar o zoom na distância escolhida
 	limparVisual = nil, -- a parte da câmera coloca aqui como devolver braços e corpo
+	focoSuave = nil, -- posição do seu corpo com o atraso da câmera suave
 }
 do
 	local jogo = tostring(game.GameId)
@@ -825,6 +831,10 @@ do
 			pessoa.empurrarAte = os.clock() + 0.5
 		end,
 	})
+	adicionarOpcao(abaExtra, "Câmera no ombro (só em 3ª pessoa)", "ombro", 40)
+	adicionarSlider(abaExtra, "Lado do ombro", "ombroLado", -5, 5, 0.5, "m")
+	adicionarSlider(abaExtra, "Altura da câmera", "ombroAltura", -1, 5, 0.5, "m")
+	adicionarOpcao(abaExtra, "Seguir suave", "ombroSuave")
 end
 
 adicionarSecao(abaExtra, "PULO")
@@ -2783,11 +2793,11 @@ local function semParede(foco, posicao)
 end
 
 -- Jogo com câmera própria em 1ª pessoa não liga para o zoom do Roblox. Nele, depois que o jogo
--- coloca a câmera na sua cabeça, o script leva ela para trás.
+-- coloca a câmera na sua cabeça, o script leva ela para trás. Devolve true se levou.
 function pessoa.afastar(camera)
 	local corpo = jogador.Character
 	if pessoa.modo ~= "terceira" or not corpo or seguindo or camera.CameraType ~= Enum.CameraType.Scriptable then
-		return
+		return false
 	end
 	local cabeca = corpo:FindFirstChild("Head") or corpo:FindFirstChild("HumanoidRootPart")
 	local atual = camera.CFrame
@@ -2795,7 +2805,42 @@ function pessoa.afastar(camera)
 	if cabeca and (atual.Position - cabeca.Position).Magnitude < 4 then
 		local destino = atual.Position - atual.LookVector * cfg.visaoDistancia + Vector3.new(0, 1, 0)
 		camera.CFrame = CFrame.new(semParede(atual.Position, destino)) * atual.Rotation
+		return true
 	end
+	return false
+end
+
+-- Câmera no ombro: desloca para o lado e para cima, para o seu corpo não ficar na frente da mira.
+-- A direção não muda, então a mira continua no centro da tela.
+function pessoa.noOmbro(camera, dt, levada)
+	local corpo = jogador.Character
+	local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+	-- só mexe quando a posição acabou de ser refeita neste quadro; senão o deslocamento somaria sem parar
+	local refeita = levada or camera.CameraType == Enum.CameraType.Custom or camera.CameraType == Enum.CameraType.Follow
+	if pessoa.modo ~= "terceira" or not cfg.ombro or seguindo or not raiz or not refeita then
+		pessoa.focoSuave = nil
+		return
+	end
+
+	local atual = camera.CFrame
+	local peso = math.max(0, math.min(1, ((atual.Position - raiz.Position).Magnitude - 2) / 5)) -- bem de perto, volta ao centro
+	local desvio = atual.RightVector * cfg.ombroLado + Vector3.new(0, cfg.ombroAltura, 0)
+	if cfg.ombroSuave then
+		local foco = pessoa.focoSuave or raiz.Position
+		if (foco - raiz.Position).Magnitude > 15 then
+			foco = raiz.Position -- teleporte
+		end
+		foco = foco:Lerp(raiz.Position, 1 - math.exp(-10 * dt))
+		pessoa.focoSuave = foco
+		local atraso = foco - raiz.Position
+		if atraso.Magnitude > 2.5 then
+			atraso = atraso.Unit * 2.5
+		end
+		desvio = desvio + atraso
+	else
+		pessoa.focoSuave = nil
+	end
+	camera.CFrame = CFrame.new(semParede(atual.Position, atual.Position + desvio * peso)) * atual.Rotation
 end
 
 -- Em 3ª pessoa: esconde os braços e a arma que o jogo prende na câmera e mostra o seu corpo inteiro.
@@ -3146,7 +3191,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 		return
 	end
 	conduzirCamera(camera, dt)
-	pessoa.afastar(camera)
+	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	pessoa.mostrarCorpo(camera)
 	desenharTextos(camera, dt)
 
