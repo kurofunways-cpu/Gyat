@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.4
-local VERSAO = "2.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.5
+local VERSAO = "2.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -753,6 +753,7 @@ local pessoa = {
 	mirando = false,
 	fovNormal = nil, -- campo de visão do jogo quando você não está mirando
 	virou = false, -- true se o script mandou o corpo virar para a câmera
+	preso = nil, -- { humanoide, auto }: corpo que o script está virando para o NPC travado
 }
 do
 	local jogo = tostring(game.GameId)
@@ -2822,9 +2823,43 @@ function pessoa.atualizarMira(camera, dt)
 	pessoa.fator = pessoa.fator + ((mirando and 0.5 or 1) - pessoa.fator) * (1 - math.exp(-12 * dt))
 end
 
--- Mirando ou com a trava em um NPC, o corpo olha para onde a câmera olha, e você anda de lado
+-- Com a trava em um NPC, o corpo fica virado para ele e você anda de lado.
+-- Vale sempre que a câmera estiver atrás de você, com a 3ª pessoa do script ou a do próprio jogo.
+function pessoa.soltarCorpo()
+	local preso = pessoa.preso
+	if preso then
+		pessoa.preso = nil
+		preso.humanoide.AutoRotate = preso.auto
+	end
+end
+
+function pessoa.olharParaAlvo(dt)
+	local raiz = seguindo and seguindo.visao.raiz
+	local humanoide = raiz and raiz.Parent and raiz.Parent:FindFirstChildOfClass("Humanoid")
+	if not humanoide or seguindo.visao.recuo.Magnitude <= 2.5 -- 1ª pessoa: o corpo já segue a câmera
+		or humanoide.Sit or humanoide.PlatformStand or raiz.Anchored
+		or humanoide:GetState() == Enum.HumanoidStateType.Climbing then
+		pessoa.soltarCorpo()
+		return
+	end
+	if not pessoa.preso or pessoa.preso.humanoide ~= humanoide then
+		pessoa.soltarCorpo()
+		pessoa.preso = { humanoide = humanoide, auto = humanoide.AutoRotate }
+	end
+	if humanoide.AutoRotate then
+		humanoide.AutoRotate = false -- senão o Roblox vira o corpo para onde você anda
+	end
+
+	local rumo = (pontoDaMira(seguindo.mira) - raiz.Position) * Vector3.new(1, 0, 1) -- só para os lados, sem inclinar
+	if rumo.Magnitude > 1 then
+		local virado = CFrame.lookAt(raiz.Position, raiz.Position + rumo)
+		raiz.CFrame = raiz.CFrame:Lerp(virado, 1 - math.exp(-12 * dt))
+	end
+end
+
+-- Mirando sem trava, o corpo olha para onde a câmera olha
 function pessoa.virarCorpo()
-	local virar = pessoa.modo == "terceira" and cfg.ombroMira and (pessoa.mirando or seguindo ~= nil)
+	local virar = pessoa.modo == "terceira" and cfg.ombroMira and pessoa.mirando and not seguindo
 	if virar or pessoa.virou then
 		pessoa.virou = virar
 		pcall(function()
@@ -3263,6 +3298,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	conduzirCamera(camera, dt)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	pessoa.virarCorpo()
+	pessoa.olharParaAlvo(dt) -- aqui e antes da física, para valer mesmo se o jogo girar o corpo por conta própria
 	pessoa.mostrarCorpo(camera)
 	desenharTextos(camera, dt)
 
@@ -3928,9 +3964,10 @@ local function abaAberta(aba)
 end
 
 -- PreSimulation roda depois dos controles do Roblox, então o pulo não é cancelado por eles
-table.insert(conexoes, RunService.PreSimulation:Connect(function()
+table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 	local agora = os.clock()
 	andar.aplicar()
+	pessoa.olharParaAlvo(dt)
 	if cfg.arcoIris then
 		linha.Color = Color3.fromHSV((agora * cfg.velocidade / 20) % 1, 1, 1)
 	end
@@ -4006,6 +4043,7 @@ gui.Destroying:Connect(function()
 	pararDeSeguir() -- devolve a câmera do jogo
 	pessoa.modo = nil
 	pessoa.virarCorpo()
+	pessoa.soltarCorpo()
 	pessoa.devolver()
 	bolinhaDelta.restaurar()
 	pastaEsp:Destroy()
