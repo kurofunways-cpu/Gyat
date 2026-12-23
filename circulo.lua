@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.1
-local VERSAO = "2.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.2
+local VERSAO = "2.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -739,7 +739,7 @@ local pessoa = {
 	modo = nil, -- "terceira", "primeira" ou nil = como o jogo quiser
 	original = nil, -- { modo, minimo, maximo }: o que devolver
 	empurrarAte = 0, -- até quando segurar o zoom na distância escolhida
-	forcando = false, -- true se o jogo tem câmera própria e o script precisa afastar ela
+	limparVisual = nil, -- a parte da câmera coloca aqui como devolver braços e corpo
 }
 do
 	local jogo = tostring(game.GameId)
@@ -759,7 +759,8 @@ do
 
 	function pessoa.devolver()
 		local original = pessoa.original
-		pessoa.original, pessoa.forcando = nil, false
+		pessoa.original = nil
+		pessoa.limparVisual()
 		if original then
 			jogador.CameraMode = original.modo
 			definirZoom(original.minimo, original.maximo)
@@ -807,7 +808,8 @@ do
 			pessoa.modo = "terceira"
 			pessoa.empurrarAte = os.clock() + 0.5
 		elseif pessoa.modo == "terceira" then
-			pessoa.modo, pessoa.forcando = "primeira", false
+			pessoa.modo = "primeira"
+			pessoa.limparVisual()
 		else
 			pessoa.modo = nil
 			pessoa.devolver()
@@ -2157,6 +2159,10 @@ local function reconhecerNpc(modelo)
 	if humanoide then
 		return true, humanoide
 	end
+	local nomeLimpo = soLetras(modelo.Name)
+	if nomeLimpo:find("point$") or nomeLimpo:find("^spawn") or nomeLimpo:find("marker", 1, true) then
+		return false, nil -- "AnchorPoint", "SpawnPoint", "Waypoint": marcação do mapa
+	end
 
 	local itens = modelo:GetDescendants()
 	local dentro, humanoides, cabecas, animadores = nil, 0, 0, 0
@@ -2187,7 +2193,7 @@ local function reconhecerNpc(modelo)
 		if osso then
 			ossos = ossos + 1
 		elseif parte then
-			partes = partes + 1
+			partes = partes + (item.Transparency < 1 and 1 or 0) -- modelo todo invisível não é NPC
 		elseif item:IsA("AnimationController") then
 			animado = true
 		elseif item:IsA("Motor6D") then
@@ -2777,29 +2783,241 @@ local function semParede(foco, posicao)
 end
 
 -- Jogo com câmera própria em 1ª pessoa não liga para o zoom do Roblox. Nele, depois que o jogo
--- coloca a câmera na sua cabeça, o script leva ela para trás e deixa o seu corpo visível.
+-- coloca a câmera na sua cabeça, o script leva ela para trás.
 function pessoa.afastar(camera)
 	local corpo = jogador.Character
-	if pessoa.modo ~= "terceira" or not corpo then
+	if pessoa.modo ~= "terceira" or not corpo or seguindo or camera.CameraType ~= Enum.CameraType.Scriptable then
 		return
 	end
-	if not seguindo and camera.CameraType == Enum.CameraType.Scriptable then
-		local cabeca = corpo:FindFirstChild("Head") or corpo:FindFirstChild("HumanoidRootPart")
-		local atual = camera.CFrame
-		-- longe da cabeça, ou já está em 3ª pessoa ou é uma cena do jogo
-		if cabeca and (atual.Position - cabeca.Position).Magnitude < 4 then
-			pessoa.forcando = true
-			local destino = atual.Position - atual.LookVector * cfg.visaoDistancia + Vector3.new(0, 1, 0)
-			camera.CFrame = CFrame.new(semParede(atual.Position, destino)) * atual.Rotation
-		end
+	local cabeca = corpo:FindFirstChild("Head") or corpo:FindFirstChild("HumanoidRootPart")
+	local atual = camera.CFrame
+	-- longe da cabeça, ou já está em 3ª pessoa ou é uma cena do jogo
+	if cabeca and (atual.Position - cabeca.Position).Magnitude < 4 then
+		local destino = atual.Position - atual.LookVector * cfg.visaoDistancia + Vector3.new(0, 1, 0)
+		camera.CFrame = CFrame.new(semParede(atual.Position, destino)) * atual.Rotation
 	end
-	if pessoa.forcando then
-		for _, item in ipairs(corpo:GetChildren()) do
-			local parte = item:IsA("Accessory") and item:FindFirstChild("Handle") or item
-			if parte:IsA("BasePart") and parte.LocalTransparencyModifier ~= 0 then
-				parte.LocalTransparencyModifier = 0
+end
+
+-- Em 3ª pessoa: esconde os braços e a arma que o jogo prende na câmera e mostra o seu corpo inteiro.
+-- Só muda o que aparece no seu aparelho.
+do
+	local NOMES_DE_BRACO = { "viewmodel", "firstperson", "fparms", "fpsarms", "viewarms", "armsmodel", "cameraarms" }
+	local PARTES_DO_CORPO = {}
+	for _, nome in ipairs({
+		"Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "UpperTorso", "LowerTorso",
+		"LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand",
+		"LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
+	}) do
+		PARTES_DO_CORPO[nome] = true
+	end
+	-- posição normal dos ombros no corpo R6
+	local OMBROS_R6 = {
+		["Right Shoulder"] = {
+			CFrame.new(1, 0.5, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0), CFrame.new(-0.5, 0.5, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0),
+		},
+		["Left Shoulder"] = {
+			CFrame.new(-1, 0.5, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0), CFrame.new(0.5, 0.5, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0),
+		},
+	}
+
+	local escondidas = {} -- [parte ou imagem] = true
+	local grudadas = {} -- [parte] = true: descobertas por andarem junto com a câmera
+	local suspeitas = {} -- [parte] = { relativa, camera, pontos }
+	local visiveis = {} -- partes e imagens do seu corpo
+	local originais = {} -- [objeto] = transparência que o jogo usava
+	local ombros = {} -- { junta, tronco, c0, c1 }
+	local mexidos = {} -- [junta] = { c0, c1 } que o jogo usava
+	local proximaBusca, corpoAntigo = 0, nil
+	local perto = OverlapParams.new()
+	perto.FilterType = Enum.RaycastFilterType.Exclude
+
+	local function ehBraco(nome)
+		nome = soLetras(nome)
+		for _, palavra in ipairs(NOMES_DE_BRACO) do
+			if nome:find(palavra, 1, true) then
+				return true
 			end
 		end
+		return false
+	end
+
+	-- Junta as partes e imagens de um objeto que estão até "limite" studs do ponto
+	local function juntar(lista, objeto, ponto, limite)
+		local itens = objeto:GetDescendants()
+		table.insert(itens, objeto)
+		for _, item in ipairs(itens) do
+			if item:IsA("BasePart") then
+				if (item.Position - ponto).Magnitude < limite then
+					lista[item] = true
+				end
+			elseif item:IsA("Decal") then
+				local dona = item.Parent
+				if dona and dona:IsA("BasePart") and (dona.Position - ponto).Magnitude < limite then
+					lista[item] = true
+				end
+			end
+		end
+	end
+
+	-- Braço sem nome conhecido: é o que fica sempre no mesmo lugar em relação à câmera, mesmo ela andando
+	local function procurarGrudadas(camera, corpo)
+		perto.FilterDescendantsInstances = { corpo }
+		local quadro = camera.CFrame
+		local vistas = {}
+		for _, parte in ipairs(workspace:GetPartBoundsInRadius(quadro.Position, 5, perto)) do
+			local relativa = quadro:PointToObjectSpace(parte.Position)
+			local antes = suspeitas[parte]
+			if not antes then
+				vistas[parte] = { relativa = relativa, camera = quadro.Position, pontos = 0 }
+			elseif (quadro.Position - antes.camera).Magnitude < 1.5 then
+				vistas[parte] = antes -- a câmera ainda não andou o bastante para saber
+			elseif (relativa - antes.relativa).Magnitude < 1 then
+				vistas[parte] = { relativa = relativa, camera = quadro.Position, pontos = antes.pontos + 1 }
+				if antes.pontos + 1 >= 2 then
+					local modelo = parte:FindFirstAncestorOfClass("Model")
+					local dePlayer = modelo and Players:GetPlayerFromCharacter(modelo)
+					if not dePlayer and not (modelo and npcs[modelo]) then
+						grudadas[parte] = true
+						if modelo and modelo:GetExtentsSize().Magnitude < 20 then
+							juntar(grudadas, modelo, quadro.Position, 12)
+						end
+					end
+				end
+			end
+		end
+		suspeitas = vistas
+	end
+
+	local function guardarOmbros(corpo)
+		ombros = {}
+		local tronco = corpo:FindFirstChild("Torso") or corpo:FindFirstChild("UpperTorso")
+		if not tronco then
+			return nil
+		end
+		for _, junta in ipairs(corpo:GetDescendants()) do
+			if junta:IsA("Motor6D") and junta.Part0 == tronco then
+				local normal = OMBROS_R6[junta.Name]
+				if normal then
+					table.insert(ombros, { junta = junta, tronco = tronco, c0 = normal[1], c1 = normal[2] })
+				elseif junta.Name == "RightShoulder" or junta.Name == "LeftShoulder" then -- corpo R15
+					local nome = junta.Name .. "RigAttachment"
+					local noTronco = tronco:FindFirstChild(nome)
+					local noBraco = junta.Part1 and junta.Part1:FindFirstChild(nome)
+					if noTronco and noBraco then
+						table.insert(ombros, { junta = junta, tronco = tronco, c0 = noTronco.CFrame, c1 = noBraco.CFrame })
+					end
+				end
+			end
+		end
+		return tronco
+	end
+
+	local function procurar(camera, corpo)
+		local ponto = camera.CFrame.Position
+		local novas = {}
+		for _, item in ipairs(camera:GetChildren()) do
+			juntar(novas, item, ponto, 12)
+		end
+		for _, item in ipairs(workspace:GetChildren()) do
+			if item ~= corpo and item ~= camera and ehBraco(item.Name) then
+				juntar(novas, item, ponto, 25)
+			end
+		end
+		local humanoide = corpo:FindFirstChildOfClass("Humanoid")
+		if not (humanoide and humanoide.Sit) then -- dentro de carro, o carro também anda junto com a câmera
+			procurarGrudadas(camera, corpo)
+		end
+		for parte in pairs(grudadas) do
+			if parte:IsDescendantOf(workspace) then
+				novas[parte] = true
+			else
+				grudadas[parte] = nil
+			end
+		end
+
+		-- dentro do corpo: braços extras, ou os seus próprios braços soltos do tronco sem como voltar
+		local tronco = guardarOmbros(corpo)
+		for _, item in ipairs(corpo:GetChildren()) do
+			if ehBraco(item.Name) then
+				juntar(novas, item, ponto, 1e6)
+			elseif tronco and #ombros == 0 and item:IsA("BasePart") and PARTES_DO_CORPO[item.Name]
+				and (item.Position - tronco.Position).Magnitude > 5 then
+				novas[item] = true
+			end
+		end
+
+		for item in pairs(escondidas) do
+			if not novas[item] then
+				item.LocalTransparencyModifier = 0
+			end
+		end
+		escondidas = novas
+
+		visiveis = {}
+		for _, item in ipairs(corpo:GetDescendants()) do
+			if (item:IsA("BasePart") or item:IsA("Decal")) and not novas[item] then
+				table.insert(visiveis, item)
+			end
+		end
+	end
+
+	function pessoa.mostrarCorpo(camera)
+		local corpo = jogador.Character
+		local cabeca = corpo and (corpo:FindFirstChild("Head") or corpo:FindFirstChild("HumanoidRootPart"))
+		if pessoa.modo ~= "terceira" or not cabeca or (camera.CFrame.Position - cabeca.Position).Magnitude < 2.5 then
+			return
+		end
+		if corpo ~= corpoAntigo then
+			corpoAntigo, proximaBusca = corpo, 0
+			originais, mexidos = {}, {} -- eram do corpo antigo
+		end
+		if os.clock() >= proximaBusca then
+			proximaBusca = os.clock() + 0.4
+			procurar(camera, corpo)
+		end
+
+		for item in pairs(escondidas) do
+			if item.LocalTransparencyModifier ~= 1 then
+				item.LocalTransparencyModifier = 1
+			end
+		end
+		for _, item in ipairs(visiveis) do
+			if item.LocalTransparencyModifier ~= 0 then
+				item.LocalTransparencyModifier = 0
+			end
+			-- só o corpo e o rosto; o resto pode ser invisível de propósito
+			if item.Transparency > 0 and (PARTES_DO_CORPO[item.Name] or item.Name == "face") then
+				if originais[item] == nil then
+					originais[item] = item.Transparency
+				end
+				item.Transparency = 0
+			end
+		end
+
+		-- jogo que leva os seus braços de verdade para a câmera: põe eles de volta nos ombros
+		for _, ombro in ipairs(ombros) do
+			local junta = ombro.junta
+			local braco = junta.Part1
+			if braco and (braco.Position - ombro.tronco.Position).Magnitude > 3.5 * math.max(1, ombro.tronco.Size.Y / 2) then
+				mexidos[junta] = mexidos[junta] or { junta.C0, junta.C1 }
+				junta.C0, junta.C1 = ombro.c0, ombro.c1
+			end
+		end
+	end
+
+	-- Devolve tudo como o jogo tinha deixado
+	function pessoa.limparVisual()
+		for item in pairs(escondidas) do
+			item.LocalTransparencyModifier = 0
+		end
+		for item, transparencia in pairs(originais) do
+			item.Transparency = transparencia
+		end
+		for junta, antes in pairs(mexidos) do
+			junta.C0, junta.C1 = antes[1], antes[2]
+		end
+		escondidas, grudadas, suspeitas, visiveis, originais, ombros, mexidos = {}, {}, {}, {}, {}, {}, {}
+		proximaBusca = 0
 	end
 end
 
@@ -2929,6 +3147,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	end
 	conduzirCamera(camera, dt)
 	pessoa.afastar(camera)
+	pessoa.mostrarCorpo(camera)
 	desenharTextos(camera, dt)
 
 	-- As skins copiam a pose dos personagens e usam a mesma câmera do jogo
