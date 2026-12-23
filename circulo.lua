@@ -1,5 +1,5 @@
--- CÍRCULO HUD v1.9
-local VERSAO = "1.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.0
+local VERSAO = "2.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -22,6 +22,7 @@ local PADRAO = {
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
 	modoLeve = false,           -- aba Extra
+	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
 	cameraSegue = false,        -- aba 🔥
 	cameraVelocidade = 8,       -- aba 🔥
 	cameraParede = true,        -- aba 🔥
@@ -226,7 +227,7 @@ local function aoArrastar(objeto, iniciar)
 	objeto.InputBegan:Connect(function(input)
 		local tipo = input.UserInputType
 		if not arraste and (tipo == Enum.UserInputType.MouseButton1 or tipo == Enum.UserInputType.Touch) then
-			local mover, soltar = iniciar(input.Position)
+			local mover, soltar = iniciar(input.Position, tipo)
 			arraste = { input = input, mover = mover, soltar = soltar }
 		end
 	end)
@@ -397,7 +398,8 @@ local function adicionarOpcao(aba, nome, chave, altura)
 	end)
 end
 
-local function adicionarSlider(aba, nome, chave, minimo, maximo, passo, unidade)
+-- extras (opcional): mostrar = função que devolve o texto do valor; aoMudar = função chamada ao mexer
+local function adicionarSlider(aba, nome, chave, minimo, maximo, passo, unidade, extras)
 	local item = novaLinha(aba, 40)
 	texto(item, nome, { Size = UDim2.new(1, -60, 0, 18) })
 	local valorTexto = texto(item, "", {
@@ -440,7 +442,7 @@ local function adicionarSlider(aba, nome, chave, minimo, maximo, passo, unidade)
 		local fracao = (cfg[chave] - minimo) / (maximo - minimo)
 		cheio.Size = UDim2.new(fracao, 0, 1, 0)
 		pino.Position = UDim2.new(fracao, 0, 0.5, 0)
-		valorTexto.Text = tostring(cfg[chave]) .. (unidade or "")
+		valorTexto.Text = extras and extras.mostrar and extras.mostrar() or tostring(cfg[chave]) .. (unidade or "")
 	end
 	table.insert(atualizadores, atualizar)
 
@@ -449,14 +451,34 @@ local function adicionarSlider(aba, nome, chave, minimo, maximo, passo, unidade)
 		fracao = math.max(0, math.min(1, fracao))
 		local valor = minimo + (maximo - minimo) * fracao
 		cfg[chave] = math.floor(valor / passo + 0.5) * passo
+		if extras and extras.aoMudar then
+			extras.aoMudar()
+		end
 		atualizar()
 		aplicar()
 	end
 
-	aoArrastar(area, function(inicio)
-		aba.lista.ScrollingEnabled = false -- não rola a lista enquanto ajusta
-		definir(inicio)
-		return definir, function()
+	aoArrastar(area, function(inicio, tipo)
+		-- No toque, só ajusta se o dedo for para o lado. Assim rolar a lista não muda o valor sem querer.
+		local ajustando, rolando = tipo ~= Enum.UserInputType.Touch, false
+		if ajustando then
+			aba.lista.ScrollingEnabled = false -- não rola a lista enquanto ajusta
+			definir(inicio)
+		end
+		return function(posicao)
+			if not ajustando and not rolando then
+				local dx, dy = math.abs(posicao.X - inicio.X), math.abs(posicao.Y - inicio.Y)
+				if dy > 8 and dy > dx then
+					rolando = true
+				elseif dx > 5 then
+					ajustando = true
+					aba.lista.ScrollingEnabled = false
+				end
+			end
+			if ajustando then
+				definir(posicao)
+			end
+		end, function()
 			aba.lista.ScrollingEnabled = true
 		end
 	end)
@@ -515,6 +537,7 @@ local DE_OUTRAS_ABAS = {
 	pularNoCirculo = true, pularSentado = true, vidaMinimizado = true,
 	cameraSegue = true, cameraVelocidade = true, cameraParede = true, cameraSemLimite = true,
 	esconderDelta = true, modoLeve = true, negraPorNome = true, listaNegra = true,
+	velocidades = true,
 }
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
@@ -629,6 +652,84 @@ local fps = { quadros = 0, total = 0, desde = os.clock() }
 adicionarSecao(abaExtra, "DESEMPENHO")
 adicionarOpcao(abaExtra, "Modo leve: sem skin, contorno e física", "modoLeve", 40)
 fps.status = texto(novaLinha(abaExtra, 20), "FPS: medindo...", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+
+---------- Velocidade de andar: cada jogo guarda a sua; jogo sem escolha fica como o jogo quiser
+
+local andar = {
+	alvo = nil, -- velocidade escolhida neste jogo; nil = padrão do jogo
+	humanoide = nil,
+	original = nil, -- última velocidade que o próprio jogo colocou (sem contar 0)
+	aplicado = nil, -- última velocidade que o script colocou
+	nossas = {}, -- [velocidade] = true: todas que o script já colocou
+}
+do
+	local jogo = tostring(game.GameId) -- o mesmo para todas as fases do mesmo jogo
+	local salva = cfg.velocidades[jogo]
+	if type(salva) == "number" then
+		andar.alvo = salva
+	end
+	cfg.velocidadeAndar = andar.alvo or 16 -- só posiciona o controle; o que vale é a lista por jogo
+
+	-- Devolve a velocidade do jogo, se a atual ainda for a nossa
+	function andar.devolver()
+		local humanoide = andar.humanoide
+		if humanoide and andar.aplicado and humanoide.WalkSpeed == andar.aplicado then
+			humanoide.WalkSpeed = andar.original or game:GetService("StarterPlayer").CharacterWalkSpeed
+		end
+		andar.humanoide, andar.original, andar.aplicado = nil, nil, nil
+	end
+
+	-- Roda a cada quadro, porque muitos jogos colocam a velocidade deles de volta
+	function andar.aplicar()
+		if not andar.alvo then
+			return
+		end
+		local personagem = jogador.Character
+		local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
+		if not humanoide or humanoide.Health <= 0 then
+			return
+		end
+		local atual = humanoide.WalkSpeed
+		if andar.humanoide ~= humanoide then
+			andar.humanoide, andar.aplicado = humanoide, nil -- renasceu
+			andar.original = atual > 0 and atual or nil
+		elseif atual > 0 and atual ~= andar.aplicado and not andar.nossas[atual] then
+			andar.original = atual -- o jogo mudou (correr, agachar...): lembra para devolver depois
+		end
+		if atual > 0 and atual ~= andar.alvo then -- em 0 o jogo quer você parado, então respeita
+			humanoide.WalkSpeed = andar.alvo
+			andar.aplicado = andar.alvo
+			andar.nossas[andar.alvo] = true
+		end
+	end
+
+	adicionarSecao(abaExtra, "VELOCIDADE DE ANDAR")
+	adicionarSlider(abaExtra, "Velocidade neste jogo", "velocidadeAndar", 4, 200, 2, "", {
+		mostrar = function()
+			return andar.alvo and tostring(andar.alvo) or "padrão"
+		end,
+		aoMudar = function()
+			andar.alvo = cfg.velocidadeAndar
+			cfg.velocidades[jogo] = andar.alvo
+			andar.mostrarStatus()
+		end,
+	})
+	adicionarBotao(abaExtra, "Voltar ao padrão do jogo", function()
+		andar.alvo = nil
+		andar.devolver()
+		cfg.velocidades[jogo] = nil
+		cfg.velocidadeAndar = 16
+		andar.mostrarStatus()
+		atualizarTudo() -- também salva
+	end)
+	local status = texto(novaLinha(abaExtra, 32), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+
+	function andar.mostrarStatus()
+		status.Text = andar.alvo and ("Salva só para este jogo: " .. andar.alvo .. ".")
+			or "Neste jogo você ainda não mudou: velocidade padrão."
+	end
+	andar.mostrarStatus()
+end
 
 adicionarSecao(abaExtra, "PULO")
 adicionarOpcao(abaExtra, "Pular quando um player entrar no círculo", "pularNoCirculo", 40)
@@ -3369,6 +3470,7 @@ end
 -- PreSimulation roda depois dos controles do Roblox, então o pulo não é cancelado por eles
 table.insert(conexoes, RunService.PreSimulation:Connect(function()
 	local agora = os.clock()
+	andar.aplicar()
 	if cfg.arcoIris then
 		linha.Color = Color3.fromHSV((agora * cfg.velocidade / 20) % 1, 1, 1)
 	end
@@ -3439,6 +3541,7 @@ gui.Destroying:Connect(function()
 	for _, marcador in pairs(marcadores) do
 		apagarMarcador(marcador) -- também devolve os nomes do Roblox
 	end
+	andar.devolver()
 	pararDeSeguir() -- devolve a câmera do jogo
 	bolinhaDelta.restaurar()
 	pastaEsp:Destroy()
