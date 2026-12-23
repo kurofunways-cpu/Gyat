@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.0
-local VERSAO = "2.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.1
+local VERSAO = "2.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -23,6 +23,8 @@ local PADRAO = {
 	esconderDelta = false,      -- aba Extra
 	modoLeve = false,           -- aba Extra
 	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
+	visoes = {},                -- aba Extra: [jogo] = "terceira" ou "primeira"
+	visaoDistancia = 12,        -- aba Extra: distância da câmera em 3ª pessoa, em studs
 	cameraSegue = false,        -- aba 🔥
 	cameraVelocidade = 8,       -- aba 🔥
 	cameraParede = true,        -- aba 🔥
@@ -537,7 +539,7 @@ local DE_OUTRAS_ABAS = {
 	pularNoCirculo = true, pularSentado = true, vidaMinimizado = true,
 	cameraSegue = true, cameraVelocidade = true, cameraParede = true, cameraSemLimite = true,
 	esconderDelta = true, modoLeve = true, negraPorNome = true, listaNegra = true,
-	velocidades = true,
+	velocidades = true, visoes = true, visaoDistancia = true,
 }
 
 adicionarBotao(abaCirculo, "Restaurar padrão", function()
@@ -729,6 +731,98 @@ do
 			or "Neste jogo você ainda não mudou: velocidade padrão."
 	end
 	andar.mostrarStatus()
+end
+
+---------- Visão: 1ª ou 3ª pessoa, também salva por jogo
+
+local pessoa = {
+	modo = nil, -- "terceira", "primeira" ou nil = como o jogo quiser
+	original = nil, -- { modo, minimo, maximo }: o que devolver
+	empurrarAte = 0, -- até quando segurar o zoom na distância escolhida
+	forcando = false, -- true se o jogo tem câmera própria e o script precisa afastar ela
+}
+do
+	local jogo = tostring(game.GameId)
+	local NOMES = { terceira = "3ª pessoa", primeira = "1ª pessoa" }
+	if NOMES[cfg.visoes[jogo] or ""] then
+		pessoa.modo = cfg.visoes[jogo]
+		pessoa.empurrarAte = os.clock() + 1
+	end
+
+	local function definirZoom(minimo, maximo)
+		if math.abs(jogador.CameraMinZoomDistance - minimo) > 0.01 or math.abs(jogador.CameraMaxZoomDistance - maximo) > 0.01 then
+			jogador.CameraMinZoomDistance = 0.5 -- abre primeiro, porque o mínimo não pode passar do máximo
+			jogador.CameraMaxZoomDistance = maximo
+			jogador.CameraMinZoomDistance = minimo
+		end
+	end
+
+	function pessoa.devolver()
+		local original = pessoa.original
+		pessoa.original, pessoa.forcando = nil, false
+		if original then
+			jogador.CameraMode = original.modo
+			definirZoom(original.minimo, original.maximo)
+		end
+	end
+
+	-- Roda algumas vezes por segundo, porque o jogo pode tentar voltar
+	function pessoa.aplicar()
+		if not pessoa.modo then
+			return
+		end
+		if not pessoa.original then
+			pessoa.original = {
+				modo = jogador.CameraMode,
+				minimo = jogador.CameraMinZoomDistance,
+				maximo = jogador.CameraMaxZoomDistance,
+			}
+		end
+		if pessoa.modo == "primeira" then
+			if jogador.CameraMode ~= Enum.CameraMode.LockFirstPerson then
+				jogador.CameraMode = Enum.CameraMode.LockFirstPerson
+			end
+			return
+		end
+
+		if jogador.CameraMode ~= Enum.CameraMode.Classic then
+			jogador.CameraMode = Enum.CameraMode.Classic
+			pessoa.empurrarAte = os.clock() + 0.5
+		end
+		if os.clock() < pessoa.empurrarAte then
+			definirZoom(cfg.visaoDistancia, cfg.visaoDistancia) -- leva a câmera até a distância escolhida
+		else
+			definirZoom(4, math.max(cfg.visaoDistancia, 30, pessoa.original.maximo)) -- depois o zoom fica livre, sem entrar em 1ª pessoa
+		end
+	end
+
+	adicionarSecao(abaExtra, "VISÃO")
+	local botao
+	local function mostrarNome()
+		botao.Text = "Visão: " .. (NOMES[pessoa.modo or ""] or "do jogo")
+	end
+	-- do jogo → 3ª pessoa → 1ª pessoa → do jogo
+	botao = adicionarBotao(abaExtra, "", function()
+		if not pessoa.modo then
+			pessoa.modo = "terceira"
+			pessoa.empurrarAte = os.clock() + 0.5
+		elseif pessoa.modo == "terceira" then
+			pessoa.modo, pessoa.forcando = "primeira", false
+		else
+			pessoa.modo = nil
+			pessoa.devolver()
+		end
+		cfg.visoes[jogo] = pessoa.modo
+		salvarEm = os.clock() + 1
+		mostrarNome()
+		pessoa.aplicar()
+	end)
+	mostrarNome()
+	adicionarSlider(abaExtra, "Distância da 3ª pessoa", "visaoDistancia", 5, 40, 1, "m", {
+		aoMudar = function()
+			pessoa.empurrarAte = os.clock() + 0.5
+		end,
+	})
 end
 
 adicionarSecao(abaExtra, "PULO")
@@ -2658,7 +2752,10 @@ local function semParede(foco, posicao)
 	if caminho.Magnitude < 0.5 then
 		return posicao
 	end
-	local ignorar = { seguindo.modelo }
+	local ignorar = {}
+	if seguindo then
+		table.insert(ignorar, seguindo.modelo)
+	end
 	if jogador.Character then
 		table.insert(ignorar, jogador.Character)
 	end
@@ -2677,6 +2774,33 @@ local function semParede(foco, posicao)
 		table.insert(ignorar, parte) -- vidro, folha ou personagem: olha através
 	end
 	return posicao
+end
+
+-- Jogo com câmera própria em 1ª pessoa não liga para o zoom do Roblox. Nele, depois que o jogo
+-- coloca a câmera na sua cabeça, o script leva ela para trás e deixa o seu corpo visível.
+function pessoa.afastar(camera)
+	local corpo = jogador.Character
+	if pessoa.modo ~= "terceira" or not corpo then
+		return
+	end
+	if not seguindo and camera.CameraType == Enum.CameraType.Scriptable then
+		local cabeca = corpo:FindFirstChild("Head") or corpo:FindFirstChild("HumanoidRootPart")
+		local atual = camera.CFrame
+		-- longe da cabeça, ou já está em 3ª pessoa ou é uma cena do jogo
+		if cabeca and (atual.Position - cabeca.Position).Magnitude < 4 then
+			pessoa.forcando = true
+			local destino = atual.Position - atual.LookVector * cfg.visaoDistancia + Vector3.new(0, 1, 0)
+			camera.CFrame = CFrame.new(semParede(atual.Position, destino)) * atual.Rotation
+		end
+	end
+	if pessoa.forcando then
+		for _, item in ipairs(corpo:GetChildren()) do
+			local parte = item:IsA("Accessory") and item:FindFirstChild("Handle") or item
+			if parte:IsA("BasePart") and parte.LocalTransparencyModifier ~= 0 then
+				parte.LocalTransparencyModifier = 0
+			end
+		end
+	end
 end
 
 -- A cada quadro enquanto trava: põe a câmera atrás de você, virada para a cabeça do NPC
@@ -2804,6 +2928,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 		return
 	end
 	conduzirCamera(camera, dt)
+	pessoa.afastar(camera)
 	desenharTextos(camera, dt)
 
 	-- As skins copiam a pose dos personagens e usam a mesma câmera do jogo
@@ -3491,6 +3616,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function()
 	end
 	if agora >= relogio.camera then
 		relogio.camera = agora + 0.1
+		pessoa.aplicar()
 		local estado = atualizarAlvoDaCamera()
 		listaNegra.atualizarBotao()
 		if abaAberta(abaFogo) then
@@ -3543,6 +3669,7 @@ gui.Destroying:Connect(function()
 	end
 	andar.devolver()
 	pararDeSeguir() -- devolve a câmera do jogo
+	pessoa.devolver()
 	bolinhaDelta.restaurar()
 	pastaEsp:Destroy()
 	guiEsp:Destroy()
