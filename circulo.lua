@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.8
-local VERSAO = "2.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.9
+local VERSAO = "2.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -2208,6 +2208,13 @@ local function vidaDoNpc(modelo, humanoide, info)
 		info.vidaAtributo, info.vidaObjeto = acharCampo(modelo, NOMES_VIDA)
 		info.maxAtributo, info.maxObjeto = acharCampo(modelo, NOMES_VIDA_MAX)
 	end
+	-- O Humanoid já teve vida e zerou: morreu, mesmo que outro campo do jogo continue em 100
+	if humanoide and humanoide.MaxHealth > 0 then
+		info.teveHumanoide = info.teveHumanoide or humanoide.Health > 0
+		if info.teveHumanoide and humanoide.Health <= 0 then
+			return 0, humanoide.MaxHealth
+		end
+	end
 	-- Vida que está em 0 desde o começo quase sempre é um campo que o jogo não usa, não um NPC morto
 	local vida = lerCampo(modelo, info.vidaAtributo, info.vidaObjeto)
 	info.teveVida = info.teveVida or (vida ~= nil and vida > 0)
@@ -2215,7 +2222,6 @@ local function vidaDoNpc(modelo, humanoide, info)
 		return vida, lerCampo(modelo, info.maxAtributo, info.maxObjeto)
 	end
 	if humanoide and humanoide.MaxHealth > 0 then
-		info.teveHumanoide = info.teveHumanoide or humanoide.Health > 0
 		if not info.teveHumanoide and info.raiz then
 			info.nasceuEm = info.nasceuEm or info.raiz.Position
 			if (info.raiz.Position - info.nasceuEm).Magnitude > 4 then
@@ -2225,6 +2231,121 @@ local function vidaDoNpc(modelo, humanoide, info)
 		return humanoide.Health, humanoide.MaxHealth
 	end
 	return nil, nil
+end
+
+---------- Outros sinais de morte, para jogo que não mostra a vida do NPC
+
+local morte = {}
+do
+	local MORTO = {
+		dead = true, isdead = true, died = true, killed = true, iskilled = true, morto = true, corpse = true, iscorpse = true,
+	}
+	local VIVO = { alive = true, isalive = true, vivo = true }
+	local ESTADO = { state = true, status = true, currentstate = true, estado = true, action = true }
+
+	local function valorDizMorto(nome, valor)
+		nome = soLetras(nome)
+		if type(valor) == "boolean" then
+			return (MORTO[nome] and valor) or (VIVO[nome] and not valor) or false
+		elseif type(valor) == "string" and ESTADO[nome] then
+			valor = soLetras(valor)
+			return MORTO[valor] or valor == "death" or valor == "dying" or false
+		end
+		return false
+	end
+
+	local function falaDeCorpo(nome)
+		nome = soLetras(nome)
+		return nome:find("corpse", 1, true) ~= nil or nome:find("ragdoll", 1, true) ~= nil or nome:find("cadaver", 1, true) ~= nil
+	end
+
+	local function procurarSinal(modelo, info)
+		for nome, valor in pairs(modelo:GetAttributes()) do
+			if valorDizMorto(nome, valor) then
+				return true
+			end
+		end
+		for _, item in ipairs(modelo:GetChildren()) do
+			if item:IsA("ValueBase") and valorDizMorto(item.Name, item.Value) then
+				return true
+			elseif soLetras(item.Name):find("corpse", 1, true) then
+				return true -- "CorpseLoot": o corpo já pode ser saqueado
+			end
+		end
+		for _, tag in ipairs(CollectionService:GetTags(modelo)) do
+			if MORTO[soLetras(tag)] or falaDeCorpo(tag) then
+				return true
+			end
+		end
+
+		-- "Dead Soldier" pode ser só o nome do inimigo: o nome só conta se mudou depois de visto
+		local pai = modelo.Parent
+		info.nomeInicial, info.paiInicial = info.nomeInicial or modelo.Name, info.paiInicial or pai
+		if modelo.Name ~= info.nomeInicial and (falaDeCorpo(modelo.Name) or soLetras(modelo.Name):find("^dead")) then
+			return true
+		end
+		if pai and pai ~= workspace then
+			return falaDeCorpo(pai.Name) or (pai ~= info.paiInicial and soLetras(pai.Name):find("^dead") ~= nil)
+		end
+		return false
+	end
+
+	-- Morreu por algum sinal? "rapido" confere mais vezes, para o NPC travado
+	function morte.sinal(modelo, info, rapido)
+		local humanoide = info.humanoide
+		if humanoide and not humanoide:IsDescendantOf(modelo) then
+			local novo = modelo:FindFirstChildWhichIsA("Humanoid", true)
+			if not novo then
+				return true -- o jogo tirou o Humanoid: virou só um corpo
+			end
+			info.humanoide = novo
+		end
+		if info.caiuEm then
+			if info.raiz and (info.raiz.Position - info.caiuEm).Magnitude < 3 then
+				return true
+			end
+			info.caiuEm, info.quieto = nil, nil -- saiu do lugar: estava vivo, ou o jogo reaproveitou o corpo
+		end
+		local agora = os.clock()
+		if rapido then
+			info.sinalEm = math.min(info.sinalEm or 0, agora + 0.3)
+		end
+		if agora >= (info.sinalEm or 0) then
+			info.sinalEm = agora + (rapido and 0.3 or 1 + math.random() * 0.5)
+			info.sinal = procurarSinal(modelo, info)
+		end
+		return info.sinal
+	end
+
+	-- Deitado no chão e sem se mexer = morto. Deitado, mas ainda não dá para saber = dúvida.
+	-- Quem rasteja se mexe, então continua valendo.
+	function morte.caiu(modelo, info, mira)
+		local agora = os.clock()
+		local cabeca = pontoDaMira(mira)
+		if not info.quieto then
+			info.quieto, info.quietoEm = cabeca, agora
+		elseif (cabeca - info.quieto).Magnitude > 0.7 then
+			info.quieto, info.quietoEm, info.jaMexeu = cabeca, agora, true
+		end
+		if not info.tamanho then
+			local _, tamanho = modelo:GetBoundingBox()
+			info.tamanho = math.min(7, math.max(tamanho.X, tamanho.Y, tamanho.Z))
+		end
+		if info.tamanho < 3.5 then
+			return false, false -- bicho pequeno vive perto do chão
+		end
+
+		filtroRaio.FilterDescendantsInstances = { modelo, jogador.Character }
+		local chao = workspace:Raycast(cabeca, Vector3.new(0, -12, 0), filtroRaio)
+		if not chao or chao.Distance > info.tamanho * 0.3 then
+			return false, false
+		end
+		if agora - info.quietoEm > 1.2 then
+			info.caiuEm = info.raiz and info.raiz.Position
+			return true, false
+		end
+		return false, not info.jaMexeu
+	end
 end
 
 local function temPista(modelo)
@@ -2656,7 +2777,7 @@ local function npcsVivos(camera)
 				if info.raiz then
 					local vida, vidaMax = vidaDoNpc(modelo, humanoide, info)
 					local dePlayer, duvida = corpoDePlayer(modelo, info)
-					if not dePlayer and (not vida or vida > 0) then
+					if not dePlayer and (not vida or vida > 0) and not morte.sinal(modelo, info) then
 						local alvo = info.alvo or { personagem = modelo, npc = true }
 						info.alvo = alvo
 						alvo.nome = nomeDoNpc(modelo, humanoide)
@@ -2941,8 +3062,12 @@ local function aindaSegue()
 	if info.vinculo then
 		return false -- era o corpo de um player
 	end
-	local vida = vidaDoNpc(modelo, seguindo.humanoide, info)
-	return not vida or vida > 0
+	local vida = vidaDoNpc(modelo, info.humanoide or seguindo.humanoide, info)
+	if (vida and vida <= 0) or morte.sinal(modelo, info, true) or morte.caiu(modelo, info, seguindo.mira) then
+		vivosEm = 0 -- refaz a lista já, para não escolher ele de novo
+		return false
+	end
+	return true
 end
 
 -- Guarda onde a câmera está em relação a você (zoom e ombro)
@@ -3614,7 +3739,12 @@ local function atualizarAlvoDaCamera()
 			local mira = acharMira(alvo.personagem, alvo.raiz)
 			local cabeca = pontoDaMira(mira)
 			local escondido = tampado(camera, alvo.personagem, cabeca)
-			if escondido and not cfg.cameraParede then
+			local caido, duvida = morte.caiu(alvo.personagem, npcs[alvo.personagem] or alvo, mira)
+			if caido then
+				motivo = alvo.nome .. " está morto"
+			elseif duvida then
+				motivo = "conferindo se " .. alvo.nome .. " está vivo"
+			elseif escondido and not cfg.cameraParede then
 				motivo = alvo.nome .. " está atrás de algo"
 			else
 				-- quem está à vista vem antes de quem está atrás da parede; depois, o mais perto do centro
