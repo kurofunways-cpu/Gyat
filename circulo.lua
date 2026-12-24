@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.6
-local VERSAO = "3.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.7
+local VERSAO = "3.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -24,9 +24,6 @@ local PADRAO = {
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
-	chatAmigo = false,          -- aba Extra: mostra de longe as mensagens de um amigo
-	chatAmigoId = 0,            -- UserId do amigo escolhido; 0 = nenhum
-	chatAmigoNome = "",
 	modoLeve = false,           -- aba Extra
 	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
 	visoes = {},                -- aba Extra: [jogo] = "terceira"; sem nada = visão do jogo
@@ -5056,154 +5053,6 @@ do
 			disparoDesde = nil
 		end
 		bom = { raiz = raiz, cframe = raiz.CFrame, velocidade = velocidade }
-	end))
-end
-
----------------------------------------------------------------- CHAT COM AMIGO
-
--- Mostra, mesmo de longe, as mensagens de UM amigo do Roblox que você escolher, para conversarem à
--- distância. Mensagem dos outros players nunca aparece aqui e nada é salvo. Só funciona se o jogo
--- mandar a mensagem para o seu aparelho; o que o servidor não manda não dá para ler.
-do
-	local DURA, MAXIMO = 20, 5 -- segundos na tela e quantas mensagens
-	local amigos = {} -- [UserId] = true ou false, para não perguntar de novo ao Roblox
-	local mensagens = {} -- { texto, em }
-	local procurando, jaFuncionou = false, false
-
-	adicionarSecao(abaExtra, "CHAT COM AMIGO", true)
-	adicionarOpcao(abaExtra, "Ler amigo de longe", "chatAmigo")
-
-	local caixa = criar("TextLabel", {
-		Name = "ChatAmigo",
-		Active = true,
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 70),
-		Size = UDim2.fromOffset(300, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = COR_FUNDO,
-		BackgroundTransparency = 0.3,
-		BorderSizePixel = 0,
-		Font = Enum.Font.GothamMedium,
-		Text = "",
-		TextColor3 = COR_TEXTO,
-		TextSize = 14,
-		TextWrapped = true,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Visible = false,
-	}, gui)
-	arredondar(caixa, UDim.new(0, 8))
-	criar("UIPadding", {
-		PaddingTop = UDim.new(0, 8),
-		PaddingBottom = UDim.new(0, 8),
-		PaddingLeft = UDim.new(0, 10),
-		PaddingRight = UDim.new(0, 10),
-	}, caixa)
-	aoArrastar(caixa, function(inicio)
-		local origem = caixa.Position
-		return function(posicao)
-			caixa.Position = UDim2.new(origem.X.Scale, origem.X.Offset + posicao.X - inicio.X,
-				origem.Y.Scale, origem.Y.Offset + posicao.Y - inicio.Y)
-		end
-	end)
-
-	local function desenhar()
-		while mensagens[1] and (os.clock() - mensagens[1].em >= DURA or #mensagens > MAXIMO) do
-			table.remove(mensagens, 1)
-		end
-		local textos = {}
-		for _, mensagem in ipairs(mensagens) do
-			table.insert(textos, cfg.chatAmigoNome .. ": " .. mensagem.texto)
-		end
-		caixa.Text = table.concat(textos, "\n")
-		caixa.Visible = cfg.chatAmigo and #textos > 0
-	end
-
-	-- Pergunta ao Roblox se é amigo. Pode demorar, então só chamar dentro de task.spawn.
-	local function ehAmigo(id)
-		if amigos[id] == nil then
-			local certo, resposta = pcall(function()
-				return jogador:IsFriendsWith(id)
-			end)
-			if certo then
-				amigos[id] = resposta
-			end
-		end
-		return amigos[id] == true
-	end
-
-	local escolher
-	escolher = adicionarBotao(abaExtra, "", function()
-		if procurando then
-			return
-		end
-		procurando = true
-		escolher.Text = "Procurando amigos..."
-		task.spawn(function()
-			local lista, atual = {}, 0
-			for _, outro in ipairs(Players:GetPlayers()) do
-				if outro ~= jogador and ehAmigo(outro.UserId) then
-					table.insert(lista, outro)
-					if outro.UserId == cfg.chatAmigoId then
-						atual = #lista
-					end
-				end
-			end
-			procurando = false
-			local novo = lista[atual % math.max(1, #lista) + 1]
-			if novo and novo.UserId ~= cfg.chatAmigoId then
-				cfg.chatAmigoId, cfg.chatAmigoNome = novo.UserId, novo.DisplayName
-				mensagens, jaFuncionou = {}, false
-			end
-			atualizarTudo()
-		end)
-	end)
-	soCom("chatAmigo", abaExtra, escolher.Parent)
-	local itemAviso = novaLinha(abaExtra, 48)
-	local aviso = texto(itemAviso, "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
-	soCom("chatAmigo", abaExtra, itemAviso)
-
-	local function atualizarAviso()
-		local id, nome = cfg.chatAmigoId, cfg.chatAmigoNome
-		if not procurando then
-			escolher.Text = id == 0 and "Escolher amigo" or "Amigo: " .. nome
-		end
-		if id == 0 then
-			aviso.Text = "Só aparecem amigos do Roblox que estão neste servidor."
-		elseif not Players:GetPlayerByUserId(id) then
-			aviso.Text = nome .. " não está neste servidor. Toque no nome para trocar."
-		elseif jaFuncionou then
-			aviso.Text = "Funciona neste jogo. Toque no nome para trocar."
-		else
-			aviso.Text = "Esperando " .. nome .. " falar. Se ele falar e não aparecer, o jogo não deixa."
-		end
-	end
-
-	table.insert(atualizadores, function()
-		atualizarAviso()
-		desenhar()
-		if cfg.chatAmigo and cfg.chatAmigoId ~= 0 and amigos[cfg.chatAmigoId] == nil then
-			task.spawn(ehAmigo, cfg.chatAmigoId) -- amigo que veio das configurações salvas
-		end
-	end)
-	table.insert(conexoes, Players.PlayerAdded:Connect(atualizarAviso))
-	table.insert(conexoes, Players.PlayerRemoving:Connect(function()
-		task.delay(0.5, atualizarAviso)
-	end))
-
-	-- Chat do Roblox: o texto já chega filtrado
-	table.insert(conexoes, game:GetService("TextChatService").MessageReceived:Connect(function(mensagem)
-		local fonte = mensagem.TextSource
-		if not cfg.chatAmigo or not fonte or fonte.UserId ~= cfg.chatAmigoId or not amigos[fonte.UserId]
-			or mensagem.Text == "" then
-			return
-		end
-		local limpo = mensagem.Text:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'):gsub("&apos;", "'")
-			:gsub("&amp;", "&")
-		table.insert(mensagens, { texto = limpo, em = os.clock() })
-		jaFuncionou = true
-		atualizarAviso()
-		desenhar()
-		task.delay(DURA + 0.1, desenhar)
 	end))
 end
 
