@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.7
-local VERSAO = "2.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v2.8
+local VERSAO = "2.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -2792,11 +2792,11 @@ end
 
 ---------------------------------------------------------------- CÂMERA SEGUE NPC
 
--- Enquanto trava, o script assume a câmera inteira (posição e direção) e desliga a do jogo.
--- Ao soltar, devolve a câmera do jogo do jeito que estava.
+-- Enquanto trava, o script decide a posição e a direção da câmera por último, em cada quadro.
+-- Não troca o CameraType: mudar para Scriptable solta o mouse, e alguns jogos acham que um menu abriu
+-- e bloqueiam o movimento. A câmera do jogo continua ligada por baixo e retoma sozinha ao soltar.
 
 local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, visao, info, sumiuEm }
-local cameraAntes = nil -- { camera, tipo }: o que devolver ao soltar
 local ultimoManual = 0 -- última vez que você mexeu na câmera
 local toquesCamera = {} -- [toque] = { base, baseEm, atual }
 local PAUSA_PARA_TRAVAR = 0.2 -- segundos sem mexer até poder travar de novo
@@ -2806,14 +2806,6 @@ local ZONA_MORTA = { solto = 0.3, travado = 0.45 } -- força do analógico direi
 
 local function pararDeSeguir()
 	seguindo = nil
-	if cameraAntes then
-		local camera, tipo = cameraAntes.camera, cameraAntes.tipo
-		cameraAntes = nil
-		-- se o jogo já trocou o tipo por conta própria, não mexe
-		if camera.CameraType == Enum.CameraType.Scriptable then
-			camera.CameraType = tipo
-		end
-	end
 end
 
 listaNegra.aoIgnorar = pararDeSeguir
@@ -2953,7 +2945,7 @@ local function aindaSegue()
 	return not vida or vida > 0
 end
 
--- Guarda onde a câmera está em relação a você (zoom e ombro) e desliga a câmera do jogo
+-- Guarda onde a câmera está em relação a você (zoom e ombro)
 local function assumirCamera(camera)
 	local atual = camera.CFrame
 	local visao = {
@@ -2961,6 +2953,7 @@ local function assumirCamera(camera)
 		cabeca = nil, -- da raiz do NPC até a cabeça, sem o balanço da animação
 		tempo = 0, -- segundos desde que travou
 		firme = false, -- true depois que a mira chegou na cabeça: daí em diante não atrasa mais
+		final = nil, -- última posição e direção que o script colocou
 	}
 
 	local corpo = jogador.Character
@@ -2979,8 +2972,6 @@ local function assumirCamera(camera)
 		end
 	end
 
-	cameraAntes = { camera = camera, tipo = camera.CameraType }
-	camera.CameraType = Enum.CameraType.Scriptable
 	return visao
 end
 
@@ -3100,8 +3091,11 @@ function pessoa.olharParaAlvo(dt)
 
 	local rumo = (pontoDaMira(seguindo.mira) - raiz.Position) * Vector3.new(1, 0, 1) -- só para os lados, sem inclinar
 	if rumo.Magnitude > 1 then
-		local virado = CFrame.lookAt(raiz.Position, raiz.Position + rumo)
-		raiz.CFrame = raiz.CFrame:Lerp(virado, 1 - math.exp(-12 * dt))
+		-- já de frente (menos de 2 graus): não mexe, para não atrapalhar o andar
+		if raiz.CFrame.LookVector:Dot(rumo.Unit) < 0.9994 then
+			local virado = CFrame.lookAt(raiz.Position, raiz.Position + rumo)
+			raiz.CFrame = raiz.CFrame:Lerp(virado, 1 - math.exp(-18 * dt))
+		end
 	end
 end
 
@@ -3421,13 +3415,6 @@ local function conduzirCamera(camera, dt)
 	if not seguindo then
 		return
 	end
-	if not cameraAntes or cameraAntes.camera ~= camera then
-		cameraAntes = { camera = camera, tipo = camera.CameraType } -- o jogo trocou de câmera: assume a nova
-	end
-	if camera.CameraType ~= Enum.CameraType.Scriptable then
-		camera.CameraType = Enum.CameraType.Scriptable
-	end
-
 	-- Ponto da cabeça: segue o corpo do NPC na hora, mas filtra o balanço da animação
 	local visao = seguindo.visao
 	local base = seguindo.raiz.Position
@@ -3453,7 +3440,8 @@ local function conduzirCamera(camera, dt)
 		if (cabeca - posicao).Magnitude > 1 then
 			virar(CFrame.lookAt(posicao, cabeca).Rotation)
 		end
-		camera.CFrame = CFrame.new(posicao) * visao.giro
+		visao.final = CFrame.new(posicao) * visao.giro
+		camera.CFrame = visao.final
 		return
 	end
 
@@ -3470,9 +3458,18 @@ local function conduzirCamera(camera, dt)
 	else
 		recuo = recuo * pessoa.folga -- em cima de você: mantém a direção
 	end
-	camera.CFrame = CFrame.new(foco + visao.giro * recuo) * visao.giro
+	visao.final = CFrame.new(foco + visao.giro * recuo) * visao.giro
+	camera.CFrame = visao.final
 	camera.Focus = CFrame.new(foco)
 end
+
+-- Alguns jogos mexem na câmera por este outro caminho, então repete a posição já decidida
+table.insert(conexoes, RunService.RenderStepped:Connect(function()
+	local camera = workspace.CurrentCamera
+	if seguindo and seguindo.visao.final and camera then
+		camera.CFrame = seguindo.visao.final
+	end
+end))
 
 -- Botão "Marcar como NPC": descobre o modelo que está no centro do círculo e devolve o que aconteceu
 function listaBranca.marcar()
@@ -3665,7 +3662,6 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	conduzirCamera(camera, dt)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	pessoa.virarCorpo()
-	pessoa.olharParaAlvo(dt) -- aqui e antes da física, para valer mesmo se o jogo girar o corpo por conta própria
 	pessoa.mostrarCorpo(camera)
 	desenharTextos(camera, dt)
 
