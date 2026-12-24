@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.3
-local VERSAO = "3.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.4
+local VERSAO = "3.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -650,7 +650,12 @@ end)
 
 ---------------------------------------------------------------- ABA EXTRA
 
-local abaExtra = criarAba("Extra", 4)
+-- Só estes nomes são usados fora desta seção. O resto fica preso no "do", porque o Luau aceita no
+-- máximo 200 variáveis locais ao mesmo tempo; passando disso, o script inteiro não abre.
+local abaExtra, fps, andar, pessoa, vidaHud, bolinhaDelta, alvos, atualizarPulo
+do
+
+abaExtra = criarAba("Extra", 4)
 
 ---------- Atualizar pelo GitHub
 
@@ -752,14 +757,14 @@ texto(novaLinha(abaExtra, 32), podeSalvar and "Suas configurações são salvas 
 	TextSize = 12,
 })
 
-local fps = { quadros = 0, total = 0, desde = os.clock() }
+fps = { quadros = 0, total = 0, desde = os.clock() }
 adicionarSecao(abaExtra, "DESEMPENHO", true)
 adicionarOpcao(abaExtra, "Modo leve: sem skin, contorno e física", "modoLeve", 40)
 fps.status = texto(novaLinha(abaExtra, 20), "FPS: medindo...", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
 
 ---------- Velocidade de andar: cada jogo guarda a sua; jogo sem escolha fica como o jogo quiser
 
-local andar = {
+andar = {
 	alvo = nil, -- velocidade escolhida neste jogo; nil = padrão do jogo
 	humanoide = nil,
 	original = nil, -- última velocidade que o próprio jogo colocou (sem contar 0)
@@ -837,7 +842,7 @@ end
 
 ---------- Visão: a do jogo ou 3ª pessoa, também salva por jogo
 
-local pessoa = {
+pessoa = {
 	modo = nil, -- "terceira" ou nil = como o jogo quiser
 	original = nil, -- { modo, minimo, maximo }: o que devolver
 	empurrarAte = 0, -- até quando segurar o zoom na distância escolhida
@@ -933,7 +938,7 @@ end
 adicionarSecao(abaExtra, "PULO", true)
 adicionarOpcao(abaExtra, "Pular também sentado ou montado (pode te derrubar)", "pularSentado", 40)
 
-local vidaHud = { minimizado = false } -- preenchido na seção VIDA
+vidaHud = { minimizado = false } -- preenchido na seção VIDA
 adicionarSecao(abaExtra, "MINHA VIDA", true)
 adicionarOpcao(abaExtra, "Mostrar minha vida com o menu minimizado", "vidaMinimizado", 40)
 adicionarBotao(abaExtra, "Vida errada? Trocar a fonte", function()
@@ -944,7 +949,7 @@ vidaHud.status = texto(novaLinha(abaExtra, 48), "", {
 	TextSize = 12,
 })
 
-local bolinhaDelta = {} -- preenchido na seção BOLINHA DO DELTA
+bolinhaDelta = {} -- preenchido na seção BOLINHA DO DELTA
 adicionarSecao(abaExtra, "BOLINHA DO DELTA", true)
 adicionarOpcao(abaExtra, "Esconder a bolinha do Delta", "esconderDelta")
 adicionarBotao(abaExtra, "Escondeu outra coisa? Tentar outra", function()
@@ -974,7 +979,7 @@ end
 
 -- O alvo do pulo e do "Olhar para o player": quem entra no círculo vira o alvo e continua sendo
 -- depois de sair, até outro entrar, morrer ou sair do jogo. Travado em alguém, o alvo é o travado.
-local alvos = {
+alvos = {
 	player = nil,
 	travado = nil, -- a parte da câmera coloca aqui a função que devolve { nome, raiz } da trava
 	travar = nil, -- idem: trava a câmera no player do círculo
@@ -1038,7 +1043,7 @@ end
 local proximoPulo = 0
 
 -- Tenta pular e devolve o texto de status
-local function atualizarPulo()
+function atualizarPulo()
 	if not cfg.pularNoCirculo and not cfg.pularPerto then
 		return "desligado"
 	end
@@ -1080,6 +1085,8 @@ local function atualizarPulo()
 	end
 	return motivo .. ", pulando"
 end
+
+end -- ABA EXTRA
 
 ---------------------------------------------------------------- ABA MIRA: LISTAS DE NPC
 
@@ -1307,6 +1314,14 @@ end
 
 ---------------------------------------------------------------- ABA ESP
 
+-- Só estes nomes são usados fora desta seção. O resto fica preso no "do", porque o Luau aceita no
+-- máximo 200 variáveis locais ao mesmo tempo; passando disso, o script inteiro não abre.
+local pastaEsp, marcadores, guiEsp, telaSkin, sincronizarSkin, filtroRaio, apagarMarcador, acharRaiz,
+	soLetras, acharMira, pontoDaMira, desenharTextos, CollectionService, vidaDoNpc, morte, modeloAcima,
+	reconhecerNpc, candidatos, npcs, donoDoCorpo, avaliarCandidatos, corpoDePlayer, vivosEm, npcsVivos,
+	npcNoCirculo, atualizarEsp
+do
+
 local abaEsp = criarAba("ESP", 3)
 
 adicionarSecao(abaEsp, "GERAL")
@@ -1349,18 +1364,18 @@ adicionarBotao(abaEsp, "Restaurar o ESP padrão", function()
 end)
 
 -- Fica no workspace para não sumir quando você renasce (só existe no seu cliente)
-local pastaEsp = criar("Folder", { Name = "CirculoHUD_ESP" }, workspace)
-local marcadores = {} -- [player ou modelo do NPC] = { contorno, rotulo, corda, skin }
+pastaEsp = criar("Folder", { Name = "CirculoHUD_ESP" }, workspace)
+marcadores = {} -- [player ou modelo do NPC] = { contorno, rotulo, corda, skin }
 
 -- Tela do ESP: skins no fundo, linhas no meio e textos na frente (tudo atrás dos botões do jogo)
-local guiEsp = criar("ScreenGui", {
+guiEsp = criar("ScreenGui", {
 	Name = "CirculoHUD_TelaESP",
 	ResetOnSpawn = false,
 	ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	DisplayOrder = -100,
 }, playerGui)
-local telaSkin = criar("ViewportFrame", {
+telaSkin = criar("ViewportFrame", {
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
@@ -1440,7 +1455,7 @@ local function copiarSkin(personagem)
 end
 
 -- Coloca a cópia na mesma pose do personagem
-local function sincronizarSkin(skin)
+function sincronizarSkin(skin)
 	for _, par in ipairs(skin.pares) do
 		if par.original.Parent then
 			if par.osso then
@@ -1493,7 +1508,7 @@ local function mostrarSkin(marcador, personagem, sobra)
 	return true
 end
 
-local filtroRaio = RaycastParams.new()
+filtroRaio = RaycastParams.new()
 filtroRaio.FilterType = Enum.RaycastFilterType.Exclude
 
 -- Verdadeiro se algo tampa a cabeça, o tronco ou as pernas dele
@@ -1715,7 +1730,7 @@ local function tirarContorno(marcador)
 	end
 end
 
-local function apagarMarcador(marcador)
+function apagarMarcador(marcador)
 	devolverNomeDoRoblox(marcador)
 	apagarSkin(marcador)
 	if marcador.contorno then
@@ -1827,7 +1842,7 @@ local function tamanhoDoTexto(distancia)
 end
 
 -- Parte que representa a posição do personagem
-local function acharRaiz(personagem)
+function acharRaiz(personagem)
 	local raiz = personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart
 		or personagem:FindFirstChild("HumanoidRootPart", true)
 	if raiz and raiz:IsA("BasePart") then
@@ -1860,7 +1875,6 @@ local function medirCorpo(marcador, modelo, raiz)
 end
 
 -- Só as letras minúsculas do nome. Guarda os resultados, porque os mesmos nomes se repetem muito.
-local soLetras
 do
 	local limpos, quantos = {}, 0
 	soLetras = function(nome)
@@ -1883,7 +1897,7 @@ local NOMES_MEMBRO = {
 
 -- Acha a cabeça: a parte "Head", o osso da cabeça ou, se não tiver, perto do alto do corpo.
 -- Também guarda mãos e pés, para saber quando o corpo se mexe.
-local function acharMira(modelo, raiz)
+function acharMira(modelo, raiz)
 	local centro, tamanho = modelo:GetBoundingBox()
 	local mira = {
 		raiz = raiz,
@@ -1932,7 +1946,7 @@ local function posicaoDe(item)
 	return item.Position
 end
 
-local function pontoDaMira(mira)
+function pontoDaMira(mira)
 	if mira.cabeca and mira.cabeca.Parent then
 		return mira.cabeca.Position
 	elseif mira.osso and mira.osso.Parent then
@@ -2173,7 +2187,7 @@ local function moverBalao(marcador, movimento, dt)
 end
 
 -- A cada quadro: move os nomes e os fios
-local function desenharTextos(camera, dtReal)
+function desenharTextos(camera, dtReal)
 	local dt = math.min(dtReal, 1 / 30) -- uma travada não faz a física explodir
 	local tela = camera.ViewportSize
 	local comFisica = not cfg.modoLeve and cfg.espBalanco > 0
@@ -2226,7 +2240,7 @@ end
 -- 3. É animado por AnimationController e tem vida ou muitos ossos
 -- 4. Está numa pasta ou tem uma tag tipo "NPCs", "Enemies", "Zombies"
 
-local CollectionService = game:GetService("CollectionService")
+CollectionService = game:GetService("CollectionService")
 
 local PISTAS = {} -- nomes de pastas e tags
 for _, nome in ipairs({
@@ -2327,7 +2341,7 @@ end
 
 -- Vida do próprio jogo primeiro, depois a do Humanoid; nil quando não dá para saber.
 -- info lembra onde a vida fica e só procura de novo a cada 3 segundos.
-local function vidaDoNpc(modelo, humanoide, info)
+function vidaDoNpc(modelo, humanoide, info)
 	if os.clock() >= (info.vidaEm or 0) then
 		info.vidaEm = os.clock() + 3 + math.random()
 		info.vidaAtributo, info.vidaObjeto = acharCampo(modelo, NOMES_VIDA)
@@ -2360,7 +2374,7 @@ end
 
 ---------- Outros sinais de morte, para jogo que não mostra a vida do NPC
 
-local morte = {}
+morte = {}
 do
 	local MORTO = {
 		dead = true, isdead = true, died = true, killed = true, iskilled = true, morto = true, corpse = true, iscorpse = true,
@@ -2505,7 +2519,7 @@ local function vermelho(destaque)
 	return false
 end
 
-local function modeloAcima(item)
+function modeloAcima(item)
 	while item and item ~= workspace do
 		if item:IsA("Model") then
 			return item
@@ -2516,7 +2530,7 @@ local function modeloAcima(item)
 end
 
 -- Devolve se é NPC e o Humanoid dele (se tiver)
-local function reconhecerNpc(modelo)
+function reconhecerNpc(modelo)
 	local humanoide = modelo:FindFirstChildOfClass("Humanoid")
 	if humanoide then
 		return true, humanoide
@@ -2604,11 +2618,11 @@ end
 local GATILHOS = {
 	Humanoid = true, AnimationController = true, Bone = true, Motor6D = true, Highlight = true, BillboardGui = true,
 }
-local candidatos = {} -- [modelo] = { quando, tentativa }, para avaliar aos poucos
-local npcs = {} -- [modelo] = { humanoide, raiz }
+candidatos = {} -- [modelo] = { quando, tentativa }, para avaliar aos poucos
+npcs = {} -- [modelo] = { humanoide, raiz }
 
 -- O corpo pode estar em um modelo dentro do NPC; aqui acha o modelo de fora
-local function donoDoCorpo(modelo)
+function donoDoCorpo(modelo)
 	if listaBranca.tem(modelo.Name) then
 		return modelo
 	end
@@ -2678,7 +2692,7 @@ task.spawn(function()
 end)
 
 -- Avalia no máximo 2 milésimos de segundo por vez, para não travar
-local function avaliarCandidatos()
+function avaliarCandidatos()
 	local inicio = os.clock()
 	for modelo, espera in pairs(candidatos) do
 		if os.clock() - inicio > 0.002 then
@@ -2724,7 +2738,6 @@ end
 
 -- Alguns jogos escondem o personagem normal do player e usam outro corpo no lugar.
 -- Esse corpo (e bicho ou objeto que pertence a um player) não é NPC.
-local corpoDePlayer
 do
 	-- dizem quem o corpo é
 	local CAMPOS_DE_IDENTIDADE = {
@@ -2869,7 +2882,8 @@ do
 end
 
 -- Todos os NPCs vivos. A parte pesada roda 4 vezes por segundo; o ESP e a câmera usam a mesma lista.
-local vivos, vivosEm = {}, 0
+local vivos = {}
+vivosEm = 0
 
 -- Alguns jogos deixam o nome do Humanoid em branco ou com letras invisíveis
 local function nomeDoNpc(modelo, humanoide)
@@ -2878,7 +2892,7 @@ local function nomeDoNpc(modelo, humanoide)
 	return visivel ~= "" and nome or modelo.Name
 end
 
-local function npcsVivos(camera)
+function npcsVivos(camera)
 	local agora = os.clock()
 	if agora < vivosEm then
 		return vivos
@@ -2920,7 +2934,7 @@ end
 
 -- Algum pedaço do corpo do NPC encosta no círculo? Usa o tamanho de verdade dele, porque a raiz
 -- pode ficar no pé, e o NPC pode ser pequeno ou gigante.
-local function npcNoCirculo(camera, alvo, centroX, centroY, raio)
+function npcNoCirculo(camera, alvo, centroX, centroY, raio)
 	if os.clock() >= (alvo.medirEm or 0) then
 		alvo.medirEm = os.clock() + 3
 		local centro, tamanho = alvo.personagem:GetBoundingBox()
@@ -2944,7 +2958,7 @@ local function maisPerto(a, b)
 	return a.distancia < b.distancia
 end
 
-local function atualizarEsp()
+function atualizarEsp()
 	if not cfg.espAtivo then
 		if next(marcadores) then
 			for _, marcador in pairs(marcadores) do
@@ -3035,6 +3049,8 @@ local function atualizarEsp()
 	end
 	organizarTextos(camera)
 end
+
+end -- ABA ESP
 
 ---------------------------------------------------------------- CÂMERA SEGUE NPC
 
