@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.2
-local VERSAO = "3.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.3
+local VERSAO = "3.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -984,7 +984,7 @@ function alvos.partes(player)
 	local personagem = player and player.Parent and player.Character
 	local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
 	local raiz = personagem and (personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart)
-	if humanoide and humanoide.Health > 0 and raiz then
+	if humanoide and humanoide.Health > 0 and raiz and raiz:IsDescendantOf(workspace) then
 		return humanoide, raiz
 	end
 	return nil, nil
@@ -3060,6 +3060,16 @@ function alvos.travado()
 	return seguindo
 end
 
+-- O alvo saiu do servidor: solta na hora, antes que o corpo dele comece a sumir
+table.insert(conexoes, Players.PlayerRemoving:Connect(function(player)
+	if seguindo and seguindo.player == player then
+		pararDeSeguir()
+	end
+	if alvos.player == player then
+		alvos.player = nil
+	end
+end))
+
 -- Enquanto você mexe na câmera, a trava fica solta
 local function mexeuNaCamera()
 	ultimoManual = os.clock()
@@ -3174,8 +3184,9 @@ local function aindaSegue()
 	local raiz = seguindo.raiz
 	local player = seguindo.player
 	if player then
-		if not player.Parent or player.Character ~= modelo or seguindo.humanoide.Health <= 0 then
-			return false -- saiu do jogo, renasceu ou morreu
+		if not player.Parent or player.Character ~= modelo or seguindo.humanoide.Health <= 0
+			or not raiz:IsDescendantOf(workspace) then
+			return false -- saiu do jogo, renasceu, morreu ou o corpo sumiu
 		end
 	end
 	if not raiz.Parent and modelo:IsDescendantOf(workspace) then
@@ -3192,6 +3203,15 @@ local function aindaSegue()
 		return os.clock() - seguindo.sumiuEm < 1.5
 	end
 	seguindo.sumiuEm = nil
+
+	-- a cabeça sumiu, mas o corpo ficou: procura se o jogo colocou outra
+	local ponta = seguindo.mira.cabeca or seguindo.mira.osso
+	if ponta and not ponta:IsDescendantOf(workspace) then
+		local nova = acharMira(modelo, raiz)
+		if nova.cabeca or nova.osso then
+			seguindo.mira = nova
+		end
+	end
 	if player then
 		return true
 	end
@@ -3214,6 +3234,7 @@ local function assumirCamera(camera)
 	local visao = {
 		giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil, fator = pessoa.fator,
 		cabeca = nil, -- da raiz do NPC até a cabeça, sem o balanço da animação
+		ponto = nil, -- último lugar da cabeça no mapa
 		tempo = 0, -- segundos desde que travou
 		firme = false, -- true depois que a mira chegou na cabeça: daí em diante não atrasa mais
 		final = nil, -- última posição e direção que o script colocou
@@ -3352,7 +3373,7 @@ function pessoa.olharParaAlvo(dt)
 		humanoide.AutoRotate = false -- senão o Roblox vira o corpo para onde você anda
 	end
 
-	local rumo = (pontoDaMira(seguindo.mira) - raiz.Position) * Vector3.new(1, 0, 1) -- só para os lados, sem inclinar
+	local rumo = ((seguindo.visao.ponto or pontoDaMira(seguindo.mira)) - raiz.Position) * Vector3.new(1, 0, 1) -- só para os lados, sem inclinar
 	if rumo.Magnitude > 1 then
 		-- já de frente (menos de 2 graus): não mexe, para não atrapalhar o andar
 		if raiz.CFrame.LookVector:Dot(rumo.Unit) < 0.9994 then
@@ -3679,11 +3700,18 @@ local function conduzirCamera(camera, dt)
 		return
 	end
 	-- Ponto da cabeça: segue o corpo do NPC na hora, mas filtra o balanço da animação
-	local visao = seguindo.visao
-	local base = seguindo.raiz.Position
-	local ate = pontoDaMira(seguindo.mira) - base
-	visao.cabeca = visao.cabeca and visao.cabeca:Lerp(ate, 1 - math.exp(-14 * dt)) or ate
-	local cabeca = base + visao.cabeca
+	local visao, mira = seguindo.visao, seguindo.mira
+	-- Se o corpo ou a cabeça sumir do mapa, mantém o último lugar certo. Sem isso, a mira passaria
+	-- para uma altura estimada e a câmera subiria.
+	if not visao.ponto or seguindo.raiz:IsDescendantOf(workspace) then
+		local base, ponta = seguindo.raiz.Position, mira.cabeca or mira.osso
+		if not visao.cabeca or not ponta or ponta:IsDescendantOf(workspace) then
+			local ate = pontoDaMira(mira) - base
+			visao.cabeca = visao.cabeca and visao.cabeca:Lerp(ate, 1 - math.exp(-14 * dt)) or ate
+		end
+		visao.ponto = base + visao.cabeca
+	end
+	local cabeca = visao.ponto
 
 	-- Vira suave até chegar nele, cada vez mais rápido. Depois que chega, fica firme, sem atraso.
 	visao.tempo = visao.tempo + dt

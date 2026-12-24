@@ -150,7 +150,12 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 3.2, 24/12/2026. O usuário pediu anti fling. Opção `antiFling` (aba Início, seção PROTEÇÃO, padrão desligada), tabela `antiFling`, bloco `ANTI FLING`:
+- Versão atual: 3.3, 24/12/2026. O usuário relatou que, quando o alvo travado saía do servidor, a câmera bugava e ia para cima. Reproduzido no simulador: se a cabeça sumia do mapa e a trava continuava, `pontoDaMira` caía na altura estimada (`mira.alto`), até 37 graus acima com acessório alto; e `alvos.partes` ainda aceitava o corpo já removido, então travava nele de novo. Corrigido:
+  - `conduzirCamera` guarda o último lugar da cabeça (`visao.ponto`) e fica nele se o corpo ou a cabeça sumir. Regra: nunca usar a altura estimada para quem já teve cabeça.
+  - Player: solta em `PlayerRemoving` e assim que o corpo sai do Workspace. NPC mantém a tolerância de 1,5 s, com a câmera parada.
+  - Se só a cabeça for trocada pelo jogo, `aindaSegue` procura a nova.
+  - Testes no simulador: cinco ordens de saída, com e sem acessório alto, e NPC sumindo: desvio de 0 grau (antes, até 37), exceto 1,4 grau quando o próprio corpo sobe sem aviso de saída. Testes anteriores passaram de novo. Falta o usuário confirmar no Delta.
+- v3.2, 24/12/2026. O usuário pediu anti fling. Opção `antiFling` (aba Início, seção PROTEÇÃO, padrão desligada), tabela `antiFling`, bloco `ANTI FLING`:
   - `antes`, em PreSimulation: tira o `CanCollide` do corpo, dos acessórios e das ferramentas dos outros players até 150 studs, a cada quadro, porque o Humanoid liga de novo. Efeito colateral: o usuário atravessa os outros players. NPCs e o próprio corpo não mudam. Tudo volta ao desligar, afastar, fechar ou atualizar.
   - Em PostSimulation: ganho de mais de 300 studs/s em um quadro, ou giro acima de 100 rad/s, volta posição e velocidade ao último instante normal. Perder velocidade, como ao bater no chão, não conta. Não atua sentado, para não travar veículo. Se durar 1 s sem parar, entende que é o jogo movendo e deixa. Os limites são decisões técnicas.
   - Testes no simulador da v3.1: colisão desligada na física e devolvida depois, ferramenta equipada depois, arremesso, queda longa, teleporte, dash de 200, veículo, empurrão contínuo, desligar e fechar; os testes da v3.1 passaram de novo. A física real do fling não foi reproduzida. Sem teste no Studio ou no Delta.
