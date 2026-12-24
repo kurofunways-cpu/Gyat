@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.0
-local VERSAO = "3.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.1
+local VERSAO = "3.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -17,7 +17,9 @@ local PADRAO = {
 	opacidadeFundo = 20,        -- %
 	fundoR = 255, fundoG = 255, fundoB = 255,
 
-	pularNoCirculo = false,     -- aba Extra
+	pularNoCirculo = false,     -- aba Início
+	pularPerto = false,         -- aba Início: pula quando o alvo chega perto
+	puloDistancia = 10,         -- em studs
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
@@ -30,13 +32,14 @@ local PADRAO = {
 	ombroAltura = 1,
 	ombroSuave = true,          -- a câmera segue o corpo com um pequeno atraso
 	ombroMira = true,           -- ao mirar, aproxima a câmera e vira o corpo
-	cameraSegue = false,        -- aba 🔥
-	cameraVelocidade = 8,       -- aba 🔥
-	cameraParede = true,        -- aba 🔥
-	cameraSemLimite = true,     -- aba 🔥
-	negraPorNome = true,        -- aba 🔥
-	listaNegra = {},            -- aba 🔥: [jogo] = { nomes que a trava ignora }
-	listaBranca = {},           -- aba 🔥: [jogo] = { nomes que você marcou como NPC }
+	cameraSegue = false,        -- aba Início: trava no NPC
+	olharPlayer = false,        -- aba Início: trava no player
+	cameraVelocidade = 8,       -- aba Mira
+	cameraParede = true,        -- aba Mira
+	cameraSemLimite = true,     -- aba Mira
+	negraPorNome = true,        -- aba Mira
+	listaNegra = {},            -- aba Mira: [jogo] = { nomes que a trava ignora }
+	listaBranca = {},           -- aba Mira: [jogo] = { nomes que você marcou como NPC }
 }
 
 -- Valores iniciais da aba ESP
@@ -118,6 +121,7 @@ end
 
 local COR_FUNDO = Color3.fromRGB(25, 25, 25)
 local COR_ITEM = Color3.fromRGB(45, 45, 45)
+local COR_SECAO = Color3.fromRGB(36, 40, 50)
 local COR_ATIVO = Color3.fromRGB(70, 130, 240)
 local COR_TEXTO = Color3.fromRGB(255, 255, 255)
 local COR_TEXTO_FRACO = Color3.fromRGB(165, 165, 165)
@@ -168,7 +172,7 @@ end
 
 ---------------------------------------------------------------- PAINEL
 
-local LARGURA, ALTURA_TOPO = 240, 36
+local LARGURA, ALTURA_TOPO = 260, 36
 local alturaTela = workspace.CurrentCamera.ViewportSize.Y
 local ALTURA = math.max(180, math.min(340, alturaTela - 80)) -- cabe em celular
 
@@ -321,7 +325,7 @@ local function criarAba(nome, indice)
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, lista)
 
-	local aba = { botao = botao, lista = lista, itens = 0 }
+	local aba = { botao = botao, lista = lista, ordem = 0, itens = 0, linhas = {}, secoes = 0 }
 	abas[nome] = aba
 	botao.Activated:Connect(function()
 		mostrarAba(nome)
@@ -333,13 +337,18 @@ end
 
 local atualizadores = {} -- redesenham cada controle com o valor atual
 
+-- "aba" pode ser uma aba (usa a última seção criada nela) ou uma seção
 local function novaLinha(aba, altura)
-	aba.itens = aba.itens + 1
-	return criar("Frame", {
-		LayoutOrder = aba.itens,
+	local secao = aba.secao or aba
+	secao.itens = secao.itens + 1
+	local item = criar("Frame", {
+		LayoutOrder = secao.ordem + secao.itens,
 		Size = UDim2.new(1, -10, 0, altura),
 		BackgroundTransparency = 1,
+		Visible = not secao.fechada,
 	}, aba.lista)
+	table.insert(secao.linhas, item)
+	return item
 end
 
 local function texto(pai, conteudo, props)
@@ -359,16 +368,74 @@ local function texto(pai, conteudo, props)
 	return rotulo
 end
 
-local function adicionarSecao(aba, nome)
-	texto(novaLinha(aba, 20), nome, {
+local function redesenhar()
+	for _, atualizar in ipairs(atualizadores) do
+		atualizar()
+	end
+end
+
+-- Título que abre e fecha o que está dentro dele. O que for criado depois na aba entra nesta seção.
+local function adicionarSecao(aba, nome, fechada)
+	aba.secoes = aba.secoes + 1
+	local secao = {
+		lista = aba.lista, ordem = aba.secoes * 100000, itens = 0, linhas = {}, fechada = fechada or false,
+	}
+	aba.secao = secao
+
+	local botao = criar("TextButton", {
+		Name = "Secao",
+		LayoutOrder = secao.ordem,
+		Size = UDim2.new(1, -10, 0, 28),
+		BackgroundColor3 = COR_SECAO,
+		BorderSizePixel = 0,
+		Text = "",
+	}, aba.lista)
+	arredondar(botao, UDim.new(0, 6))
+	texto(botao, nome, {
+		Position = UDim2.fromOffset(8, 0),
+		Size = UDim2.new(1, -34, 1, 0),
 		Font = Enum.Font.GothamBold,
-		TextColor3 = COR_TEXTO_FRACO,
 		TextSize = 12,
 	})
+	local sinal = texto(botao, "", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -8, 0, 0),
+		Size = UDim2.fromOffset(16, 28),
+		Font = Enum.Font.GothamBold,
+		TextColor3 = COR_TEXTO_FRACO,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+
+	local function desenhar()
+		sinal.Text = secao.fechada and "+" or "-"
+		for i = #secao.linhas, 1, -1 do
+			local item = secao.linhas[i]
+			if item.Parent then
+				item.Visible = not secao.fechada
+			else
+				table.remove(secao.linhas, i) -- linha de lista que já foi apagada
+			end
+		end
+	end
+	desenhar()
+	botao.Activated:Connect(function()
+		secao.fechada = not secao.fechada
+		desenhar()
+		redesenhar() -- volta a esconder os ajustes de opções desligadas
+	end)
+	return secao
+end
+
+-- Ajuste que só aparece quando a opção "chave" está ligada
+local function soCom(chave, aba, item)
+	local secao = aba.secao or aba
+	table.insert(atualizadores, function()
+		item.Visible = cfg[chave] and not secao.fechada
+	end)
 end
 
 local function adicionarOpcao(aba, nome, chave, altura)
-	local item = novaLinha(aba, altura or 28)
+	local item = novaLinha(aba, altura or (utf8.len(nome) > 24 and 40 or 28)) -- nome comprido usa duas linhas
 	texto(item, nome, { Size = UDim2.new(1, -50, 1, 0) })
 
 	local chaveVisual = criar("Frame", {
@@ -401,9 +468,10 @@ local function adicionarOpcao(aba, nome, chave, altura)
 
 	botao.Activated:Connect(function()
 		cfg[chave] = not cfg[chave]
-		atualizar()
+		redesenhar() -- a mesma opção pode aparecer em duas abas
 		aplicar()
 	end)
+	return item
 end
 
 -- extras (opcional): mostrar = função que devolve o texto do valor; aoMudar = função chamada ao mexer
@@ -490,6 +558,7 @@ local function adicionarSlider(aba, nome, chave, minimo, maximo, passo, unidade,
 			aba.lista.ScrollingEnabled = true
 		end
 	end)
+	return item
 end
 
 local function adicionarBotao(aba, nome, acao)
@@ -508,59 +577,70 @@ local function adicionarBotao(aba, nome, acao)
 	return botao
 end
 
----------------------------------------------------------------- ABA CÍRCULO
-
-local abaCirculo = criarAba("Círculo", 1)
-
-adicionarSecao(abaCirculo, "GERAL")
-adicionarOpcao(abaCirculo, "Mostrar círculo", "visivel")
-adicionarSlider(abaCirculo, "Tamanho", "tamanho", 10, 800, 1, " px")
-adicionarSlider(abaCirculo, "Posição horizontal", "posX", -50, 50, 0.5, "%")
-adicionarSlider(abaCirculo, "Posição vertical", "posY", -50, 50, 0.5, "%")
-
-adicionarSecao(abaCirculo, "LINHA")
-adicionarSlider(abaCirculo, "Espessura", "espessura", 1, 20, 1, " px")
-adicionarSlider(abaCirculo, "Opacidade", "opacidadeLinha", 0, 100, 1, "%")
-adicionarSlider(abaCirculo, "Vermelho", "linhaR", 0, 255, 1)
-adicionarSlider(abaCirculo, "Verde", "linhaG", 0, 255, 1)
-adicionarSlider(abaCirculo, "Azul", "linhaB", 0, 255, 1)
-adicionarOpcao(abaCirculo, "Arco-íris", "arcoIris")
-adicionarSlider(abaCirculo, "Velocidade do arco-íris", "velocidade", 1, 20, 1)
-
-adicionarSecao(abaCirculo, "PREENCHIMENTO")
-adicionarOpcao(abaCirculo, "Preencher círculo", "preencher")
-adicionarSlider(abaCirculo, "Opacidade", "opacidadeFundo", 0, 100, 1, "%")
-adicionarSlider(abaCirculo, "Vermelho", "fundoR", 0, 255, 1)
-adicionarSlider(abaCirculo, "Verde", "fundoG", 0, 255, 1)
-adicionarSlider(abaCirculo, "Azul", "fundoB", 0, 255, 1)
-
 local function atualizarTudo()
-	for _, atualizar in ipairs(atualizadores) do
-		atualizar()
-	end
+	redesenhar()
 	aplicar()
 end
 
-local DE_OUTRAS_ABAS = {
-	pularNoCirculo = true, pularSentado = true, vidaMinimizado = true,
-	cameraSegue = true, cameraVelocidade = true, cameraParede = true, cameraSemLimite = true,
-	esconderDelta = true, modoLeve = true, negraPorNome = true, listaNegra = true,
-	listaBranca = true, velocidades = true, visoes = true, visaoDistancia = true,
-	ombro = true, ombroLado = true, ombroAltura = true, ombroSuave = true, ombroMira = true,
-}
+---------------------------------------------------------------- ABA INÍCIO (o que se usa toda hora)
 
-adicionarBotao(abaCirculo, "Restaurar padrão", function()
-	for chave, valor in pairs(PADRAO) do
-		if not DE_OUTRAS_ABAS[chave] then -- só mexe na aba Círculo
-			cfg[chave] = valor
-		end
+local abaInicio = criarAba("Início", 1)
+
+adicionarSecao(abaInicio, "OLHAR PARA O ALVO")
+adicionarOpcao(abaInicio, "Olhar para players", "olharPlayer")
+adicionarOpcao(abaInicio, "Olhar para NPCs", "cameraSegue")
+local statusCamera = texto(novaLinha(abaInicio, 28), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+
+adicionarSecao(abaInicio, "PULAR SOZINHO QUANDO")
+adicionarOpcao(abaInicio, "Alvo chegar perto", "pularPerto")
+soCom("pularPerto", abaInicio, adicionarSlider(abaInicio, "Pular a partir de", "puloDistancia", 5, 100, 1, " studs"))
+adicionarOpcao(abaInicio, "Player entrar no círculo", "pularNoCirculo")
+local statusTexto = texto(novaLinha(abaInicio, 28), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+
+adicionarSecao(abaInicio, "NA TELA")
+adicionarOpcao(abaInicio, "Mostrar círculo", "visivel")
+adicionarSlider(abaInicio, "Tamanho do círculo", "tamanho", 10, 800, 1, " px")
+adicionarOpcao(abaInicio, "ESP (ver todos)", "espAtivo")
+
+---------------------------------------------------------------- ABA MIRA (ajustes da trava e do círculo)
+
+local abaMira = criarAba("Mira", 2)
+
+adicionarSecao(abaMira, "TRAVA")
+adicionarOpcao(abaMira, "Travar atrás da parede", "cameraParede")
+adicionarOpcao(abaMira, "Sem limite de distância", "cameraSemLimite")
+adicionarSlider(abaMira, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
+
+adicionarSecao(abaMira, "LUGAR DO CÍRCULO", true)
+adicionarSlider(abaMira, "Posição horizontal", "posX", -50, 50, 0.5, "%")
+adicionarSlider(abaMira, "Posição vertical", "posY", -50, 50, 0.5, "%")
+
+adicionarSecao(abaMira, "APARÊNCIA DO CÍRCULO", true)
+adicionarSlider(abaMira, "Espessura da linha", "espessura", 1, 20, 1, " px")
+adicionarSlider(abaMira, "Opacidade da linha", "opacidadeLinha", 0, 100, 1, "%")
+adicionarSlider(abaMira, "Linha: vermelho", "linhaR", 0, 255, 1)
+adicionarSlider(abaMira, "Linha: verde", "linhaG", 0, 255, 1)
+adicionarSlider(abaMira, "Linha: azul", "linhaB", 0, 255, 1)
+adicionarOpcao(abaMira, "Arco-íris", "arcoIris")
+soCom("arcoIris", abaMira, adicionarSlider(abaMira, "Velocidade do arco-íris", "velocidade", 1, 20, 1))
+adicionarOpcao(abaMira, "Preencher círculo", "preencher")
+soCom("preencher", abaMira, adicionarSlider(abaMira, "Opacidade do fundo", "opacidadeFundo", 0, 100, 1, "%"))
+soCom("preencher", abaMira, adicionarSlider(abaMira, "Fundo: vermelho", "fundoR", 0, 255, 1))
+soCom("preencher", abaMira, adicionarSlider(abaMira, "Fundo: verde", "fundoG", 0, 255, 1))
+soCom("preencher", abaMira, adicionarSlider(abaMira, "Fundo: azul", "fundoB", 0, 255, 1))
+adicionarBotao(abaMira, "Restaurar o círculo padrão", function()
+	for _, chave in ipairs({
+		"visivel", "tamanho", "posX", "posY", "espessura", "opacidadeLinha", "linhaR", "linhaG", "linhaB",
+		"arcoIris", "velocidade", "preencher", "opacidadeFundo", "fundoR", "fundoG", "fundoB",
+	}) do
+		cfg[chave] = PADRAO[chave]
 	end
 	atualizarTudo()
 end)
 
 ---------------------------------------------------------------- ABA EXTRA
 
-local abaExtra = criarAba("Extra", 2)
+local abaExtra = criarAba("Extra", 4)
 
 ---------- Atualizar pelo GitHub
 
@@ -656,9 +736,14 @@ end
 
 adicionarSecao(abaExtra, "ATUALIZAÇÃO (VERSÃO " .. VERSAO .. ")")
 botaoAtualizar = adicionarBotao(abaExtra, "Atualizar script", atualizarScript)
+texto(novaLinha(abaExtra, 32), podeSalvar and "Suas configurações são salvas sozinhas."
+	or "Não dá para salvar as configurações aqui (sem writefile/readfile).", {
+	TextColor3 = COR_TEXTO_FRACO,
+	TextSize = 12,
+})
 
 local fps = { quadros = 0, total = 0, desde = os.clock() }
-adicionarSecao(abaExtra, "DESEMPENHO")
+adicionarSecao(abaExtra, "DESEMPENHO", true)
 adicionarOpcao(abaExtra, "Modo leve: sem skin, contorno e física", "modoLeve", 40)
 fps.status = texto(novaLinha(abaExtra, 20), "FPS: medindo...", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
 
@@ -712,7 +797,7 @@ do
 		end
 	end
 
-	adicionarSecao(abaExtra, "VELOCIDADE DE ANDAR")
+	adicionarSecao(abaExtra, "VELOCIDADE DE ANDAR", true)
 	adicionarSlider(abaExtra, "Velocidade neste jogo", "velocidadeAndar", 4, 200, 2, "", {
 		mostrar = function()
 			return andar.alvo and tostring(andar.alvo) or "padrão"
@@ -804,7 +889,7 @@ do
 		end
 	end
 
-	adicionarSecao(abaExtra, "VISÃO")
+	adicionarSecao(abaExtra, "VISÃO (3ª PESSOA)", true)
 	local botao
 	local function mostrarNome()
 		botao.Text = "Visão: " .. (pessoa.modo and "3ª pessoa" or "normal do jogo")
@@ -829,24 +914,17 @@ do
 		end,
 	})
 	adicionarOpcao(abaExtra, "Câmera no ombro (só em 3ª pessoa)", "ombro", 40)
-	adicionarSlider(abaExtra, "Lado do ombro", "ombroLado", -5, 5, 0.5, "m")
-	adicionarSlider(abaExtra, "Altura da câmera", "ombroAltura", -1, 5, 0.5, "m")
-	adicionarOpcao(abaExtra, "Seguir suave", "ombroSuave")
+	soCom("ombro", abaExtra, adicionarSlider(abaExtra, "Lado do ombro", "ombroLado", -5, 5, 0.5, "m"))
+	soCom("ombro", abaExtra, adicionarSlider(abaExtra, "Altura da câmera", "ombroAltura", -1, 5, 0.5, "m"))
+	soCom("ombro", abaExtra, adicionarOpcao(abaExtra, "Seguir suave", "ombroSuave"))
 	adicionarOpcao(abaExtra, "Ao mirar, aproximar e virar o corpo", "ombroMira", 40)
 end
 
-adicionarSecao(abaExtra, "PULO")
-adicionarOpcao(abaExtra, "Pular quando um player entrar no círculo", "pularNoCirculo", 40)
+adicionarSecao(abaExtra, "PULO", true)
 adicionarOpcao(abaExtra, "Pular também sentado ou montado (pode te derrubar)", "pularSentado", 40)
 
-local statusTexto = texto(novaLinha(abaExtra, 36), "", {
-	Name = "Status",
-	TextColor3 = COR_TEXTO_FRACO,
-	TextSize = 12,
-})
-
 local vidaHud = { minimizado = false } -- preenchido na seção VIDA
-adicionarSecao(abaExtra, "VIDA")
+adicionarSecao(abaExtra, "MINHA VIDA", true)
 adicionarOpcao(abaExtra, "Mostrar minha vida com o menu minimizado", "vidaMinimizado", 40)
 adicionarBotao(abaExtra, "Vida errada? Trocar a fonte", function()
 	vidaHud.trocarFonte()
@@ -857,18 +935,12 @@ vidaHud.status = texto(novaLinha(abaExtra, 48), "", {
 })
 
 local bolinhaDelta = {} -- preenchido na seção BOLINHA DO DELTA
-adicionarSecao(abaExtra, "DELTA")
+adicionarSecao(abaExtra, "BOLINHA DO DELTA", true)
 adicionarOpcao(abaExtra, "Esconder a bolinha do Delta", "esconderDelta")
 adicionarBotao(abaExtra, "Escondeu outra coisa? Tentar outra", function()
 	bolinhaDelta.tentarOutra()
 end)
 bolinhaDelta.status = texto(novaLinha(abaExtra, 36), "", {
-	TextColor3 = COR_TEXTO_FRACO,
-	TextSize = 12,
-})
-
-texto(novaLinha(abaExtra, 36), podeSalvar and "Suas configurações são salvas sozinhas."
-	or "Não dá para salvar as configurações aqui (sem writefile/readfile).", {
 	TextColor3 = COR_TEXTO_FRACO,
 	TextSize = 12,
 })
@@ -890,24 +962,62 @@ local function corpoNoCirculo(camera, raiz, centroX, centroY, raio)
 	return dx * dx + dy * dy <= raio * raio
 end
 
-local function temPlayerNoCirculo()
+-- O alvo do pulo e do "Olhar para o player": quem entra no círculo vira o alvo e continua sendo
+-- depois de sair, até outro entrar, morrer ou sair do jogo. Travado em alguém, o alvo é o travado.
+local alvos = {
+	player = nil,
+	travado = nil, -- a parte da câmera coloca aqui a função que devolve { nome, raiz } da trava
+	travar = nil, -- idem: trava a câmera no player do círculo
+}
+
+function alvos.partes(player)
+	local personagem = player and player.Parent and player.Character
+	local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
+	local raiz = personagem and (personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart)
+	if humanoide and humanoide.Health > 0 and raiz then
+		return humanoide, raiz
+	end
+	return nil, nil
+end
+
+-- Player do círculo mais perto do centro. "serve" (opcional) recusa quem não vale: função(player, raiz)
+function alvos.noCirculo(serve)
 	local camera = workspace.CurrentCamera
 	if not camera then
-		return false
+		return nil
 	end
 	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
 	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
-
+	local melhor, menor = nil, math.huge
 	for _, outro in ipairs(Players:GetPlayers()) do
-		local personagem = outro ~= jogador and outro.Character
-		local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
-		local raiz = personagem and (personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart)
-		if humanoide and humanoide.Health > 0 and raiz
-			and corpoNoCirculo(camera, raiz, centroX, centroY, cfg.tamanho / 2) then
-			return true
+		if outro ~= jogador then
+			local _, raiz = alvos.partes(outro)
+			if raiz and corpoNoCirculo(camera, raiz, centroX, centroY, cfg.tamanho / 2)
+				and (not serve or serve(outro, raiz)) then
+				local ponto = camera:WorldToViewportPoint(raiz.Position)
+				local longe = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
+				if longe < menor then
+					melhor, menor = outro, longe
+				end
+			end
 		end
 	end
-	return false
+	return melhor
+end
+
+-- Nome e raiz do alvo de agora, ou nil
+function alvos.atual(entrou)
+	alvos.player = entrou or alvos.player
+	local travado = alvos.travado()
+	if travado then
+		return travado.nome, travado.raiz
+	end
+	local _, raiz = alvos.partes(alvos.player)
+	if not raiz then
+		alvos.player = nil
+		return nil, nil
+	end
+	return alvos.player.DisplayName, raiz
 end
 
 local function puloBloqueado(humanoide)
@@ -919,7 +1029,7 @@ local proximoPulo = 0
 
 -- Tenta pular e devolve o texto de status
 local function atualizarPulo()
-	if not cfg.pularNoCirculo then
+	if not cfg.pularNoCirculo and not cfg.pularPerto then
 		return "desligado"
 	end
 	local personagem = jogador.Character
@@ -927,14 +1037,28 @@ local function atualizarPulo()
 	if not humanoide or humanoide.Health <= 0 then
 		return "esperando seu personagem"
 	end
-	if not temPlayerNoCirculo() then
+
+	local entrou = alvos.noCirculo()
+	local motivo = cfg.pularNoCirculo and entrou and "player no círculo" or nil
+	if cfg.pularPerto and not motivo then
+		local minhaRaiz = personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart
+		local nome, raiz = alvos.atual(entrou)
+		if not raiz or not minhaRaiz then
+			return "sem alvo, coloque alguém no círculo"
+		end
+		local distancia = (raiz.Position - minhaRaiz.Position).Magnitude
+		motivo = string.format("%s a %d studs", nome, math.floor(distancia + 0.5))
+		if distancia > cfg.puloDistancia then
+			return motivo
+		end
+	elseif not motivo then
 		return "nenhum player no círculo"
 	end
 	if humanoide.Sit and not cfg.pularSentado then
-		return "player no círculo, mas você está sentado"
+		return motivo .. ", mas você está sentado"
 	end
 	if puloBloqueado(humanoide) then
-		return "player no círculo, mas o jogo bloqueou o pulo"
+		return motivo .. ", mas o jogo bloqueou o pulo"
 	end
 
 	humanoide.Jump = true
@@ -944,26 +1068,15 @@ local function atualizarPulo()
 		proximoPulo = os.clock() + 0.25
 		humanoide:ChangeState(Enum.HumanoidStateType.Jumping)
 	end
-	return "pulando"
+	return motivo .. ", pulando"
 end
 
----------------------------------------------------------------- ABA 🔥
-
-local abaFogo = criarAba("🔥", 4)
-
-adicionarSecao(abaFogo, "TRAVAR NO NPC")
-adicionarOpcao(abaFogo, "Travar na cabeça do NPC que entrar no círculo", "cameraSegue", 40)
-adicionarOpcao(abaFogo, "Travar mesmo atrás da parede", "cameraParede", 40)
-adicionarOpcao(abaFogo, "Travar em qualquer distância", "cameraSemLimite", 40)
-adicionarSlider(abaFogo, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
-local statusCamera = texto(novaLinha(abaFogo, 36), "", {
-	TextColor3 = COR_TEXTO_FRACO,
-	TextSize = 12,
-})
+---------------------------------------------------------------- ABA MIRA: LISTAS DE NPC
 
 ---------- Lista negra: NPCs que a trava não pega (o ESP continua mostrando)
 
 local listaNegra = {
+	secao = adicionarSecao(abaMira, "LISTA NEGRA DE NPCS", true),
 	ultimo = nil, -- { modelo, nome, em }: último NPC travado
 	aoIgnorar = nil, -- a parte da câmera coloca aqui como soltar a trava
 }
@@ -1008,7 +1121,7 @@ do
 	local desenhar
 
 	local function novaLinhaDaLista(conteudo, acao)
-		local botao = adicionarBotao(abaFogo, conteudo, acao)
+		local botao = adicionarBotao(listaNegra.secao, conteudo, acao)
 		botao.TextTruncate = Enum.TextTruncate.AtEnd
 		table.insert(linhas, botao.Parent)
 	end
@@ -1101,9 +1214,8 @@ do
 		end
 	end
 
-	adicionarSecao(abaFogo, "LISTA NEGRA")
 	local botaoDaAba
-	botaoDaAba = adicionarBotao(abaFogo, "Ignorar o NPC travado agora", function()
+	botaoDaAba = adicionarBotao(abaMira, "Ignorar o NPC travado agora", function()
 		if not ignorarAtual() then
 			botaoDaAba.Text = "Nenhum NPC travado"
 			task.delay(2, function()
@@ -1113,8 +1225,8 @@ do
 			end)
 		end
 	end)
-	adicionarOpcao(abaFogo, "Ignorar todos com o mesmo nome", "negraPorNome", 40)
-	texto(novaLinha(abaFogo, 32), "Toque em um nome da lista para tirar ele dela.", {
+	adicionarOpcao(abaMira, "Ignorar todos com o mesmo nome", "negraPorNome", 40)
+	texto(novaLinha(abaMira, 32), "Toque em um nome da lista para tirar ele dela.", {
 		TextColor3 = COR_TEXTO_FRACO,
 		TextSize = 12,
 	})
@@ -1124,6 +1236,7 @@ end
 ---------- Lista branca: NPCs que o script não reconheceu e você marcou na mão
 
 local listaBranca = {
+	secao = adicionarSecao(abaMira, "NPC QUE NÃO TRAVA", true),
 	marcar = nil, -- a parte da câmera coloca aqui como descobrir o que está na mira
 	aoTirar = nil,
 }
@@ -1151,7 +1264,7 @@ do
 		linhas, chaves = {}, {}
 		for i, nome in ipairs(nomes) do
 			chaves[listaNegra.chaveDe(nome)] = true
-			local botao = adicionarBotao(abaFogo, "✕  " .. nome, function()
+			local botao = adicionarBotao(listaBranca.secao, "✕  " .. nome, function()
 				table.remove(nomes, i)
 				guardar()
 				listaBranca.aoTirar()
@@ -1168,15 +1281,14 @@ do
 		end
 	end
 
-	adicionarSecao(abaFogo, "NPC QUE NÃO TRAVA")
-	adicionarBotao(abaFogo, "Marcar como NPC o que está no círculo", function()
+	adicionarBotao(abaMira, "Marcar como NPC o que está no círculo", function()
 		listaBranca.status.Text = listaBranca.marcar()
 	end)
-	adicionarBotao(abaFogo, "Copiar diagnóstico do NPC", function()
+	adicionarBotao(abaMira, "Copiar diagnóstico do NPC", function()
 		local certo, resposta = pcall(listaBranca.diagnosticar)
 		listaBranca.status.Text = certo and resposta or "O diagnóstico deu erro: " .. tostring(resposta)
 	end)
-	listaBranca.status = texto(novaLinha(abaFogo, 64), "Coloque o NPC no centro do círculo e toque no botão. Vale para todos com o mesmo nome.", {
+	listaBranca.status = texto(novaLinha(abaMira, 64), "Coloque o NPC no centro do círculo e toque no botão. Vale para todos com o mesmo nome.", {
 		TextColor3 = COR_TEXTO_FRACO,
 		TextSize = 12,
 	})
@@ -1189,38 +1301,37 @@ local abaEsp = criarAba("ESP", 3)
 
 adicionarSecao(abaEsp, "GERAL")
 adicionarOpcao(abaEsp, "Ativar ESP", "espAtivo")
-adicionarSlider(abaEsp, "Distância máxima", "espAlcance", 50, 5000, 50, "m")
+adicionarOpcao(abaEsp, "Mostrar NPCs também", "espNpc")
 adicionarOpcao(abaEsp, "Ignorar meu time", "espIgnorarTime")
+adicionarSlider(abaEsp, "Distância máxima", "espAlcance", 50, 5000, 50, "m")
 
-adicionarSecao(abaEsp, "MOSTRAR")
+adicionarSecao(abaEsp, "O QUE MOSTRAR")
 adicionarOpcao(abaEsp, "Contorno do corpo", "espCorpo")
 adicionarOpcao(abaEsp, "Skin atrás da parede", "espSkin")
-adicionarSlider(abaEsp, "Máximo de skins", "espMaxSkins", 1, 15, 1)
 adicionarOpcao(abaEsp, "Nome", "espNome")
 adicionarOpcao(abaEsp, "Vida", "espVida")
 adicionarOpcao(abaEsp, "Distância", "espDistancia")
-adicionarOpcao(abaEsp, "Esconder nomes do Roblox", "espEsconderNome")
-adicionarSlider(abaEsp, "Máximo de nomes", "espMaxNomes", 1, 50, 1)
-adicionarOpcao(abaEsp, "Linha do nome até o player", "espLinha")
-adicionarSlider(abaEsp, "Espessura da linha", "espFioEspessura", 1, 5, 1, " px")
-adicionarSlider(abaEsp, "Balanço", "espBalanco", 0, 200, 10, "%")
+adicionarOpcao(abaEsp, "Linha até o player", "espLinha")
 
-adicionarSecao(abaEsp, "NPCS")
-adicionarOpcao(abaEsp, "Mostrar NPCs", "espNpc")
-adicionarOpcao(abaEsp, "Reconhecer corpo realista ou diferente", "espNpcExtra", 40)
-adicionarSlider(abaEsp, "Máximo de NPCs", "espMaxNpcs", 1, 50, 1)
-adicionarSlider(abaEsp, "Vermelho", "espNpcR", 0, 255, 1)
-adicionarSlider(abaEsp, "Verde", "espNpcG", 0, 255, 1)
-adicionarSlider(abaEsp, "Azul", "espNpcB", 0, 255, 1)
-
-adicionarSecao(abaEsp, "COR DOS PLAYERS")
+adicionarSecao(abaEsp, "CORES", true)
 adicionarOpcao(abaEsp, "Usar a cor do time", "espCorDoTime")
 adicionarSlider(abaEsp, "Preenchimento do corpo", "espFundo", 0, 100, 1, "%")
-adicionarSlider(abaEsp, "Vermelho", "espR", 0, 255, 1)
-adicionarSlider(abaEsp, "Verde", "espG", 0, 255, 1)
-adicionarSlider(abaEsp, "Azul", "espB", 0, 255, 1)
+adicionarSlider(abaEsp, "Player: vermelho", "espR", 0, 255, 1)
+adicionarSlider(abaEsp, "Player: verde", "espG", 0, 255, 1)
+adicionarSlider(abaEsp, "Player: azul", "espB", 0, 255, 1)
+adicionarSlider(abaEsp, "NPC: vermelho", "espNpcR", 0, 255, 1)
+adicionarSlider(abaEsp, "NPC: verde", "espNpcG", 0, 255, 1)
+adicionarSlider(abaEsp, "NPC: azul", "espNpcB", 0, 255, 1)
 
-adicionarBotao(abaEsp, "Restaurar padrão", function()
+adicionarSecao(abaEsp, "AJUSTES FINOS", true)
+adicionarOpcao(abaEsp, "Esconder nomes do Roblox", "espEsconderNome")
+adicionarOpcao(abaEsp, "Reconhecer NPC realista ou diferente", "espNpcExtra", 40)
+adicionarSlider(abaEsp, "Máximo de nomes", "espMaxNomes", 1, 50, 1)
+adicionarSlider(abaEsp, "Máximo de NPCs", "espMaxNpcs", 1, 50, 1)
+soCom("espSkin", abaEsp, adicionarSlider(abaEsp, "Máximo de skins", "espMaxSkins", 1, 15, 1))
+soCom("espLinha", abaEsp, adicionarSlider(abaEsp, "Espessura da linha", "espFioEspessura", 1, 5, 1, " px"))
+adicionarSlider(abaEsp, "Balanço", "espBalanco", 0, 200, 10, "%")
+adicionarBotao(abaEsp, "Restaurar o ESP padrão", function()
 	for chave, valor in pairs(PADRAO_ESP) do
 		cfg[chave] = valor
 	end
@@ -2921,7 +3032,7 @@ end
 -- Não troca o CameraType: mudar para Scriptable solta o mouse, e alguns jogos acham que um menu abriu
 -- e bloqueiam o movimento. A câmera do jogo continua ligada por baixo e retoma sozinha ao soltar.
 
-local seguindo = nil -- { modelo, humanoide, raiz, mira, nome, visao, info, sumiuEm }
+local seguindo = nil -- { player (se for player), modelo, humanoide, raiz, mira, nome, visao, info, sumiuEm }
 local ultimoManual = 0 -- última vez que você mexeu na câmera
 local toquesCamera = {} -- [toque] = { base, baseEm, atual }
 local PAUSA_PARA_TRAVAR = 0.2 -- segundos sem mexer até poder travar de novo
@@ -2934,6 +3045,10 @@ local function pararDeSeguir()
 end
 
 listaNegra.aoIgnorar = pararDeSeguir
+
+function alvos.travado()
+	return seguindo
+end
 
 -- Enquanto você mexe na câmera, a trava fica solta
 local function mexeuNaCamera()
@@ -3047,6 +3162,12 @@ local function aindaSegue()
 
 	local modelo, info = seguindo.modelo, seguindo.info
 	local raiz = seguindo.raiz
+	local player = seguindo.player
+	if player then
+		if not player.Parent or player.Character ~= modelo or seguindo.humanoide.Health <= 0 then
+			return false -- saiu do jogo, renasceu ou morreu
+		end
+	end
 	if not raiz.Parent and modelo:IsDescendantOf(workspace) then
 		raiz = acharRaiz(modelo) -- o jogo trocou as partes dele: procura de novo
 		if raiz then
@@ -3061,6 +3182,9 @@ local function aindaSegue()
 		return os.clock() - seguindo.sumiuEm < 1.5
 	end
 	seguindo.sumiuEm = nil
+	if player then
+		return true
+	end
 
 	corpoDePlayer(modelo, info)
 	if info.vinculo then
@@ -3879,12 +4003,48 @@ function listaBranca.aoTirar()
 	vivosEm = 0
 end
 
+-- "Olhar para o player": usa a mesma trava dos NPCs. Devolve o texto de status, ou nil e o motivo.
+function alvos.travar(camera, origem)
+	local motivo = nil
+	local player = alvos.noCirculo(function(outro, raiz)
+		if (raiz.Position - origem).Magnitude > alcanceDaTrava() then
+			motivo = outro.DisplayName .. " está longe demais"
+			return false
+		end
+		if not cfg.cameraParede and tampado(camera, outro.Character, pontoDaMira(acharMira(outro.Character, raiz))) then
+			motivo = outro.DisplayName .. " está atrás de algo"
+			return false
+		end
+		return true
+	end)
+	if not player then
+		return nil, motivo
+	end
+	local humanoide, raiz = alvos.partes(player)
+	alvos.player = player
+	seguindo = {
+		player = player,
+		modelo = player.Character,
+		humanoide = humanoide,
+		raiz = raiz,
+		mira = acharMira(player.Character, raiz),
+		nome = player.DisplayName,
+		visao = assumirCamera(camera),
+		info = {},
+		sumiuEm = nil,
+	}
+	return "seguindo " .. seguindo.nome
+end
+
 -- Escolhe quem seguir e devolve o texto de status
 local function atualizarAlvoDaCamera()
 	local camera = workspace.CurrentCamera
-	if not cfg.cameraSegue or not camera then
+	if not (cfg.cameraSegue or cfg.olharPlayer) or not camera then
 		pararDeSeguir()
 		return "desligada"
+	end
+	if seguindo and not cfg[seguindo.player and "olharPlayer" or "cameraSegue"] then
+		pararDeSeguir() -- a opção deste tipo de alvo foi desligada
 	end
 	if segurandoCamera() then
 		mexeuNaCamera()
@@ -3905,14 +4065,18 @@ local function atualizarAlvoDaCamera()
 		pararDeSeguir()
 	end
 	if seguindo then
-		listaNegra.ultimo.em = os.clock()
+		if not seguindo.player then
+			listaNegra.ultimo.em = os.clock()
+		end
 		return "seguindo " .. seguindo.nome
 	end
 
 	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
 	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
 	local melhor, menor, motivo = nil, math.huge, nil
-	local lista, alcance, raio = npcsVivos(camera), alcanceDaTrava(), cfg.tamanho / 2
+	local conferindo = false -- tem um NPC no círculo, mas ainda não dá para saber se ele vale
+	local lista = cfg.cameraSegue and npcsVivos(camera) or {}
+	local alcance, raio = alcanceDaTrava(), cfg.tamanho / 2
 	for _, alvo in ipairs(lista) do
 		-- teste barato primeiro: a maioria está longe do círculo
 		local meio = alvo.raiz.Parent and camera:WorldToViewportPoint(alvo.raiz.Position)
@@ -3922,7 +4086,7 @@ local function atualizarAlvoDaCamera()
 		if noCirculo and listaNegra.ignorado(alvo) then
 			motivo = alvo.nome .. " está na lista negra"
 		elseif noCirculo and alvo.duvida then
-			motivo = "conferindo se " .. alvo.nome .. " é player"
+			motivo, conferindo = "conferindo se " .. alvo.nome .. " é player", true
 		elseif noCirculo and (alvo.raiz.Position - origem).Magnitude > alcance then
 			motivo = alvo.nome .. " está longe demais"
 		elseif noCirculo then
@@ -3933,7 +4097,7 @@ local function atualizarAlvoDaCamera()
 			if caido then
 				motivo = alvo.nome .. " está morto"
 			elseif duvida then
-				motivo = "conferindo se " .. alvo.nome .. " está vivo"
+				motivo, conferindo = "conferindo se " .. alvo.nome .. " está vivo", true
 			elseif escondido and not cfg.cameraParede then
 				motivo = alvo.nome .. " está atrás de algo"
 			else
@@ -3949,6 +4113,14 @@ local function atualizarAlvoDaCamera()
 	end
 
 	if not melhor then
+		-- NPC no círculo tem a vez; sem nenhum, tenta o player
+		if cfg.olharPlayer and not conferindo then
+			local estado, porque = alvos.travar(camera, origem)
+			if estado then
+				return estado
+			end
+			motivo = porque or motivo or not cfg.cameraSegue and "nenhum player no círculo" or nil
+		end
 		if motivo then
 			return motivo
 		elseif #lista == 0 then
@@ -4657,8 +4829,8 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 	if agora >= relogio.pulo then
 		relogio.pulo = agora + 0.05
 		local estado = atualizarPulo()
-		if abaAberta(abaExtra) then
-			statusTexto.Text = "Status: " .. estado
+		if abaAberta(abaInicio) then
+			statusTexto.Text = "Pulo: " .. estado
 		end
 	end
 
@@ -4674,8 +4846,8 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 		pessoa.aplicar()
 		local estado = atualizarAlvoDaCamera()
 		listaNegra.atualizarBotao()
-		if abaAberta(abaFogo) then
-			statusCamera.Text = "Câmera: " .. estado
+		if abaAberta(abaInicio) then
+			statusCamera.Text = "Olhar: " .. estado
 		end
 	end
 
@@ -4738,6 +4910,6 @@ fechar.Activated:Connect(function()
 	gui:Destroy()
 end)
 
-mostrarAba("Círculo")
+mostrarAba("Início")
 atualizarTudo()
 gui.Parent = playerGui
