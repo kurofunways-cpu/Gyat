@@ -1,5 +1,5 @@
--- CÍRCULO HUD v2.9
-local VERSAO = "2.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.0
+local VERSAO = "3.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1171,6 +1171,10 @@ do
 	adicionarSecao(abaFogo, "NPC QUE NÃO TRAVA")
 	adicionarBotao(abaFogo, "Marcar como NPC o que está no círculo", function()
 		listaBranca.status.Text = listaBranca.marcar()
+	end)
+	adicionarBotao(abaFogo, "Copiar diagnóstico do NPC", function()
+		local certo, resposta = pcall(listaBranca.diagnosticar)
+		listaBranca.status.Text = certo and resposta or "O diagnóstico deu erro: " .. tostring(resposta)
 	end)
 	listaBranca.status = texto(novaLinha(abaFogo, 64), "Coloque o NPC no centro do círculo e toque no botão. Vale para todos com o mesmo nome.", {
 		TextColor3 = COR_TEXTO_FRACO,
@@ -3596,8 +3600,8 @@ table.insert(conexoes, RunService.RenderStepped:Connect(function()
 	end
 end))
 
--- Botão "Marcar como NPC": descobre o modelo que está no centro do círculo e devolve o que aconteceu
-function listaBranca.marcar()
+-- Descobre o modelo que está no centro do círculo. Devolve ele (ou nil) e a parte que a mira tocou.
+function listaBranca.acharNoCirculo()
 	local camera = workspace.CurrentCamera
 	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
 	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
@@ -3629,6 +3633,12 @@ function listaBranca.marcar()
 			end
 		end
 	end
+	return modelo, batida
+end
+
+-- Botão "Marcar como NPC". Devolve o que aconteceu.
+function listaBranca.marcar()
+	local modelo = listaBranca.acharNoCirculo()
 	if not modelo then
 		return "Não achei nenhum modelo no centro do círculo. Chegue mais perto e tente de novo."
 	end
@@ -3676,6 +3686,186 @@ function listaBranca.marcar()
 	end)
 	return string.format("Marcado: %s (%s; Humanoid: %s; ossos: %d; em %s)", modelo.Name, antes,
 		humanoide and "sim" or "não", ossos, modelo.Parent and modelo.Parent.Name or "?")
+end
+
+-- Botão "Copiar diagnóstico": copia tudo que dá para saber sobre o NPC travado ou no círculo.
+-- No segundo toque no mesmo NPC, mostra no começo o que mudou (vivo e depois morto, por exemplo).
+do
+	local anterior = { modelo = nil, dados = nil }
+
+	local function curto(valor)
+		if typeof(valor) == "Instance" then
+			valor = valor:GetFullName()
+		elseif type(valor) == "number" then
+			valor = string.format("%.2f", valor)
+		end
+		return tostring(valor):gsub("[\r\n]", " "):sub(1, 80)
+	end
+
+	-- Junta os dados em ordem: { chave, valor }
+	local function descrever(modelo)
+		local dados = {}
+		local function por(chave, valor)
+			table.insert(dados, { chave, (curto(valor)) })
+		end
+
+		local info = npcs[modelo] or (seguindo and seguindo.modelo == modelo and seguindo.info) or nil
+		por("caminho", modelo)
+		por("reconhecido", info ~= nil)
+		por("regra diz que é NPC", (reconhecerNpc(modelo)))
+		if info then
+			for _, campo in ipairs({ "manual", "recipiente", "fora", "vinculo", "grudado", "sinal", "caiuEm", "teveVida", "teveHumanoide" }) do
+				por("hud." .. campo, info[campo])
+			end
+			por("hud.vida", (vidaDoNpc(modelo, info.humanoide, info)))
+		end
+
+		local humanoide = modelo:FindFirstChildWhichIsA("Humanoid", true)
+		por("humanoid", humanoide ~= nil)
+		if humanoide then
+			por("humanoid.vida", curto(humanoide.Health) .. "/" .. curto(humanoide.MaxHealth))
+			por("humanoid.estado", humanoide:GetState())
+			por("humanoid.nome", "[" .. humanoide.DisplayName .. "]")
+			por("humanoid.caido", humanoide.PlatformStand)
+		end
+
+		local raiz = acharRaiz(modelo)
+		if raiz then
+			local mira = acharMira(modelo, raiz)
+			local cabeca = pontoDaMira(mira)
+			filtroRaio.FilterDescendantsInstances = { modelo, jogador.Character }
+			local chao = workspace:Raycast(cabeca, Vector3.new(0, -30, 0), filtroRaio)
+			por("raiz", raiz.Name .. " " .. raiz.ClassName .. (raiz.Anchored and " ancorada" or ""))
+			por("cabeca", mira.cabeca and "parte" or mira.osso and "osso " .. mira.osso.Name or "estimada")
+			por("cabeca.altura do chao", chao and chao.Distance or "mais de 30")
+			por("velocidade", raiz.AssemblyLinearVelocity.Magnitude)
+			por("tamanho", modelo:GetExtentsSize())
+		end
+
+		local quantos, valores, tocando = {}, 0, {}
+		for _, item in ipairs(modelo:GetDescendants()) do
+			local classe = item.ClassName
+			quantos[classe] = (quantos[classe] or 0) + 1
+			if item:IsA("ValueBase") and valores < 40 then
+				valores = valores + 1
+				por("valor " .. item.Name .. " em " .. item.Parent.Name, item.Value)
+			elseif item:IsA("Animator") then
+				for _, faixa in ipairs(item:GetPlayingAnimationTracks()) do
+					table.insert(tocando, faixa.Name .. "=" .. (faixa.Animation and faixa.Animation.AnimationId or "?"))
+				end
+			elseif item:IsA("Highlight") then
+				por("contorno", curto(item.OutlineColor) .. " / " .. curto(item.FillColor))
+			end
+			-- atributos de dentro (pastas, partes): só os que parecem úteis
+			if item.Parent == modelo then
+				for nome, valor in pairs(item:GetAttributes()) do
+					por("atributo " .. item.Name .. "." .. nome, valor)
+				end
+			end
+		end
+		for nome, valor in pairs(modelo:GetAttributes()) do
+			por("atributo " .. nome, valor)
+		end
+		por("tags", table.concat(CollectionService:GetTags(modelo), ", "))
+		table.sort(tocando)
+		for i, nome in ipairs(tocando) do
+			por("animacao " .. i, nome)
+		end
+		local classes = {}
+		for classe, quantidade in pairs(quantos) do
+			table.insert(classes, classe .. "=" .. quantidade)
+		end
+		table.sort(classes)
+		dados.classes = table.concat(classes, ", ")
+		local filhos = {}
+		for i, item in ipairs(modelo:GetChildren()) do
+			if i <= 40 then
+				table.insert(filhos, item.Name .. ":" .. item.ClassName)
+			end
+		end
+		dados.filhos = table.concat(filhos, ", ")
+		return dados
+	end
+
+	function listaBranca.diagnosticar()
+		local modelo, batida = nil, nil
+		if seguindo then
+			modelo = seguindo.modelo
+		else
+			modelo, batida = listaBranca.acharNoCirculo()
+		end
+
+		local linhas = {
+			"DIAGNÓSTICO Círculo HUD v" .. VERSAO .. " | jogo " .. game.PlaceId .. " | travado: " .. (seguindo and "sim" or "não"),
+		}
+		if batida then
+			table.insert(linhas, "a mira tocou: " .. curto(batida.Instance) .. " (" .. batida.Instance.ClassName .. ")")
+		end
+		if modelo then
+			if Players:GetPlayerFromCharacter(modelo) then
+				return "Isso é um player. Coloque o NPC no centro do círculo."
+			end
+			local dados = descrever(modelo)
+
+			-- compara com o toque anterior no mesmo NPC
+			if anterior.modelo == modelo then
+				table.insert(linhas, "\n== MUDOU DESDE O ÚLTIMO TOQUE ==")
+				local antes, agora = {}, {}
+				for _, par in ipairs(anterior.dados) do
+					antes[par[1]] = par[2]
+				end
+				for _, par in ipairs(dados) do
+					agora[par[1]] = par[2]
+					if antes[par[1]] ~= par[2] then
+						table.insert(linhas, par[1] .. ": " .. (antes[par[1]] or "(não tinha)") .. " -> " .. par[2])
+					end
+				end
+				for _, par in ipairs(anterior.dados) do
+					if agora[par[1]] == nil then
+						table.insert(linhas, par[1] .. ": " .. par[2] .. " -> (sumiu)")
+					end
+				end
+				if anterior.dados.classes ~= dados.classes then
+					table.insert(linhas, "peças antes: " .. anterior.dados.classes)
+				end
+			end
+			anterior.modelo, anterior.dados = modelo, dados
+
+			table.insert(linhas, "\n== AGORA ==")
+			for _, par in ipairs(dados) do
+				table.insert(linhas, par[1] .. ": " .. par[2])
+			end
+			table.insert(linhas, "peças: " .. dados.classes)
+			table.insert(linhas, "filhos: " .. dados.filhos)
+		else
+			table.insert(linhas, "nenhum modelo no centro do círculo")
+		end
+
+		-- o que tem em volta, para achar NPC montado de um jeito diferente
+		local centro = batida and batida.Position or modelo and modelo:GetPivot().Position
+		if centro then
+			local vistos, perto = {}, 0
+			table.insert(linhas, "\n== EM VOLTA ==")
+			for _, parte in ipairs(workspace:GetPartBoundsInRadius(centro, 8)) do
+				local dono = modeloAcima(parte) or parte
+				if perto < 12 and not vistos[dono] and dono ~= modelo and not dono:IsDescendantOf(jogador.Character or parte) then
+					vistos[dono] = true
+					perto = perto + 1
+					table.insert(linhas, curto(dono) .. " (" .. dono.ClassName .. ")")
+				end
+			end
+		end
+
+		local relatorio = table.concat(linhas, "\n"):sub(1, 9000)
+		local copiar = setclipboard or toclipboard
+		if type(copiar) ~= "function" then
+			print(relatorio)
+			return "Seu executor não deixa copiar. O diagnóstico está no console (F9)."
+		end
+		copiar(relatorio)
+		return modelo and ("Copiado: " .. modelo.Name .. ". Cole no chat do Claude.")
+			or "Copiado, mas não achei um modelo no círculo. Cole no chat mesmo assim."
+	end
 end
 
 -- Tirou um nome da lista: esquece todos os marcados e avalia de novo pelo jeito normal
