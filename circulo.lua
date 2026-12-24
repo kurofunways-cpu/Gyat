@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.1
-local VERSAO = "3.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.2
+local VERSAO = "3.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -20,6 +20,7 @@ local PADRAO = {
 	pularNoCirculo = false,     -- aba Início
 	pularPerto = false,         -- aba Início: pula quando o alvo chega perto
 	puloDistancia = 10,         -- em studs
+	antiFling = false,          -- aba Início
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
@@ -601,6 +602,15 @@ adicionarSecao(abaInicio, "NA TELA")
 adicionarOpcao(abaInicio, "Mostrar círculo", "visivel")
 adicionarSlider(abaInicio, "Tamanho do círculo", "tamanho", 10, 800, 1, " px")
 adicionarOpcao(abaInicio, "ESP (ver todos)", "espAtivo")
+
+local antiFling = { barrados = 0 } -- preenchido na seção ANTI FLING
+adicionarSecao(abaInicio, "PROTEÇÃO")
+adicionarOpcao(abaInicio, "Anti fling", "antiFling")
+do
+	local item = novaLinha(abaInicio, 28)
+	antiFling.status = texto(item, "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+	soCom("antiFling", abaInicio, item)
+end
 
 ---------------------------------------------------------------- ABA MIRA (ajustes da trava e do círculo)
 
@@ -4809,6 +4819,123 @@ do
 	end
 end
 
+---------------------------------------------------------------- ANTI FLING
+
+-- Fling: outro player gira muito rápido, encosta em você e a física te arremessa.
+-- Duas defesas, que só mudam o que acontece no seu aparelho:
+-- 1) o corpo dos players perto de você fica sem colisão, então não tem no que bater;
+-- 2) se mesmo assim a sua velocidade disparar de um quadro para o outro, você volta para onde estava.
+do
+	local ALCANCE = 150 -- studs
+	local DISPARO = 300 -- studs/s ganhos em um quadro; andar, pular e cair ficam muito abaixo
+	local GIRO = 100 -- radianos/s
+	local corpos = {} -- [player] = { modelo, partes, em, mudou = { [parte] = true } }
+	local bom = nil -- último instante normal: { raiz, cframe, velocidade }
+	local disparoDesde, ultimoEm = nil, 0
+
+	local function devolver(player)
+		for parte in pairs(corpos[player].mudou) do
+			if parte.Parent then
+				parte.CanCollide = true
+			end
+		end
+		corpos[player] = nil
+	end
+
+	function antiFling.desligar()
+		for player in pairs(corpos) do
+			devolver(player)
+		end
+		bom, disparoDesde = nil, nil
+	end
+
+	local function minhaRaiz()
+		local corpo = jogador.Character
+		return corpo and corpo:FindFirstChild("HumanoidRootPart"), corpo and corpo:FindFirstChildOfClass("Humanoid")
+	end
+
+	-- Logo antes da física, a cada quadro, porque o Roblox liga a colisão do corpo de novo
+	function antiFling.antes()
+		if not cfg.antiFling then
+			if next(corpos) or bom then
+				antiFling.desligar()
+			end
+			return
+		end
+		local raiz = minhaRaiz()
+		local perto = {}
+		for _, outro in ipairs(raiz and Players:GetPlayers() or {}) do
+			local modelo = outro ~= jogador and outro.Character
+			local raizDele = modelo and (modelo:FindFirstChild("HumanoidRootPart") or modelo.PrimaryPart)
+			if raizDele and (raizDele.Position - raiz.Position).Magnitude <= ALCANCE then
+				perto[outro] = true
+				local corpo = corpos[outro]
+				if corpo and corpo.modelo ~= modelo then
+					devolver(outro)
+					corpo = nil
+				end
+				if not corpo then
+					corpo = { modelo = modelo, partes = {}, em = 0, mudou = {} }
+					corpos[outro] = corpo
+				end
+				if os.clock() >= corpo.em then -- procura de novo, por causa de ferramentas e acessórios
+					corpo.em = os.clock() + 0.5
+					corpo.partes = {}
+					for _, item in ipairs(modelo:GetDescendants()) do
+						if item:IsA("BasePart") then
+							table.insert(corpo.partes, item)
+						end
+					end
+				end
+				for _, parte in ipairs(corpo.partes) do
+					if parte.CanCollide then
+						parte.CanCollide = false
+						corpo.mudou[parte] = true
+					end
+				end
+			end
+		end
+		for player in pairs(corpos) do
+			if not perto[player] then
+				devolver(player)
+			end
+		end
+	end
+
+	-- Logo depois da física: confere se você foi arremessado
+	table.insert(conexoes, RunService.PostSimulation:Connect(function()
+		if not cfg.antiFling then
+			return
+		end
+		local raiz, humanoide = minhaRaiz()
+		if not raiz or not humanoide or humanoide.Health <= 0 or humanoide.Sit or raiz.Anchored then
+			bom, disparoDesde = nil, nil -- em veículo, a velocidade pode mudar muito
+			return
+		end
+		local velocidade = raiz.AssemblyLinearVelocity
+		-- só conta velocidade ganha: bater no chão depois de uma queda é perder
+		local disparou = bom and bom.raiz == raiz and (velocidade.Magnitude - bom.velocidade.Magnitude > DISPARO
+			or raiz.AssemblyAngularVelocity.Magnitude > GIRO)
+		if disparou then
+			disparoDesde = disparoDesde or os.clock()
+			if os.clock() - disparoDesde < 1 then
+				raiz.CFrame = bom.cframe
+				raiz.AssemblyLinearVelocity = bom.velocidade
+				raiz.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+				if os.clock() - ultimoEm > 1 then
+					antiFling.barrados = antiFling.barrados + 1
+				end
+				ultimoEm = os.clock()
+				return
+			end
+			-- 1 segundo sem parar: é o próprio jogo te movendo, então deixa
+		else
+			disparoDesde = nil
+		end
+		bom = { raiz = raiz, cframe = raiz.CFrame, velocidade = velocidade }
+	end))
+end
+
 ---------------------------------------------------------------- LOOP
 
 -- Quando cada tarefa roda de novo. As pequenas se revezam, uma por quadro.
@@ -4822,6 +4949,7 @@ end
 table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 	local agora = os.clock()
 	andar.aplicar()
+	antiFling.antes()
 	pessoa.olharParaAlvo(dt)
 	if cfg.arcoIris then
 		linha.Color = Color3.fromHSV((agora * cfg.velocidade / 20) % 1, 1, 1)
@@ -4848,6 +4976,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 		listaNegra.atualizarBotao()
 		if abaAberta(abaInicio) then
 			statusCamera.Text = "Olhar: " .. estado
+			antiFling.status.Text = "Protegido. Arremessos barrados: " .. antiFling.barrados
 		end
 	end
 
@@ -4895,6 +5024,7 @@ gui.Destroying:Connect(function()
 		apagarMarcador(marcador) -- também devolve os nomes do Roblox
 	end
 	andar.devolver()
+	antiFling.desligar()
 	pararDeSeguir() -- devolve a câmera do jogo
 	pessoa.modo = nil
 	pessoa.virarCorpo()
