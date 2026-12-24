@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.4
-local VERSAO = "3.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.5
+local VERSAO = "3.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -983,13 +983,15 @@ alvos = {
 	player = nil,
 	travado = nil, -- a parte da câmera coloca aqui a função que devolve { nome, raiz } da trava
 	travar = nil, -- idem: trava a câmera no player do círculo
+	morreu = nil, -- idem: diz se o player está morto, mesmo com a vida do Roblox cheia
 }
 
 function alvos.partes(player)
 	local personagem = player and player.Parent and player.Character
 	local humanoide = personagem and personagem:FindFirstChildOfClass("Humanoid")
 	local raiz = personagem and (personagem:FindFirstChild("HumanoidRootPart") or personagem.PrimaryPart)
-	if humanoide and humanoide.Health > 0 and raiz and raiz:IsDescendantOf(workspace) then
+	if humanoide and humanoide.Health > 0 and raiz and raiz:IsDescendantOf(workspace)
+		and not alvos.morreu(player, personagem, humanoide, raiz) then
 		return humanoide, raiz
 	end
 	return nil, nil
@@ -1301,7 +1303,7 @@ do
 	adicionarBotao(abaMira, "Marcar como NPC o que está no círculo", function()
 		listaBranca.status.Text = listaBranca.marcar()
 	end)
-	adicionarBotao(abaMira, "Copiar diagnóstico do NPC", function()
+	adicionarBotao(abaMira, "Copiar diagnóstico do alvo", function()
 		local certo, resposta = pcall(listaBranca.diagnosticar)
 		listaBranca.status.Text = certo and resposta or "O diagnóstico deu erro: " .. tostring(resposta)
 	end)
@@ -3076,8 +3078,63 @@ function alvos.travado()
 	return seguindo
 end
 
+-- Player morto em jogo que não usa a vida do Roblox: olha a vida e os avisos do próprio jogo, no
+-- corpo e no Player, e o corpo caído. Aviso que já estava ligado quando ele foi visto não conta,
+-- porque em muitos jogos quem está no lobby fica como "Alive = false".
+do
+	local fichas = {} -- [player] = { modelo, humanoide, raiz, aviso, doPlayer = { aviso } }
+
+	local function avisou(item, info, rapido)
+		local sinal = morte.sinal(item, info, rapido) and true or false
+		if info.aviso == nil then
+			info.aviso = sinal
+		elseif not sinal then
+			info.aviso = false
+		end
+		return sinal and not info.aviso
+	end
+
+	function alvos.morreu(player, modelo, humanoide, raiz)
+		local info = fichas[player]
+		if not info or info.modelo ~= modelo then
+			info = { modelo = modelo, doPlayer = {} } -- corpo novo: renasceu
+			fichas[player] = info
+		end
+		info.humanoide, info.raiz = humanoide, raiz
+		if humanoide:GetState() == Enum.HumanoidStateType.Dead then
+			return true
+		end
+		local vida = vidaDoNpc(modelo, humanoide, info)
+		if vida and vida <= 0 then
+			return true
+		end
+		local rapido = seguindo ~= nil and seguindo.player == player
+		-- os dois sempre são lidos, para saber como estavam antes
+		local noCorpo, noPlayer = avisou(modelo, info, rapido), avisou(player, info.doPlayer, rapido)
+		return noCorpo or noPlayer
+	end
+
+	-- Caído no chão e parado. Só vale com o corpo tombado: quem deita para atirar continua reto por dentro.
+	-- Devolve: caído, em dúvida
+	function alvos.caiu(player, raiz, mira)
+		local info = fichas[player]
+		if not info then
+			return false, false
+		elseif raiz.CFrame.UpVector.Y > 0.6 then
+			info.quieto = nil
+			return false, false
+		end
+		return morte.caiu(info.modelo, info, mira)
+	end
+
+	function alvos.esquecer(player)
+		fichas[player] = nil
+	end
+end
+
 -- O alvo saiu do servidor: solta na hora, antes que o corpo dele comece a sumir
 table.insert(conexoes, Players.PlayerRemoving:Connect(function(player)
+	alvos.esquecer(player)
 	if seguindo and seguindo.player == player then
 		pararDeSeguir()
 	end
@@ -3200,8 +3257,8 @@ local function aindaSegue()
 	local raiz = seguindo.raiz
 	local player = seguindo.player
 	if player then
-		if not player.Parent or player.Character ~= modelo or seguindo.humanoide.Health <= 0
-			or not raiz:IsDescendantOf(workspace) then
+		if player.Character ~= modelo or not alvos.partes(player) or not raiz:IsDescendantOf(workspace)
+			or alvos.caiu(player, raiz, seguindo.mira) then
 			return false -- saiu do jogo, renasceu, morreu ou o corpo sumiu
 		end
 	end
@@ -3980,10 +4037,21 @@ do
 			table.insert(linhas, "a mira tocou: " .. curto(batida.Instance) .. " (" .. batida.Instance.ClassName .. ")")
 		end
 		if modelo then
-			if Players:GetPlayerFromCharacter(modelo) then
-				return "Isso é um player. Coloque o NPC no centro do círculo."
+			local dono = Players:GetPlayerFromCharacter(modelo)
+			if dono and not (seguindo and seguindo.player == dono) then
+				return "Isso é um player. Trave nele primeiro ou coloque o NPC no centro do círculo."
 			end
 			local dados = descrever(modelo)
+			if dono then -- alguns jogos guardam a morte no Player, não no corpo
+				for nome, valor in pairs(dono:GetAttributes()) do
+					table.insert(dados, { "player." .. nome, (curto(valor)) })
+				end
+				for _, item in ipairs(dono:GetChildren()) do
+					if item:IsA("ValueBase") then
+						table.insert(dados, { "player.valor " .. item.Name, (curto(item.Value)) })
+					end
+				end
+			end
 
 			-- compara com o toque anterior no mesmo NPC
 			if anterior.modelo == modelo then
@@ -4061,6 +4129,14 @@ end
 function alvos.travar(camera, origem)
 	local motivo = nil
 	local player = alvos.noCirculo(function(outro, raiz)
+		local caido, duvida = false, false
+		if raiz.CFrame.UpVector.Y <= 0.6 then
+			caido, duvida = alvos.caiu(outro, raiz, acharMira(outro.Character, raiz))
+		end
+		if caido or duvida then
+			motivo = outro.DisplayName .. (caido and " está morto" or " está caído")
+			return false
+		end
 		if (raiz.Position - origem).Magnitude > alcanceDaTrava() then
 			motivo = outro.DisplayName .. " está longe demais"
 			return false
