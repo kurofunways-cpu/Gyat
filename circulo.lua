@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.7
-local VERSAO = "3.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.8
+local VERSAO = "3.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -21,6 +21,8 @@ local PADRAO = {
 	pularPerto = false,         -- aba Início: pula quando o alvo chega perto
 	puloDistancia = 10,         -- em studs
 	antiFling = false,          -- aba Início
+	fullBright = false,         -- aba Início: clareia o jogo todo
+	fullBrightForca = 70,       -- em %
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
@@ -602,6 +604,8 @@ adicionarSecao(abaInicio, "NA TELA")
 adicionarOpcao(abaInicio, "Mostrar círculo", "visivel")
 adicionarSlider(abaInicio, "Tamanho do círculo", "tamanho", 10, 800, 1, " px")
 adicionarOpcao(abaInicio, "ESP (ver todos)", "espAtivo")
+adicionarOpcao(abaInicio, "Full bright", "fullBright")
+soCom("fullBright", abaInicio, adicionarSlider(abaInicio, "Força da luz", "fullBrightForca", 20, 100, 5, "%"))
 
 local antiFling = { barrados = 0 } -- preenchido na seção ANTI FLING
 adicionarSecao(abaInicio, "PROTEÇÃO")
@@ -5054,6 +5058,104 @@ do
 		end
 		bom = { raiz = raiz, cframe = raiz.CFrame, velocidade = velocidade }
 	end))
+end
+
+---------------------------------------------------------------- FULL BRIGHT
+
+-- Clareia o jogo só na sua tela: luz ambiente alta, sem sombra, sem neblina e sem filtro escuro.
+-- O horário do jogo não muda, porque alguns jogos somam em cima dele e ficariam com a hora errada.
+do
+	local Lighting = game:GetService("Lighting")
+	local guardados = {} -- [objeto] = { [propriedade] = { antes, pedido, posto } }
+	local efeitos, efeitosEm = {}, 0
+	local forca, cor = nil, nil
+	local BRANCO = Color3.new(1, 1, 1)
+
+	-- Põe o valor e lembra o do jogo. Se o jogo mudar no meio (dia e noite, trocar de sala), o valor
+	-- novo dele passa a ser o que volta ao desligar. "basta" diz quando o valor do jogo já é claro.
+	local function forcar(objeto, nome, valor, basta)
+		local doObjeto = guardados[objeto] or {}
+		guardados[objeto] = doObjeto
+		local item, agora = doObjeto[nome], objeto[nome]
+		if not item or agora ~= item.posto then
+			if basta and basta(agora) then
+				doObjeto[nome] = nil
+				return
+			end
+			item = { antes = agora }
+			doObjeto[nome] = item
+		elseif item.pedido == valor then
+			return
+		end
+		item.pedido = valor
+		objeto[nome] = valor
+		item.posto = objeto[nome] -- o Roblox arredonda; compara com o que ficou de verdade
+	end
+
+	local function desligar()
+		for objeto, doObjeto in pairs(guardados) do
+			for nome, item in pairs(doObjeto) do
+				if objeto[nome] == item.posto then
+					objeto[nome] = item.antes
+				end
+			end
+		end
+		guardados, efeitos, efeitosEm = {}, {}, 0
+	end
+
+	local function brilhoClaro(valor)
+		return valor >= 0
+	end
+
+	local function tintaClara(valor)
+		return (valor.R + valor.G + valor.B) / 3 >= 0.6
+	end
+
+	-- Antes de desenhar cada quadro, para não piscar quando o jogo mexe na luz
+	table.insert(conexoes, RunService.RenderStepped:Connect(function()
+		if not cfg.fullBright then
+			if next(guardados) then
+				desligar()
+			end
+			return
+		end
+		if forca ~= cfg.fullBrightForca then
+			forca = cfg.fullBrightForca
+			cor = Color3.new(forca / 100, forca / 100, forca / 100)
+		end
+		forcar(Lighting, "Ambient", cor)
+		forcar(Lighting, "OutdoorAmbient", cor)
+		forcar(Lighting, "Brightness", 1)
+		forcar(Lighting, "ExposureCompensation", 0)
+		forcar(Lighting, "GlobalShadows", false)
+		forcar(Lighting, "FogEnd", 100000)
+
+		if os.clock() >= efeitosEm then
+			efeitosEm, efeitos = os.clock() + 1, {}
+			for objeto in pairs(guardados) do
+				if objeto ~= Lighting and not objeto.Parent then
+					guardados[objeto] = nil
+				end
+			end
+			for _, lugar in ipairs({ Lighting, workspace.CurrentCamera }) do
+				for _, item in ipairs(lugar:GetChildren()) do
+					if item:IsA("Atmosphere") or item:IsA("ColorCorrectionEffect") then
+						table.insert(efeitos, item)
+					end
+				end
+			end
+		end
+		for _, efeito in ipairs(efeitos) do
+			if efeito:IsA("Atmosphere") then
+				forcar(efeito, "Density", 0)
+				forcar(efeito, "Haze", 0)
+			else
+				forcar(efeito, "Brightness", 0, brilhoClaro)
+				forcar(efeito, "TintColor", BRANCO, tintaClara)
+			end
+		end
+	end))
+	table.insert(conexoes, { Disconnect = desligar }) -- ao fechar ou atualizar, devolve a luz do jogo
 end
 
 ---------------------------------------------------------------- LOOP
