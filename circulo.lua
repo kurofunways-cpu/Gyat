@@ -1,5 +1,5 @@
--- CÍRCULO HUD v3.8
-local VERSAO = "3.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v3.9
+local VERSAO = "3.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -20,6 +20,11 @@ local PADRAO = {
 	pularNoCirculo = false,     -- aba Início
 	pularPerto = false,         -- aba Início: pula quando o alvo chega perto
 	puloDistancia = 10,         -- em studs
+	atirar = false,             -- aba Início: atira quando o alvo está na mira
+	atirarNpc = true,
+	tiroJeito = 1,              -- 1 = arma na mão, 2 = botão de tiro da tela, 3 = clique
+	tiroIntervalo = 150,        -- em milésimos de segundo
+	tiroX = 0, tiroY = 0,       -- lugar do botão de tiro na tela, de 0 a 1; 0 = não marcado
 	antiFling = false,          -- aba Início
 	fullBright = false,         -- aba Início: clareia o jogo todo
 	fullBrightForca = 70,       -- em %
@@ -599,6 +604,37 @@ adicionarOpcao(abaInicio, "Alvo chegar perto", "pularPerto")
 soCom("pularPerto", abaInicio, adicionarSlider(abaInicio, "Pular a partir de", "puloDistancia", 5, 100, 1, " studs"))
 adicionarOpcao(abaInicio, "Player entrar no círculo", "pularNoCirculo")
 local statusTexto = texto(novaLinha(abaInicio, 28), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+
+local tiro = { estado = "desligado", marcando = false } -- preenchido na seção ATIRAR SOZINHO
+adicionarSecao(abaInicio, "ATIRAR SOZINHO QUANDO")
+adicionarOpcao(abaInicio, "Alvo estiver na mira", "atirar")
+do
+	local JEITOS = { "arma na mão", "botão da tela", "clique" }
+	soCom("atirar", abaInicio, adicionarOpcao(abaInicio, "Atirar em NPCs também", "atirarNpc"))
+	local jeito, marcar
+	jeito = adicionarBotao(abaInicio, "", function()
+		cfg.tiroJeito = cfg.tiroJeito % #JEITOS + 1
+		tiro.marcando = false
+		redesenhar()
+		aplicar()
+	end)
+	soCom("atirar", abaInicio, jeito.Parent)
+	marcar = adicionarBotao(abaInicio, "", function()
+		tiro.marcando = not tiro.marcando
+		redesenhar()
+	end)
+	local secao = abaInicio.secao
+	table.insert(atualizadores, function()
+		jeito.Text = "Tiro: " .. (JEITOS[cfg.tiroJeito] or JEITOS[1])
+		marcar.Text = tiro.marcando and "Agora toque no botão de tiro"
+			or cfg.tiroX > 0 and "Marcar o botão de novo" or "Marcar o botão de tiro"
+		marcar.Parent.Visible = cfg.atirar and cfg.tiroJeito == 2 and not secao.fechada
+	end)
+	soCom("atirar", abaInicio, adicionarSlider(abaInicio, "Tempo entre tiros", "tiroIntervalo", 50, 1000, 50, " ms"))
+	local item = novaLinha(abaInicio, 28)
+	tiro.status = texto(item, "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+	soCom("atirar", abaInicio, item)
+end
 
 adicionarSecao(abaInicio, "NA TELA")
 adicionarOpcao(abaInicio, "Mostrar círculo", "visivel")
@@ -5158,6 +5194,192 @@ do
 	table.insert(conexoes, { Disconnect = desligar }) -- ao fechar ou atualizar, devolve a luz do jogo
 end
 
+---------------------------------------------------------------- ATIRAR SOZINHO
+
+-- Atira quando o meio da tela está em cima de um player ou NPC vivo, sem parede na frente.
+-- Com a trava ligada em alguém, só vale o alvo travado.
+do
+	local GuiService = game:GetService("GuiService")
+	local ALCANCE = 2000 -- studs
+	local TOQUE = 77 -- número do dedo simulado, longe dos dedos de verdade
+	local raio = RaycastParams.new()
+	raio.FilterType = Enum.RaycastFilterType.Exclude
+	local soltar, soltarEm, proximo = nil, 0, 0
+	local ajuste = nil -- diferença entre o lugar pedido e o lugar em que o toque simulado cai
+	local enviado = nil -- { x, y, em }
+	local certo, entrada = pcall(function()
+		return game:GetService("VirtualInputManager")
+	end)
+	entrada = certo and entrada or nil
+
+	-- Devolve o nome do alvo na mira, ou nil e o motivo
+	local function alvoNaMira(camera)
+		local travado = alvos.travado()
+		local ignorar = { camera, jogador.Character }
+		local olho, direcao = camera.CFrame.Position, camera.CFrame.LookVector * ALCANCE
+		for _ = 1, 6 do
+			raio.FilterDescendantsInstances = ignorar
+			local toque = workspace:Raycast(olho, direcao, raio)
+			if not toque then
+				return nil, "nada na mira"
+			end
+			local parte = toque.Instance
+
+			local modelo, player = modeloAcima(parte), nil
+			while modelo and not player do
+				player = Players:GetPlayerFromCharacter(modelo)
+				modelo = modeloAcima(modelo.Parent)
+			end
+			if player then
+				if player.Team ~= nil and player.Team == jogador.Team then
+					return nil, player.DisplayName .. " é do seu time"
+				elseif travado and travado.player ~= player then
+					return nil, "esperando o alvo travado"
+				elseif not alvos.partes(player) then
+					return nil, player.DisplayName .. " está morto"
+				end
+				return player.DisplayName
+			end
+
+			if cfg.atirarNpc then
+				for _, npc in ipairs(npcsVivos(camera)) do
+					if parte:IsDescendantOf(npc.personagem) then
+						if npc.duvida or listaNegra.ignorado(npc) then
+							return nil, npc.nome .. " não vale como alvo"
+						elseif travado and travado.modelo ~= npc.personagem then
+							return nil, "esperando o alvo travado"
+						end
+						return npc.nome
+					end
+				end
+			end
+
+			-- atravessa parte invisível e a arma de 1ª pessoa, que fica colada na câmera
+			if parte.Transparency < 0.95 and (toque.Position - olho).Magnitude > 4 then
+				return nil, "nada na mira"
+			end
+			table.insert(ignorar, parte)
+		end
+		return nil, "nada na mira"
+	end
+
+	local function noMenu(x, y)
+		local canto, tamanho = painel.AbsolutePosition, painel.AbsoluteSize
+		return x >= canto.X and y >= canto.Y and x <= canto.X + tamanho.X and y <= canto.Y + tamanho.Y
+	end
+
+	-- Aperta e devolve a função que solta, ou nil e o motivo
+	local function apertar(camera, corpoMeu)
+		if cfg.tiroJeito == 2 then
+			if cfg.tiroX <= 0 then
+				return nil, "marque o botão de tiro"
+			end
+			local x, y = cfg.tiroX * camera.ViewportSize.X, cfg.tiroY * camera.ViewportSize.Y
+			if noMenu(x, y) then
+				return nil, "o menu está em cima do botão de tiro"
+			end
+			ajuste = ajuste or GuiService:GetGuiInset()
+			local px, py = x + ajuste.X, y + ajuste.Y
+			enviado = { x = x, y = y, em = os.clock() }
+			if not entrada or not pcall(entrada.SendTouchEvent, entrada, TOQUE, 0, px, py) then
+				return nil, "aqui não dá para simular toque, troque o jeito"
+			end
+			return function()
+				entrada:SendTouchEvent(TOQUE, 2, px, py)
+			end
+		elseif cfg.tiroJeito == 3 then
+			local x, y = camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2
+			local margem = GuiService:GetGuiInset()
+			if noMenu(x - margem.X, y - margem.Y) then
+				return nil, "o menu está em cima da mira"
+			end
+			if not entrada or not pcall(entrada.SendMouseButtonEvent, entrada, x, y, 0, true, game, 0) then
+				return nil, "aqui não dá para simular clique, troque o jeito"
+			end
+			return function()
+				entrada:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			end
+		end
+		local arma = corpoMeu:FindFirstChildOfClass("Tool")
+		if not arma then
+			return nil, "segure uma arma ou troque o jeito"
+		end
+		arma:Activate()
+		return function()
+			arma:Deactivate()
+		end
+	end
+
+	local function soltarTiro()
+		if soltar then
+			pcall(soltar)
+			soltar = nil
+		end
+	end
+
+	local function atualizarTiro(agora)
+		local camera, corpoMeu = workspace.CurrentCamera, jogador.Character
+		local humanoide = corpoMeu and corpoMeu:FindFirstChildOfClass("Humanoid")
+		if tiro.marcando then
+			return "toque no botão de tiro do jogo"
+		elseif not camera or not humanoide or humanoide.Health <= 0 then
+			return "esperando seu personagem"
+		elseif GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then
+			return "pausado"
+		end
+		local nome, motivo = alvoNaMira(camera)
+		if not nome then
+			return motivo
+		end
+		if agora >= proximo and not soltar then
+			local acao, erro = apertar(camera, corpoMeu)
+			if not acao then
+				return erro
+			end
+			soltar = acao
+			soltarEm = agora + math.min(0.06, cfg.tiroIntervalo / 2000)
+			proximo = agora + cfg.tiroIntervalo / 1000
+		end
+		return "atirando em " .. nome
+	end
+
+	-- Depois que a câmera do quadro já está pronta
+	table.insert(conexoes, RunService.PreSimulation:Connect(function()
+		local agora = os.clock()
+		if soltar and (agora >= soltarEm or not cfg.atirar) then
+			soltarTiro()
+		end
+		if cfg.atirar then
+			tiro.estado = atualizarTiro(agora)
+		elseif tiro.marcando then
+			tiro.marcando = false
+		end
+	end))
+
+	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local x, y = input.Position.X, input.Position.Y
+		if tiro.marcando then
+			local camera = workspace.CurrentCamera
+			if camera and not noMenu(x, y) then
+				cfg.tiroX, cfg.tiroY = x / camera.ViewportSize.X, y / camera.ViewportSize.Y
+				tiro.marcando = false
+				atualizarTudo()
+			end
+		elseif enviado and os.clock() - enviado.em < 0.1 then
+			-- o toque simulado caiu fora do lugar pedido: corrige o próximo
+			local dx, dy = enviado.x - x, enviado.y - y
+			if math.abs(dx) < 150 and math.abs(dy) < 150 then
+				ajuste = Vector2.new(ajuste.X + dx, ajuste.Y + dy)
+				enviado = nil
+			end
+		end
+	end))
+	table.insert(conexoes, { Disconnect = soltarTiro }) -- não deixa o botão apertado ao fechar
+end
+
 ---------------------------------------------------------------- LOOP
 
 -- Quando cada tarefa roda de novo. As pequenas se revezam, uma por quadro.
@@ -5186,7 +5408,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 
 	if agora >= relogio.esp then
 		relogio.esp = agora + (cfg.modoLeve and 0.25 or 0.15)
-		if cfg.cameraSegue or (cfg.espAtivo and cfg.espNpc) then
+		if cfg.cameraSegue or (cfg.espAtivo and cfg.espNpc) or (cfg.atirar and cfg.atirarNpc) then
 			avaliarCandidatos()
 		end
 		atualizarEsp()
@@ -5198,6 +5420,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 		listaNegra.atualizarBotao()
 		if abaAberta(abaInicio) then
 			statusCamera.Text = "Olhar: " .. estado
+			tiro.status.Text = "Tiro: " .. tiro.estado
 			antiFling.status.Text = "Protegido. Arremessos barrados: " .. antiFling.barrados
 		end
 	end
