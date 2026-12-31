@@ -1,11 +1,12 @@
--- CÍRCULO HUD v4.6
-local VERSAO = "4.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v4.7
+local VERSAO = "4.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
 	visivel = true,
 	tamanho = 150,              -- diâmetro em pixels
 	posX = 0, posY = 0,         -- deslocamento do centro, em % da tela
+	seguirMira = 1,             -- círculo na mira do jogo: 1 = automático, 2 = sempre com controle, 3 = nunca
 
 	espessura = 2,
 	opacidadeLinha = 100,       -- %
@@ -171,10 +172,183 @@ local circulo = criar("Frame", {
 arredondar(circulo, UDim.new(1, 0))
 local linha = criar("UIStroke", {}, circulo)
 
+-- Onde o jogo mira. Quase sempre é o meio da tela, mas com controle o Roblox põe o cursor a 1/3 da
+-- altura em 3ª pessoa, e em alguns jogos a mira e os tiros vão para lá. O círculo, a trava e o tiro
+-- automático usam este ponto.
+local miraDoJogo = { x = nil, y = nil } -- em pixels da câmera; nil = meio da tela
+do
+	local Entrada, Interface = game:GetService("UserInputService"), game:GetService("GuiService")
+	local NOMES = { "crosshair", "reticle", "aimdot" }
+	local comControle = false
+	local achada, procurarEm = nil, 0 -- imagem da mira do jogo
+	local escolha, escolhaEm = "meio", 0 -- "meio" ou "cursor", quando não há imagem com nome de mira
+
+	local function desenhado(item)
+		if item:IsA("ImageLabel") or item:IsA("ImageButton") then
+			if item.ImageTransparency < 0.95 then
+				return true
+			end
+		elseif item:IsA("TextLabel") and item.Text ~= "" and item.TextTransparency < 0.95 then
+			return true
+		end
+		return item.BackgroundTransparency < 0.95
+	end
+
+	-- Aparece de verdade: ele e tudo em volta dele estão visíveis
+	local function visivel(item)
+		local acima = item
+		while acima and acima ~= playerGui do
+			if acima:IsA("GuiObject") and not acima.Visible or acima:IsA("ScreenGui") and not acima.Enabled then
+				return false
+			end
+			acima = acima.Parent
+		end
+		if desenhado(item) then
+			return true
+		end
+		for _, dentro in ipairs(item:GetDescendants()) do
+			if dentro:IsA("GuiObject") and dentro.Visible and desenhado(dentro) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function centroDe(item)
+		local margem = Interface:GetGuiInset()
+		local canto, tamanho = item.AbsolutePosition, item.AbsoluteSize
+		return canto.X + tamanho.X / 2 + margem.X, canto.Y + tamanho.Y / 2 + margem.Y
+	end
+
+	local function serveDeMira(item, tela)
+		if not item.Parent or item:IsDescendantOf(gui) or item.AbsoluteSize.Y > tela.Y * 0.3 or not visivel(item) then
+			return false
+		end
+		local x, y = centroDe(item)
+		return math.abs(x / tela.X - 0.5) < 0.15 and y > tela.Y * 0.15 and y < tela.Y * 0.75
+	end
+
+	local function procurarImagem(tela)
+		for _, item in ipairs(playerGui:GetDescendants()) do
+			if item:IsA("GuiObject") then
+				local nome = item.Name:lower()
+				for _, palavra in ipairs(NOMES) do
+					if nome:find(palavra, 1, true) and serveDeMira(item, tela) then
+						return item
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	-- Tem algum desenho pequeno do jogo centralizado neste ponto?
+	local function temDesenhoEm(x, y, tela)
+		local margem = Interface:GetGuiInset()
+		local certo, itens = pcall(function()
+			return playerGui:GetGuiObjectsAtPosition(x - margem.X, y - margem.Y)
+		end)
+		for _, item in ipairs(certo and itens or {}) do
+			if serveDeMira(item, tela) then
+				local cx, cy = centroDe(item)
+				if math.abs(cx - x) < tela.Y * 0.015 and math.abs(cy - y) < tela.Y * 0.015 then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	-- Ponto do cursor com controle. No celular o Roblox pode devolver o último toque; aí usa a regra dele.
+	local function cursorDoControle(camera, tela)
+		local lugar = Entrada:GetMouseLocation()
+		if math.abs(lugar.X / tela.X - 0.5) < 0.04 and lugar.Y > tela.Y * 0.2 and lugar.Y < tela.Y * 0.65 then
+			return lugar.X, lugar.Y
+		end
+		local corpo = jogador.Character
+		local cabeca = corpo and corpo:FindFirstChild("Head")
+		local primeira = cabeca and (camera.CFrame.Position - cabeca.Position).Magnitude < 2
+		return tela.X / 2, primeira and tela.Y / 2 or tela.Y / 3
+	end
+
+	local function cursorDesenhado()
+		local certo, icone = pcall(function()
+			return Entrada.MouseIconEnabled and (jogador:GetMouse().Icon ~= "" or Entrada.MouseIcon ~= "")
+		end)
+		return certo and icone
+	end
+
+	-- A cada quadro. "clicouEm" é quando o próprio script clicou: isso não é você trocando de controle.
+	function miraDoJogo.atualizar(camera, clicouEm)
+		local agora, tela = os.clock(), camera.ViewportSize
+		local tipo = Entrada:GetLastInputType().Name
+		if tipo:find("Gamepad", 1, true) then
+			comControle = true
+		elseif tipo == "Touch" or tipo == "Keyboard" or (tipo:find("Mouse", 1, true) and agora - (clicouEm or 0) > 0.5) then
+			comControle = false
+		end
+
+		local x, y = nil, nil
+		if cfg.seguirMira == 2 and comControle then
+			x, y = cursorDoControle(camera, tela)
+		elseif cfg.seguirMira == 1 then
+			if agora >= procurarEm then
+				procurarEm = agora + 2
+				achada = achada and serveDeMira(achada, tela) and achada or procurarImagem(tela)
+			end
+			if achada and achada.Parent and achada.Visible then
+				x, y = centroDe(achada)
+			elseif comControle then
+				local cx, cy = cursorDoControle(camera, tela)
+				if agora >= escolhaEm then
+					-- só sai do meio se o jogo desenha alguma coisa no lugar do cursor
+					escolhaEm = agora + 0.5
+					local noCursor = temDesenhoEm(cx, cy, tela)
+					local noMeio = temDesenhoEm(tela.X / 2, tela.Y / 2, tela)
+					escolha = (noCursor or (not noMeio and cursorDesenhado())) and "cursor" or "meio"
+				end
+				if escolha == "cursor" then
+					x, y = cx, cy
+				end
+			end
+		end
+		if x and math.abs(x - tela.X / 2) < 2 and math.abs(y - tela.Y / 2) < 2 then
+			x, y = nil, nil
+		end
+		miraDoJogo.x, miraDoJogo.y = x, y
+		miraDoJogo.posicionar(camera)
+	end
+
+	-- Ponto da mira, em pixels da câmera
+	function miraDoJogo.ponto(camera)
+		local tela = camera.ViewportSize
+		return miraDoJogo.x or tela.X / 2, miraDoJogo.y or tela.Y / 2
+	end
+
+	-- Centro do círculo: a mira mais o deslocamento que você escolheu
+	function miraDoJogo.centro(camera)
+		local x, y = miraDoJogo.ponto(camera)
+		return x + camera.ViewportSize.X * cfg.posX / 100, y + camera.ViewportSize.Y * cfg.posY / 100
+	end
+
+	-- Direção da mira vista da câmera: direita, cima e -1 para a frente
+	function miraDoJogo.direcao(camera)
+		local tela = camera.ViewportSize
+		local x, y = miraDoJogo.ponto(camera)
+		local abertura = math.tan(math.rad(camera.FieldOfView) / 2)
+		return Vector3.new((2 * x / tela.X - 1) * abertura * tela.X / tela.Y, (1 - 2 * y / tela.Y) * abertura, -1)
+	end
+
+	function miraDoJogo.posicionar(camera)
+		local x, y = miraDoJogo.centro(camera)
+		circulo.Position = UDim2.fromScale(x / camera.ViewportSize.X, y / camera.ViewportSize.Y)
+	end
+end
+
 local function aplicar()
 	circulo.Visible = cfg.visivel
 	circulo.Size = UDim2.fromOffset(cfg.tamanho, cfg.tamanho)
-	circulo.Position = UDim2.fromScale(0.5 + cfg.posX / 100, 0.5 + cfg.posY / 100)
+	miraDoJogo.posicionar(workspace.CurrentCamera)
 	circulo.BackgroundColor3 = Color3.fromRGB(cfg.fundoR, cfg.fundoG, cfg.fundoB)
 	circulo.BackgroundTransparency = cfg.preencher and (1 - cfg.opacidadeFundo / 100) or 1
 	linha.Thickness = cfg.espessura
@@ -682,6 +856,17 @@ adicionarOpcao(abaMira, "Sem limite de distância", "cameraSemLimite")
 adicionarSlider(abaMira, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
 
 adicionarSecao(abaMira, "LUGAR DO CÍRCULO", true)
+do
+	local MODOS = { "automático", "com controle", "nunca" }
+	local seguir = adicionarBotao(abaMira, "", function()
+		cfg.seguirMira = cfg.seguirMira % #MODOS + 1
+		redesenhar()
+		aplicar()
+	end)
+	table.insert(atualizadores, function()
+		seguir.Text = "Seguir a mira: " .. (MODOS[cfg.seguirMira] or MODOS[1])
+	end)
+end
 adicionarSlider(abaMira, "Posição horizontal", "posX", -50, 50, 0.5, "%")
 adicionarSlider(abaMira, "Posição vertical", "posY", -50, 50, 0.5, "%")
 
@@ -700,7 +885,7 @@ soCom("preencher", abaMira, adicionarSlider(abaMira, "Fundo: verde", "fundoG", 0
 soCom("preencher", abaMira, adicionarSlider(abaMira, "Fundo: azul", "fundoB", 0, 255, 1))
 adicionarBotao(abaMira, "Restaurar o círculo padrão", function()
 	for _, chave in ipairs({
-		"visivel", "tamanho", "posX", "posY", "espessura", "opacidadeLinha", "linhaR", "linhaG", "linhaB",
+		"visivel", "tamanho", "posX", "posY", "seguirMira", "espessura", "opacidadeLinha", "linhaR", "linhaG", "linhaB",
 		"arcoIris", "velocidade", "preencher", "opacidadeFundo", "fundoR", "fundoG", "fundoB",
 	}) do
 		cfg[chave] = PADRAO[chave]
@@ -1076,8 +1261,7 @@ function alvos.noCirculo(serve)
 	if not camera then
 		return nil
 	end
-	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
-	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
+	local centroX, centroY = miraDoJogo.centro(camera)
 	local melhor, menor = nil, math.huge
 	for _, outro in ipairs(Players:GetPlayers()) do
 		if outro ~= jogador then
@@ -3463,8 +3647,9 @@ function pessoa.semTranco(foco, destino, dt)
 end
 
 -- Conta exata: a direção em que a câmera, deslocada de "recuo" (ombro, altura e distância),
--- aponta bem no alvo. "ate" é o vetor do seu pescoço até o alvo. Devolve a direção e o recuo usado.
-function pessoa.apontar(ate, recuo)
+-- aponta bem no alvo. "ate" é o vetor do seu pescoço até o alvo; "mira" é a direção da mira vista da
+-- câmera (nil = meio da tela). Devolve a direção e o recuo usado.
+function pessoa.apontar(ate, recuo, mira)
 	local distancia = ate.Magnitude
 	local x, y = recuo.X, recuo.Y
 	local lado = math.sqrt(x * x + y * y)
@@ -3472,12 +3657,26 @@ function pessoa.apontar(ate, recuo)
 		local menos = distancia * 0.6 / lado
 		x, y = x * menos, y * menos
 	end
-	local frente = math.sqrt(distancia * distancia - x * x - y * y)
+	local usado = Vector3.new(x, y, recuo.Z)
+
+	-- lugar do alvo visto da câmera, com o pescoço na origem: em cima da linha da mira, na distância certa
+	local frente = nil
+	if mira and (math.abs(mira.X) > 0.001 or math.abs(mira.Y) > 0.001) then
+		local a, b = mira:Dot(mira), 2 * usado:Dot(mira)
+		local dentro = b * b - 4 * a * (usado:Dot(usado) - distancia * distancia)
+		local passo = dentro >= 0 and (-b + math.sqrt(dentro)) / (2 * a) or 0
+		if passo > 0.5 then
+			local lugar = usado + mira * passo
+			x, y, frente = lugar.X, lugar.Y, -lugar.Z
+		end
+	end
+	frente = frente or math.sqrt(distancia * distancia - x * x - y * y) -- meio da tela, ou alvo perto demais
+
 	local raio = math.sqrt(y * y + frente * frente)
 	local cima = math.asin(math.max(-1, math.min(1, ate.Y / raio))) - math.atan2(y, frente)
 	local z = y * math.sin(cima) - frente * math.cos(cima)
 	local volta = math.atan2(ate.X, ate.Z) - math.atan2(x, z)
-	return CFrame.Angles(0, volta, 0) * CFrame.Angles(cima, 0, 0), Vector3.new(x, y, recuo.Z)
+	return CFrame.Angles(0, volta, 0) * CFrame.Angles(cima, 0, 0), usado
 end
 
 -- Descobre se você está mirando: gatilho esquerdo do controle, ou o jogo fechou o campo de visão
@@ -3881,7 +4080,7 @@ local function conduzirCamera(camera, dt)
 	if not visao.raiz then -- sem o seu corpo como referência: só gira, a posição fica com o jogo
 		local posicao = camera.CFrame.Position
 		if (cabeca - posicao).Magnitude > 1 then
-			virar(CFrame.lookAt(posicao, cabeca).Rotation)
+			virar((pessoa.apontar(cabeca - posicao, Vector3.new(0, 0, 0), miraDoJogo.direcao(camera))))
 		end
 		visao.final = CFrame.new(posicao) * visao.giro
 		camera.CFrame = visao.final
@@ -3894,9 +4093,10 @@ local function conduzirCamera(camera, dt)
 	recuo = Vector3.new(recuo.X, recuo.Y, recuo.Z * pessoa.fator / visao.fator) -- mirar também aproxima com a trava
 	if caminho.Magnitude > 1 then
 		-- primeiro vê quanto a parede deixa usar, depois aponta já contando com isso
-		local giro, usado = pessoa.apontar(caminho, recuo)
+		local paraOnde = miraDoJogo.direcao(camera)
+		local giro, usado = pessoa.apontar(caminho, recuo, paraOnde)
 		local folga = pessoa.medirFolga(foco, foco + giro * usado, dt)
-		giro, recuo = pessoa.apontar(caminho, recuo * folga)
+		giro, recuo = pessoa.apontar(caminho, recuo * folga, paraOnde)
 		virar(giro)
 	else
 		recuo = recuo * pessoa.folga -- em cima de você: mantém a direção
@@ -3917,8 +4117,7 @@ end))
 -- Descobre o modelo que está no centro do círculo. Devolve ele (ou nil) e a parte que a mira tocou.
 function listaBranca.acharNoCirculo()
 	local camera = workspace.CurrentCamera
-	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
-	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
+	local centroX, centroY = miraDoJogo.centro(camera)
 
 	-- primeiro, o que a mira toca
 	local reta = camera:ViewportPointToRay(centroX, centroY)
@@ -4589,8 +4788,7 @@ local function atualizarAlvoDaCamera()
 		return "seguindo " .. seguindo.nome
 	end
 
-	local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
-	local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
+	local centroX, centroY = miraDoJogo.centro(camera)
 	local melhor, menor, motivo = nil, math.huge, nil
 	local conferindo = false -- tem um NPC no círculo, mas ainda não dá para saber se ele vale
 	local lista = cfg.cameraSegue and npcsVivos(camera) or {}
@@ -4668,6 +4866,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	if not camera then
 		return
 	end
+	miraDoJogo.atualizar(camera, tiro.clicouEm)
 	pessoa.manterPrimeira(camera)
 	alvos.antesDaCamera(camera)
 	pessoa.atualizarMira(camera, dt)
@@ -5935,7 +6134,8 @@ do
 	local function alvoNaMira(camera)
 		local travado = alvos.travado()
 		local ignorar = { camera, jogador.Character }
-		local olho, direcao = camera.CFrame.Position, camera.CFrame.LookVector * ALCANCE
+		local olho = camera.CFrame.Position
+		local direcao = (camera.CFrame.Rotation * miraDoJogo.direcao(camera)).Unit * ALCANCE
 		for _ = 1, 25 do
 			raio.FilterDescendantsInstances = ignorar
 			local toque = workspace:Raycast(olho, direcao, raio)
@@ -6014,8 +6214,7 @@ do
 	local function alvoNoCirculo(camera)
 		local travado = alvos.travado()
 		local olho = camera.CFrame.Position
-		local centroX = camera.ViewportSize.X * (0.5 + cfg.posX / 100)
-		local centroY = camera.ViewportSize.Y * (0.5 + cfg.posY / 100)
+		local centroX, centroY = miraDoJogo.centro(camera)
 		local tamanho = cfg.tamanho / 2
 		local melhor, menor, motivo = nil, math.huge, "ninguém no círculo"
 
@@ -6079,7 +6278,8 @@ do
 	-- O clique cairia em cima do menu?
 	local function menuNoMeio(camera)
 		local margem = GuiService:GetGuiInset()
-		local x, y = camera.ViewportSize.X / 2 - margem.X, camera.ViewportSize.Y / 2 - margem.Y
+		local x, y = miraDoJogo.ponto(camera)
+		x, y = x - margem.X, y - margem.Y
 		local canto, tamanho = painel.AbsolutePosition, painel.AbsoluteSize
 		return x >= canto.X and y >= canto.Y and x <= canto.X + tamanho.X and y <= canto.Y + tamanho.Y
 	end
@@ -6101,7 +6301,8 @@ do
 	-- Clique no meio da tela. O último fica segurado como um dedo de verdade; os de antes saem juntos.
 	local function clicar(camera, agora)
 		soltarTiro()
-		local x, y = camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2
+		local x, y = miraDoJogo.ponto(camera)
+		tiro.clicouEm = agora
 		falhou = not pcall(function()
 			for i = 1, cfg.atirarDuplo and TIROS or 1 do
 				if i > 1 then
@@ -6347,7 +6548,7 @@ do
 		end
 
 		local tela = camera.ViewportSize
-		local centroX, centroY = tela.X * (0.5 + cfg.posX / 100), tela.Y * (0.5 + cfg.posY / 100)
+		local centroX, centroY = miraDoJogo.centro(camera)
 		-- fora do círculo, mas sem sair da tela
 		local volta = math.min(math.max(cfg.tamanho / 2 + 30, 80), math.min(tela.X, tela.Y) / 2 - 45)
 		for i, perigo in ipairs(perigos) do
