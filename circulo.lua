@@ -1,5 +1,5 @@
--- CÍRCULO HUD v4.1
-local VERSAO = "4.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v4.2
+local VERSAO = "4.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -23,8 +23,9 @@ local PADRAO = {
 	atirarCirculo = false,      -- aba Início: atira quando o alvo entra no círculo
 	atirar = false,             -- aba Início: atira quando o alvo está no meio da tela
 	atirarNpc = true,
-	atirarDuplo = false,        -- só 2 tiros em cada alvo
-	atirarTime = false,         -- atira também em quem é do mesmo time
+	atirarDuplo = false,        -- 2 tiros juntos, só em quem está com 100% da vida
+	ladosModo = 1,              -- quem é inimigo: 1 = automático, 2 = todos, 3 = só outro time
+	ladosErrados = {},          -- [jogo] = { [pista] = true }: pistas de time que enganam naquele jogo
 	atirarParede = false,       -- atira mesmo com algo na frente
 	tiroIntervalo = 150,        -- em milésimos de segundo
 	antiFling = false,          -- aba Início
@@ -615,17 +616,35 @@ end
 adicionarSecao(abaInicio, "ATIRAR SOZINHO QUANDO")
 adicionarOpcao(abaInicio, "Alvo entrar no círculo", "atirarCirculo")
 adicionarOpcao(abaInicio, "Alvo estiver na mira", "atirar")
-soCom(tiro.ligado, abaInicio, adicionarOpcao(abaInicio, "Só 2 tiros por alvo", "atirarDuplo"))
+soCom(tiro.ligado, abaInicio, adicionarOpcao(abaInicio, "2 tiros em vida cheia", "atirarDuplo"))
 soCom(tiro.ligado, abaInicio, adicionarOpcao(abaInicio, "Atirar em NPCs também", "atirarNpc"))
-soCom(tiro.ligado, abaInicio, adicionarOpcao(abaInicio, "Atirar no meu time", "atirarTime"))
 soCom(tiro.ligado, abaInicio, adicionarOpcao(abaInicio, "Atirar com parede", "atirarParede"))
 soCom(tiro.ligado, abaInicio, adicionarSlider(abaInicio, "Tempo entre tiros", "tiroIntervalo", 50, 1000, 50, " ms"))
+local lados = { ultimo = nil } -- preenchido na seção ALIADOS E INIMIGOS; ultimo = player do círculo
 do
+	local MODOS = { "automático", "todos", "outro time" }
+	local modo = adicionarBotao(abaInicio, "", function()
+		cfg.ladosModo = cfg.ladosModo % #MODOS + 1
+		lados.recomecar()
+		redesenhar()
+		aplicar()
+	end)
+	soCom(tiro.ligado, abaInicio, modo.Parent)
+	table.insert(atualizadores, function()
+		modo.Text = "Inimigos: " .. (MODOS[cfg.ladosModo] or MODOS[1])
+	end)
+	-- Corrige na hora quem o script pôs do lado errado
+	lados.botao = adicionarBotao(abaInicio, "", function()
+		lados.trocar()
+	end)
+	lados.botao.TextTruncate = Enum.TextTruncate.AtEnd
+	soCom(tiro.ligado, abaInicio, lados.botao.Parent)
+
 	local item = novaLinha(abaInicio, 32)
 	tiro.status = texto(item, "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
 	soCom(tiro.ligado, abaInicio, item)
 	-- Atira sem olhar nenhuma regra: mostra se o problema é o clique ou o reconhecimento do alvo
-	soCom(tiro.ligado, abaInicio, adicionarBotao(abaInicio, "Testar: dar 1 tiro agora", function()
+	soCom(tiro.ligado, abaInicio, adicionarBotao(abaInicio, "Testar: atirar agora", function()
 		tiro.testarEm = os.clock() + 0.3 -- espera o dedo sair do botão
 	end).Parent)
 end
@@ -3019,7 +3038,7 @@ function atualizarEsp()
 	for _, outro in ipairs(Players:GetPlayers()) do
 		local corpo = outro ~= jogador and outro.Character
 		local raiz = corpo and acharRaiz(corpo)
-		if raiz and not (cfg.espIgnorarTime and outro.Team ~= nil and outro.Team == jogador.Team) then
+		if raiz and not (cfg.espIgnorarTime and lados.aliado(outro)) then
 			local humanoide = corpo:FindFirstChildOfClass("Humanoid")
 			local distancia = (raiz.Position - origem).Magnitude
 			if distancia <= cfg.espAlcance and not (humanoide and humanoide.Health <= 0) then
@@ -4162,7 +4181,7 @@ end
 -- "Olhar para o player": usa a mesma trava dos NPCs. Devolve o texto de status, ou nil e o motivo.
 function alvos.travar(camera, origem)
 	local motivo = nil
-	local player = alvos.noCirculo(function(outro, raiz)
+	local function serve(outro, raiz)
 		local caido, duvida = false, false
 		if raiz.CFrame.UpVector.Y <= 0.6 then
 			caido, duvida = alvos.caiu(outro, raiz, acharMira(outro.Character, raiz))
@@ -4180,7 +4199,11 @@ function alvos.travar(camera, origem)
 			return false
 		end
 		return true
-	end)
+	end
+	-- inimigo tem a vez; aliado só se não houver nenhum
+	local player = alvos.noCirculo(function(outro, raiz)
+		return not lados.aliado(outro) and serve(outro, raiz)
+	end) or alvos.noCirculo(serve)
 	if not player then
 		return nil, motivo
 	end
@@ -5188,6 +5211,221 @@ do
 	table.insert(conexoes, { Disconnect = desligar }) -- ao fechar ou atualizar, devolve a luz do jogo
 end
 
+---------------------------------------------------------------- ALIADOS E INIMIGOS
+
+-- De que lado está cada player. O Team do Roblox sozinho engana: muitos jogos põem todo mundo no
+-- mesmo time e guardam o lado em outro lugar. Aqui cada pista só vale se separa os players em dois
+-- lados ou mais. Sem pista nenhuma, é inimigo.
+do
+	-- Igual é aliado, diferente é inimigo. Nomes só com letras minúsculas, na ordem de confiança.
+	local DE_TIME = { "teamid", "teamname", "currentteam", "myteam", "team", "side", "faction", "equipe", "lado", "teamcolor" }
+	-- Só provam que é aliado: um time pode ter vários grupos
+	local DE_GRUPO = { "squadid", "squad", "partyid", "party", "esquadrao" }
+	local VAZIO = { [""] = true, ["nil"] = true, none = true, neutral = true, ffa = true, ["false"] = true, ["-1"] = true }
+	-- Times que não são um lado: espera, ou todo mundo junto numa partida de cada um por si
+	local ESPERA = { "lobby", "spect", "espect", "wait", "menu", "choos", "intermission", "dead" }
+	local JUNTOS = { playing = true, players = true, player = true, ingame = true, alive = true, game = true,
+		fighters = true, fighting = true, freeforall = true, ffa = true, jogando = true, jogadores = true, vivos = true }
+	local MARCAS = { "teammate", "friendlytag", "friendlyicon", "friendlymarker", "allytag", "allyicon", "allymarker", "aliado" }
+
+	local interessa = {}
+	for _, lista in ipairs({ DE_TIME, DE_GRUPO }) do
+		for _, nome in ipairs(lista) do
+			interessa[nome] = true
+		end
+	end
+
+	local jogo = tostring(game.GameId)
+	local errados = {} -- pistas que você corrigiu neste jogo
+	for pista in pairs(type(cfg.ladosErrados[jogo]) == "table" and cfg.ladosErrados[jogo] or {}) do
+		errados[pista] = true
+	end
+	local marcados = {} -- [player] = "aliado" ou "inimigo", escolhido por você nesta sessão
+	local atacou = {} -- [player] = true: já te causou dano
+	local dados, quantos, atualizarEm = {}, {}, 0
+	local comMarca = {} -- [player] = { corpo, em, tem }
+
+	-- "Playing", "Lobby" e parecidos não dizem de que lado o player está
+	local function ehLado(valor)
+		local nome = soLetras(valor)
+		if VAZIO[valor] or JUNTOS[nome] then
+			return false
+		end
+		for _, palavra in ipairs(ESPERA) do
+			if nome:find(palavra, 1, true) then
+				return false
+			end
+		end
+		return true
+	end
+
+	local function lerCampos(item, campos)
+		for nome, valor in pairs(item:GetAttributes()) do
+			nome = soLetras(nome)
+			if interessa[nome] then
+				campos[nome] = tostring(valor):lower()
+			end
+		end
+		for _, filho in ipairs(item:GetChildren()) do
+			local nome = filho:IsA("ValueBase") and soLetras(filho.Name)
+			if nome and interessa[nome] then
+				campos[nome] = tostring(filho.Value):lower()
+			end
+		end
+	end
+
+	local function atualizar()
+		if os.clock() < atualizarEm then
+			return
+		end
+		atualizarEm = os.clock() + 1
+		dados, quantos = {}, {}
+		local vistos = {}
+		for _, player in ipairs(Players:GetPlayers()) do
+			local campos = {}
+			lerCampos(player, campos)
+			if player.Character then
+				lerCampos(player.Character, campos)
+			end
+			campos.Team = not player.Neutral and player.Team and player.Team.Name:lower() or nil
+			for pista, valor in pairs(campos) do
+				if not ehLado(valor) then
+					campos[pista] = nil
+				else
+					vistos[pista] = vistos[pista] or {}
+					if not vistos[pista][valor] then
+						vistos[pista][valor] = true
+						quantos[pista] = (quantos[pista] or 0) + 1
+					end
+				end
+			end
+			dados[player] = campos
+		end
+		-- Muitos jogos deixam no Humanoid quem causou o último dano
+		local humanoide = jogador.Character and jogador.Character:FindFirstChildOfClass("Humanoid")
+		local autor = humanoide and humanoide:FindFirstChild("creator")
+		if autor and autor:IsA("ObjectValue") and autor.Value then
+			atacou[autor.Value] = true
+		end
+	end
+
+	-- O jogo pôs no corpo dele uma etiqueta de companheiro?
+	local function temMarca(player)
+		local corpo = player.Character
+		local guardado = comMarca[player]
+		if guardado and guardado.corpo == corpo and os.clock() < guardado.em then
+			return guardado.tem
+		end
+		guardado = { corpo = corpo, em = os.clock() + 1, tem = false }
+		comMarca[player] = guardado
+		for _, item in ipairs(corpo and corpo:GetDescendants() or {}) do
+			local nome = soLetras(item.Name)
+			for _, marca in ipairs(MARCAS) do
+				if nome:find(marca, 1, true)
+					and not ((item:IsA("BillboardGui") or item:IsA("Highlight")) and not item.Enabled) then
+					guardado.tem = true
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	-- Devolve o lado, a pista usada e uma explicação curta
+	local function ladoDe(player)
+		if marcados[player] then
+			return marcados[player], nil, "você marcou"
+		elseif cfg.ladosModo == 2 then
+			return "inimigo", nil, "todos"
+		elseif cfg.ladosModo == 3 then
+			local igual = player.Team ~= nil and player.Team == jogador.Team
+			return igual and "aliado" or "inimigo", nil, igual and "mesmo time" or "outro time"
+		end
+		atualizar()
+		if atacou[player] then
+			return "inimigo", nil, "te atacou"
+		elseif not errados.marca and temMarca(player) then
+			return "aliado", "marca", "etiqueta do jogo"
+		end
+		local meus, dele = dados[jogador] or {}, dados[player] or {}
+		for _, pista in ipairs(DE_TIME) do
+			if meus[pista] and dele[pista] and quantos[pista] >= 2 and not errados[pista] then
+				local igual = meus[pista] == dele[pista]
+				return igual and "aliado" or "inimigo", pista, igual and "mesmo time" or "outro time"
+			end
+		end
+		for _, pista in ipairs(DE_GRUPO) do
+			if meus[pista] and meus[pista] == dele[pista] and quantos[pista] >= 2 and not errados[pista] then
+				return "aliado", pista, "mesmo grupo"
+			end
+		end
+		if meus.Team and meus.Team == dele.Team and quantos.Team >= 2 and not errados.Team then
+			return "aliado", "Team", "mesmo time"
+		end
+		return "inimigo", nil, "sem time igual"
+	end
+
+	function lados.aliado(player)
+		return ladoDe(player) == "aliado"
+	end
+
+	function lados.texto()
+		local player = lados.ultimo
+		if not player or not player.Parent then
+			return "Ponha um player no círculo"
+		end
+		local lado, _, explicacao = ladoDe(player)
+		return player.DisplayName .. ": " .. lado .. " (" .. explicacao .. ")"
+	end
+
+	-- Toque no botão: ele está do lado errado. Se veio de uma pista, ela engana neste jogo e deixa de
+	-- valer para todos, também nas próximas vezes.
+	function lados.trocar()
+		local player = lados.ultimo
+		if not player or not player.Parent then
+			return
+		end
+		local lado, pista = ladoDe(player)
+		if lado == "inimigo" then
+			marcados[player] = "aliado"
+			return
+		end
+		marcados[player] = nil
+		if pista then
+			errados[pista] = true
+			local todos = {}
+			for nome, valor in pairs(cfg.ladosErrados) do
+				todos[nome] = valor
+			end
+			todos[jogo] = errados
+			cfg.ladosErrados = todos
+			aplicar()
+		end
+		if ladoDe(player) == "aliado" then
+			marcados[player] = "inimigo"
+		end
+	end
+
+	-- Trocar o modo limpa as correções deste jogo
+	function lados.recomecar()
+		marcados, atacou, errados = {}, {}, {}
+		local todos = {}
+		for nome, valor in pairs(cfg.ladosErrados) do
+			if nome ~= jogo then
+				todos[nome] = valor
+			end
+		end
+		cfg.ladosErrados = todos
+	end
+
+	table.insert(conexoes, Players.PlayerRemoving:Connect(function(player)
+		marcados[player], atacou[player], comMarca[player] = nil, nil, nil
+		if lados.ultimo == player then
+			lados.ultimo = nil
+		end
+	end))
+end
+
 ---------------------------------------------------------------- ATIRAR SOZINHO
 
 -- Clica no meio da tela quando um player ou NPC vivo entra no círculo (ou fica na mira), sem parede
@@ -5195,7 +5433,8 @@ end
 do
 	local GuiService = game:GetService("GuiService")
 	local ALCANCE = 2000 -- studs
-	local TIROS = 2 -- no modo "Só 2 tiros por alvo"
+	local TIROS = 2 -- no modo "2 tiros em vida cheia", todos no mesmo instante
+	local CHEIA = 0.995 -- a partir de 99,5% conta como 100%, por causa de arredondamento
 	local PERTO = 4 -- a arma de 1ª pessoa fica colada na câmera e não conta como parede
 	local APERTADO = 0.12 -- segundos segurando o clique; muito curto, alguns jogos não percebem
 	local raio = RaycastParams.new()
@@ -5205,40 +5444,150 @@ do
 	end)
 	entrada = certo and entrada or nil
 
-	-- Tiros já dados em cada alvo. Volta a valer com alvo novo (corpo novo) ou quando a vida dele,
-	-- depois de baixar, enche de novo. Sair do círculo e voltar não recomeça.
-	local fichas = {} -- [modelo] = { tiros, info, maior, perdeuVida, sumiuEm }
+	-- Modo de 2 tiros: só atira em quem está com 100% da vida, os dois juntos, e confere se acertou.
+	-- Acertou: para, até a vida dele encher de novo ou ele voltar com corpo novo. Errou: tenta de novo.
+	local fichas = {} -- [modelo] = { nome, tiroEm, esperaAte, vidaAntes, tag, acertou, baixou, sumiuEm }
+	local vidas = {} -- [modelo] = { info, maior }
+	local limparEm = 0
+	local recado, recadoAte = "", 0
 
-	local function atualizarFichas(agora)
-		for modelo, ficha in pairs(fichas) do
-			if not modelo:IsDescendantOf(workspace) then
-				ficha.sumiuEm = ficha.sumiuEm or agora
-				if agora - ficha.sumiuEm > 15 then
-					fichas[modelo] = nil
-				end
-			else
-				ficha.sumiuEm = nil
-				local humanoide = modelo:FindFirstChildOfClass("Humanoid")
-				ficha.info.humanoide = humanoide
-				local vida, maxima = vidaDoNpc(modelo, humanoide, ficha.info)
-				if vida then
-					ficha.maior = math.max(ficha.maior, vida)
-					if vida < (maxima and maxima > 0 and maxima or ficha.maior) - 0.01 then
-						ficha.perdeuVida = true
-					elseif ficha.perdeuVida then
-						fichas[modelo] = nil
+	-- Vida e vida máxima, também em jogo com vida própria. nil quando o jogo não mostra.
+	local function lerVida(modelo)
+		local guardado = vidas[modelo] or { info = {}, maior = 0 }
+		vidas[modelo] = guardado
+		local humanoide = modelo:FindFirstChildOfClass("Humanoid")
+		guardado.info.humanoide = humanoide
+		local vida, maxima = vidaDoNpc(modelo, humanoide, guardado.info)
+		if not vida then
+			return nil, nil
+		end
+		guardado.maior = math.max(guardado.maior, vida)
+		return vida, maxima and maxima > 0 and maxima or guardado.maior
+	end
+
+	-- Outros sinais de acerto: a marca de acerto do jogo (imagem ou som) e a etiqueta de autor do dano
+	local marcas, marcasEm, acesas = {}, 0, {}
+	local acertoEm = 0
+	local esperando = false
+
+	local function ehMarca(item)
+		local nome = soLetras(item.Name)
+		return (nome:find("hitmark", 1, true) or nome:find("hitsound", 1, true)) ~= nil
+			and (item:IsA("GuiObject") or item:IsA("Sound"))
+	end
+
+	local function estaAcesa(marca)
+		if marca:IsA("Sound") then
+			return marca.Playing
+		end
+		return marca.Visible and not (marca:IsA("ImageLabel") and marca.ImageTransparency >= 0.9)
+	end
+
+	local function olharMarcas(agora)
+		for _, marca in ipairs(marcas) do
+			local acesa = estaAcesa(marca)
+			if acesa and not acesas[marca] then
+				acertoEm = agora
+			end
+			acesas[marca] = acesa
+		end
+	end
+
+	local function prepararMarcas(agora)
+		if agora >= marcasEm then
+			marcasEm, marcas, acesas = agora + 5, {}, {}
+			for _, lugar in ipairs({ playerGui, game:GetService("SoundService"), workspace.CurrentCamera }) do
+				for _, item in ipairs(lugar:GetDescendants()) do
+					if ehMarca(item) then
+						table.insert(marcas, item)
 					end
+				end
+			end
+		end
+		for _, marca in ipairs(marcas) do
+			acesas[marca] = estaAcesa(marca) -- como estava antes do tiro
+		end
+	end
+	table.insert(conexoes, playerGui.DescendantAdded:Connect(function(item)
+		if esperando and ehMarca(item) then
+			acertoEm = os.clock() -- alguns jogos criam a marca na hora
+		end
+	end))
+
+	local function etiqueta(modelo)
+		local humanoide = modelo:FindFirstChildOfClass("Humanoid")
+		local autor = humanoide and humanoide:FindFirstChild("creator")
+		return autor and autor:IsA("ObjectValue") and autor.Value == jogador and autor or nil
+	end
+
+	-- Tempo para o dano aparecer aqui, conforme a internet
+	local function tempoDeResposta()
+		local certoPing, ping = pcall(function()
+			return jogador:GetNetworkPing()
+		end)
+		return math.max(0.4, math.min(1.2, 0.35 + 2 * (certoPing and tonumber(ping) or 0.1)))
+	end
+
+	local function conferir(agora)
+		olharMarcas(agora)
+		esperando = false
+		for modelo, ficha in pairs(fichas) do
+			local noMapa = modelo:IsDescendantOf(workspace)
+			local vida, maxima = lerVida(modelo)
+			if ficha.esperaAte then
+				local tag = etiqueta(modelo)
+				if vida and ficha.vidaAntes and vida < ficha.vidaAntes - 0.01
+					or acertoEm > ficha.tiroEm or tag and tag ~= ficha.tag then
+					ficha.esperaAte, ficha.acertou = nil, true
+					recado = "acertou " .. ficha.nome
+						.. (vida and vida < maxima * CHEIA
+							and string.format(" (%d%% da vida)", math.floor(100 * vida / maxima)) or "")
+					recadoAte = agora + 1.5
+				elseif agora >= ficha.esperaAte then
+					ficha.esperaAte = nil
+					recado, recadoAte = "errou " .. ficha.nome .. ", tentando de novo", agora + 1.5
+				else
+					esperando = true
+				end
+			end
+			if ficha.acertou and vida then
+				if vida < maxima * CHEIA then
+					ficha.baixou = true
+				elseif ficha.baixou then
+					fichas[modelo] = nil -- 100% de novo
+				end
+			end
+			ficha.sumiuEm = not noMapa and (ficha.sumiuEm or agora) or nil
+			if ficha.sumiuEm and agora - ficha.sumiuEm > 15 then
+				fichas[modelo] = nil
+			end
+		end
+		if agora >= limparEm then
+			limparEm = agora + 5
+			for modelo in pairs(vidas) do
+				if not modelo:IsDescendantOf(workspace) and not fichas[modelo] then
+					vidas[modelo] = nil
 				end
 			end
 		end
 	end
 
-	local function jaLevou(modelo)
-		return cfg.atirarDuplo and fichas[modelo] ~= nil and fichas[modelo].tiros >= TIROS
-	end
-
-	local function mesmoTime(player)
-		return not cfg.atirarTime and player.Team ~= nil and player.Team == jogador.Team
+	-- Por que este alvo não pode levar tiro agora, ou nil se pode
+	local function bloqueio(nome, modelo)
+		if not cfg.atirarDuplo then
+			return nil
+		end
+		local ficha = fichas[modelo]
+		if ficha and ficha.esperaAte then
+			return "vendo se acertou " .. nome
+		end
+		local vida, maxima = lerVida(modelo)
+		if vida and vida < maxima * CHEIA then
+			return string.format("%s está com %d%% da vida", nome, math.floor(100 * vida / maxima))
+		elseif ficha and ficha.acertou then
+			return nome .. " já foi acertado"
+		end
+		return nil
 	end
 
 	-- Bala costuma passar por parte quase invisível ou sem colisão (efeito, folha, área do mapa)
@@ -5267,14 +5616,17 @@ do
 				modelo = modeloAcima(modelo.Parent)
 			end
 			if player then
-				if mesmoTime(player) then
-					return nil, player.DisplayName .. " é do seu time"
+				lados.ultimo = player
+				if lados.aliado(player) then
+					return nil, player.DisplayName .. " é aliado"
 				elseif travado and travado.player ~= player then
 					return nil, "esperando o alvo travado"
 				elseif not alvos.partes(player) then
 					return nil, player.DisplayName .. " está morto"
-				elseif jaLevou(player.Character) then
-					return nil, player.DisplayName .. " já levou " .. TIROS
+				end
+				local porque = bloqueio(player.DisplayName, player.Character)
+				if porque then
+					return nil, porque
 				end
 				return { nome = player.DisplayName, modelo = player.Character }
 			end
@@ -5286,8 +5638,10 @@ do
 							return nil, npc.nome .. " não vale como alvo"
 						elseif travado and travado.modelo ~= npc.personagem then
 							return nil, "esperando o alvo travado"
-						elseif jaLevou(npc.personagem) then
-							return nil, npc.nome .. " já levou " .. TIROS
+						end
+						local porque = bloqueio(npc.nome, npc.personagem)
+						if porque then
+							return nil, porque
 						end
 						return { nome = npc.nome, modelo = npc.personagem }
 					end
@@ -5336,8 +5690,10 @@ do
 			local longe = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
 			if longe >= menor or (raiz.Position - olho).Magnitude > ALCANCE then
 				return
-			elseif jaLevou(modelo) then
-				motivo = nome .. " já levou " .. TIROS
+			end
+			local porque = bloqueio(nome, modelo)
+			if porque then
+				motivo = porque
 				return
 			end
 			local frente = not cfg.atirarParede and naFrente(camera, modelo, raiz)
@@ -5348,12 +5704,18 @@ do
 			end
 		end
 
+		local maisPertoDoCentro = math.huge
 		for _, outro in ipairs(Players:GetPlayers()) do
 			local corpoDele = outro ~= jogador and (not travado or travado.player == outro) and outro.Character
 			local raizDele = corpoDele and (corpoDele:FindFirstChild("HumanoidRootPart") or corpoDele.PrimaryPart)
 			if raizDele and corpoNoCirculo(camera, raizDele, centroX, centroY, tamanho) then
-				if mesmoTime(outro) then
-					motivo = outro.DisplayName .. " é do seu time"
+				local ponto = camera:WorldToViewportPoint(raizDele.Position)
+				local longe = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
+				if longe < maisPertoDoCentro then
+					maisPertoDoCentro, lados.ultimo = longe, outro
+				end
+				if lados.aliado(outro) then
+					motivo = outro.DisplayName .. " é aliado"
 				elseif not alvos.partes(outro) then
 					motivo = outro.DisplayName .. " está morto"
 				else
@@ -5402,12 +5764,17 @@ do
 	local atual, motivo, proximaBusca = nil, "", 0
 	local falhou = false
 
-	-- Clique no meio da tela, segurado como um dedo de verdade
+	-- Clique no meio da tela. O último fica segurado como um dedo de verdade; os de antes saem juntos.
 	local function clicar(camera, agora)
 		soltarTiro()
 		local x, y = camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2
 		falhou = not pcall(function()
-			entrada:SendMouseButtonEvent(x, y, 0, true, game, 0)
+			for i = 1, cfg.atirarDuplo and TIROS or 1 do
+				if i > 1 then
+					entrada:SendMouseButtonEvent(x, y, 0, false, game, 0)
+				end
+				entrada:SendMouseButtonEvent(x, y, 0, true, game, 0)
+			end
 		end)
 		if not falhou then
 			apertado = { x = x, y = y }
@@ -5430,7 +5797,9 @@ do
 
 		if agora >= proximaBusca then
 			proximaBusca = agora + 0.05
-			atualizarFichas(agora)
+			if cfg.atirarDuplo then
+				conferir(agora)
+			end
 			atual, motivo = nil, ""
 			if cfg.atirar then
 				atual, motivo = alvoNaMira(camera)
@@ -5440,16 +5809,24 @@ do
 			end
 		end
 		if not atual then
-			return motivo
+			return agora < recadoAte and recado or motivo
 		end
 
 		local nome = atual.nome
-		if agora >= proximo and not apertado and clicar(camera, agora) and cfg.atirarDuplo then
-			local ficha = fichas[atual.modelo] or { tiros = 0, info = {}, maior = 0 }
-			fichas[atual.modelo] = ficha
-			ficha.tiros = ficha.tiros + 1
-			if ficha.tiros >= TIROS then
-				atual, motivo, proximaBusca = nil, nome .. " já levou " .. TIROS, 0 -- já procura outro
+		if agora >= proximo and not apertado then
+			if cfg.atirarDuplo then
+				prepararMarcas(agora)
+			end
+			if clicar(camera, agora) and cfg.atirarDuplo then
+				fichas[atual.modelo] = {
+					nome = nome,
+					tiroEm = agora,
+					esperaAte = agora + tempoDeResposta(),
+					vidaAntes = lerVida(atual.modelo),
+					tag = etiqueta(atual.modelo),
+				}
+				esperando = true
+				atual, motivo, proximaBusca = nil, "vendo se acertou " .. nome, 0 -- já procura outro
 			end
 		end
 		return falhou and "o executor não deixa clicar" or "atirando em " .. nome
@@ -5474,7 +5851,7 @@ do
 			tiro.estado = atualizarTiro(agora)
 		end
 		if next(fichas) and not (tiro.ligado() and cfg.atirarDuplo) then
-			fichas = {} -- desligar e ligar recomeça a contagem
+			fichas, vidas, recadoAte = {}, {}, 0 -- desligar e ligar recomeça
 		end
 	end))
 	table.insert(conexoes, { Disconnect = soltarTiro }) -- não deixa o clique apertado ao fechar
@@ -5521,6 +5898,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 		if abaAberta(abaInicio) then
 			statusCamera.Text = "Olhar: " .. estado
 			tiro.status.Text = "Tiro: " .. tiro.estado
+			lados.botao.Text = lados.texto()
 			antiFling.status.Text = "Protegido. Arremessos barrados: " .. antiFling.barrados
 		end
 	end

@@ -150,7 +150,15 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 4.1, 31/12/2026. O usuário relatou que a v4.0 não atirava; não disse o jogo nem a linha de status. Causa não confirmada. Mudanças, para eliminar as hipóteses e descobrir qual é:
+- Versão atual: 4.2, 31/12/2026. O usuário disse que o tiro não saía porque o inimigo era tratado como aliado (jogo não informado) e pediu: sistema melhor de aliados e inimigos; 2 tiros só com 100% da vida, os dois juntos, conferindo se acertou.
+  - Tabela `lados`, bloco `ALIADOS E INIMIGOS`. Usar `lados.aliado(player)`, nunca `player.Team` direto. Pistas: quem causou dano ao usuário (`creator`) é inimigo; etiqueta de companheiro no corpo; atributos e valores de time (`TeamID`, `Team`, `Side` etc.) no Player e no corpo; grupo (`Squad`, `Party`) só prova aliado; por último o Team do Roblox. Cada pista só vale se houver dois lados ou mais entre os players; `Playing`, `Lobby`, espectador e parecidos não são lado. Sem pista, é inimigo.
+  - Botão `Inimigos:` (`ladosModo`): automático, todos, só outro time. O botão com o nome do player do círculo mostra o lado e o motivo; tocar corrige. Se veio de uma pista, ela deixa de valer naquele jogo (`ladosErrados[GameId]`). Trocar o modo limpa as correções.
+  - A trava em player prefere inimigo e só pega aliado se não houver inimigo no círculo. `Ignorar meu time` do ESP usa o mesmo sistema. Removida a opção `atirarTime` da v4.1.
+  - Regra do usuário para `atirarDuplo`, que substitui a da v4.0: só atira em quem está com 100% da vida (99,5% por arredondamento); manda os 2 cliques no mesmo quadro; confere por 0,4 a 1,2 s conforme o ping. Acertou: para até a vida encher de novo ou corpo novo. Errou: tenta de novo.
+  - Sinais de acerto: vida baixou (`vidaDoNpc`, inclui vida própria do jogo), marca de acerto em imagem ou som (`hitmark`, `hitsound`) e `creator` no Humanoid do alvo. Dano de outra pessoa no mesmo instante também conta como acerto.
+  - Limite: se a arma tem tempo de recarga entre tiros, o jogo pode contar só um dos 2 cliques. Não contornar isso.
+  - Testes no simulador passaram para 14 situações de time, correção, 2 tiros juntos, errar, ferido, renascer, vida própria e os três sinais extras; os anteriores passaram de novo. Compilada nos Luau 0.600 a 0.720 e no atual. Falta testar no Delta.
+- v4.1, 31/12/2026. O usuário relatou que a v4.0 não atirava; não disse o jogo nem a linha de status. Causa não confirmada. Mudanças, para eliminar as hipóteses e descobrir qual é:
   - Clique segurado por 0,12 s (antes 0,06), mais perto do script separado, em que o clique funcionou.
   - Parede: até 25 partes atravessadas (antes 6); passa por parte com transparência a partir de 0,5 ou sem colisão; basta ver a cabeça ou o tronco.
   - Opções novas, desligadas: `atirarTime` (atira no próprio time) e `atirarParede` (ignora parede).
