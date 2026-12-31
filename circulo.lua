@@ -1,5 +1,5 @@
--- CÍRCULO HUD v4.4
-local VERSAO = "4.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v4.5
+local VERSAO = "4.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -779,7 +779,8 @@ local function atualizarScript()
 		local codigo = baixarUltima()
 		local versao = lerVersao(codigo)
 		if not maisNova(versao, VERSAO) then
-			return "Você já está na última versão"
+			-- a sua pode ser mais nova que a publicada, quando veio de um link de teste
+			return maisNova(VERSAO, versao) and "No GitHub ainda é a v" .. versao or "Já é a última (v" .. versao .. ")"
 		end
 		local rodar, erro = loadstring(codigo)
 		assert(rodar, erro or "o script novo tem erro")

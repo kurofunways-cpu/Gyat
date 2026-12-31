@@ -150,7 +150,11 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 4.4, 31/12/2026. Dois relatos do usuário: a trava continuava no alvo quando ele próprio morria; e, em um jogo com item que transforma em zumbi (nome não informado), a câmera às vezes dá um giro de 360, causado pelo jogo e não pelo script. Os dois foram reproduzidos no simulador.
+- Versão atual: 4.5, 31/12/2026. O usuário relatou que o botão de atualizar não atualizava. Causa: da v3.1 à v4.4 tudo foi publicado só na branch de teste `circulo-v3.1`, e o botão procura na `main`, que estava na 3.0. As versões 3.1 a 4.5 foram levadas para a `main` por avanço direto, sem forçar.
+  - Regra: cada versão nova, depois de testada, vai para a `main`; sem isso o botão não acha nada. Manter `circulo-v3.1` no mesmo commit, porque o link que o usuário usa aponta para ela.
+  - O botão agora diz `Já é a última (vX)` ou `No GitHub ainda é a vX`, quando a versão aberta é mais nova que a publicada.
+  - Teste no simulador: atualização completa de 3.0, 4.3 e 4.4 para 4.5, com e sem a API do GitHub; fecha o HUD antigo e mantém as configurações.
+- v4.4, 31/12/2026. Dois relatos do usuário: a trava continuava no alvo quando ele próprio morria; e, em um jogo com item que transforma em zumbi (nome não informado), a câmera às vezes dá um giro de 360, causado pelo jogo e não pelo script. Os dois foram reproduzidos no simulador.
   - `alvos.euMorri()` diz se o usuário morreu: vida zero, sem corpo por 0,5 s, corpo que perdeu o Humanoid, vida ou aviso do próprio jogo (`alvos.morreu`), Ragdoll ou FallingDown por 1,5 s, ou `CameraSubject` em outro player. Usado na trava, no tiro e na seta. Aviso de morte com a vida cheia deixa de valer se ele andar mais de 4 studs, porque alguns jogos usam o mesmo aviso para quem virou zumbi. Antes, só a vida zero soltava.
   - Transformação: corpo novo a até 15 studs, com o anterior vivo. A trava continua (`alvos.trocaDeCorpo`). Corpo novo longe ou depois da morte é renascimento: solta.
   - Giro da câmera: por 1,5 s depois de trocar de corpo, de Humanoid, de `CameraSubject` ou de 4 ou mais partes, `alvos.antesDaCamera` mantém a direção do quadro anterior. O usuário continua podendo girar (até 15 graus por quadro). Não mexe em câmera Scriptable, para não estragar cena do jogo, nem depois de uma morte.
