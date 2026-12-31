@@ -150,7 +150,12 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 4.5, 31/12/2026. O usuário relatou que o botão de atualizar não atualizava. Causa: da v3.1 à v4.4 tudo foi publicado só na branch de teste `circulo-v3.1`, e o botão procura na `main`, que estava na 3.0. As versões 3.1 a 4.5 foram levadas para a `main` por avanço direto, sem forçar.
+- Versão atual: 4.6, 01/01/2027. O usuário relatou que, no jogo do item que transforma em zumbi (nome não informado), às vezes a câmera sai da 1ª pessoa quando ele morre. Opção `Manter 1ª pessoa` (aba Extra, seção VISÃO, padrão desligada), salva por `GameId` em `cfg.primeiras`. Não é uma terceira visão: a regra da v2.4 sobre a opção Visão continua.
+  - `pessoa.manterPrimeira` aprende se ele joga em 1ª pessoa (câmera a até 2 studs da cabeça por 1 s, vivo). Com o corpo morto e por 6 s depois do corpo novo, se a câmera sair, põe `CameraMode.LockFirstPerson`; quando volta, devolve o modo do jogo, ou deixa travado se já era assim antes da morte.
+  - Não mexe: câmera Scriptable (a janela de 6 s espera a cena acabar), assistindo outro player, `CameraMinZoomDistance` acima de 1,5, 3ª pessoa do HUD ligada, nem depois de pinça ou roda do mouse.
+  - Enquanto a câmera volta, a trava espera (`pessoa.voltando`), para não prender em 3ª.
+  - Testes no simulador: 15 situações passaram (na v4.5 a câmera continuava em 3ª); os anteriores passaram de novo. Compilada nos Luau 0.600 a 0.720 e no atual. Falta testar no Delta. Se o jogo tiver braços de 1ª pessoa próprios, eles podem não voltar junto.
+- v4.5, 31/12/2026. O usuário relatou que o botão de atualizar não atualizava. Causa: da v3.1 à v4.4 tudo foi publicado só na branch de teste `circulo-v3.1`, e o botão procura na `main`, que estava na 3.0. As versões 3.1 a 4.5 foram levadas para a `main` por avanço direto, sem forçar.
   - Regra: cada versão nova, depois de testada, vai para a `main`; sem isso o botão não acha nada. Manter `circulo-v3.1` no mesmo commit, porque o link que o usuário usa aponta para ela.
   - O botão agora diz `Já é a última (vX)` ou `No GitHub ainda é a vX`, quando a versão aberta é mais nova que a publicada.
   - Teste no simulador: atualização completa de 3.0, 4.3 e 4.4 para 4.5, com e sem a API do GitHub; fecha o HUD antigo e mantém as configurações.

@@ -1,5 +1,5 @@
--- CÍRCULO HUD v4.5
-local VERSAO = "4.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v4.6
+local VERSAO = "4.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -40,6 +40,7 @@ local PADRAO = {
 	modoLeve = false,           -- aba Extra
 	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
 	visoes = {},                -- aba Extra: [jogo] = "terceira"; sem nada = visão do jogo
+	primeiras = {},             -- aba Extra: [jogo] = true: volta para a 1ª pessoa se o jogo sair dela na morte
 	visaoDistancia = 12,        -- aba Extra: distância da câmera em 3ª pessoa, em studs
 	ombro = true,               -- aba Extra: câmera no ombro em 3ª pessoa
 	ombroLado = 2.5,            -- positivo = ombro direito, negativo = esquerdo
@@ -964,7 +965,7 @@ do
 		end
 	end
 
-	adicionarSecao(abaExtra, "VISÃO (3ª PESSOA)", true)
+	adicionarSecao(abaExtra, "VISÃO (1ª E 3ª PESSOA)", true)
 	local botao
 	local function mostrarNome()
 		botao.Text = "Visão: " .. (pessoa.modo and "3ª pessoa" or "normal do jogo")
@@ -988,6 +989,17 @@ do
 			pessoa.empurrarAte = os.clock() + 0.5
 		end,
 	})
+	-- Vale só para este jogo, porque em outros a 3ª pessoa depois da morte é de propósito
+	local manter
+	local function mostrarManter()
+		manter.Text = "Manter 1ª pessoa: " .. (cfg.primeiras[jogo] and "ON" or "OFF")
+	end
+	manter = adicionarBotao(abaExtra, "", function()
+		cfg.primeiras[jogo] = not cfg.primeiras[jogo] or nil
+		salvarEm = os.clock() + 1
+		mostrarManter()
+	end)
+	mostrarManter()
 	adicionarOpcao(abaExtra, "Câmera no ombro (só em 3ª pessoa)", "ombro", 40)
 	soCom("ombro", abaExtra, adicionarSlider(abaExtra, "Lado do ombro", "ombroLado", -5, 5, 0.5, "m"))
 	soCom("ombro", abaExtra, adicionarSlider(abaExtra, "Altura da câmera", "ombroAltura", -1, 5, 0.5, "m"))
@@ -3345,8 +3357,8 @@ local function aindaSegue()
 		local estado = alvos.trocaDeCorpo()
 		if estado == "esperando" then
 			return true -- o corpo sumiu agora há pouco: pode ser uma transformação
-		elseif estado ~= "transformou" then
-			return false -- você renasceu
+		elseif estado ~= "transformou" or pessoa.saiuDaPrimeira() then
+			return false -- você renasceu, ou o jogo tirou a câmera da 1ª pessoa: não prender nela
 		end
 		seguindo.visao = assumirCamera(workspace.CurrentCamera) -- mesmo lugar, corpo novo: continua
 	end
@@ -4366,6 +4378,134 @@ do
 	end
 end
 
+-- Manter 1ª pessoa: alguns jogos em 1ª pessoa às vezes deixam a câmera em 3ª quando você morre ou se
+-- transforma. Lembra como você estava jogando e, se a câmera sair, usa o CameraMode do Roblox para
+-- voltar. Não mexe em cena do jogo, em câmera assistindo outro player, nem se o jogo exigir 3ª pessoa.
+do
+	local JANELA = 6 -- segundos vigiando depois do corpo novo
+	local TRAVADA = Enum.CameraMode.LockFirstPerson
+	local jogo = tostring(game.GameId)
+	local estava, mudouDesde = false, nil -- você jogava em 1ª pessoa?
+	local modoVivo = nil -- CameraMode enquanto você jogava em 1ª pessoa
+	local corpoDaVez, novoEm = nil, -100
+	local foraDesde, dentroDesde, desistiu = nil, nil, false
+	local doJogo = nil -- CameraMode que o jogo queria, enquanto o script segura a 1ª pessoa
+	local deixado = nil -- idem, quando a 1ª pessoa já era travada pelo jogo e ficou assim
+
+	local function longeDaCabeca(camera)
+		local corpo = jogador.Character
+		local cabeca = corpo and (corpo:FindFirstChild("Head") or corpo:FindFirstChild("HumanoidRootPart"))
+		return cabeca and (camera.CFrame.Position - cabeca.Position).Magnitude > 2, cabeca
+	end
+
+	local function soltarModo()
+		if doJogo then
+			if jogador.CameraMode == TRAVADA then
+				jogador.CameraMode = doJogo
+			end
+			doJogo = nil
+		end
+		foraDesde, dentroDesde = nil, nil
+		pessoa.voltando = false
+	end
+
+	-- Você jogava em 1ª pessoa e a câmera está longe da cabeça?
+	function pessoa.saiuDaPrimeira()
+		return estava and longeDaCabeca(workspace.CurrentCamera) == true
+	end
+
+	-- A cada quadro
+	function pessoa.manterPrimeira(camera)
+		local agora = os.clock()
+		local corpo = jogador.Character
+		local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+		local vivo = humanoide ~= nil and humanoide.Health > 0
+		local longe, cabeca = longeDaCabeca(camera)
+		if corpo ~= corpoDaVez then
+			novoEm = corpoDaVez and agora or -100 -- ao abrir o script, já começa aprendendo
+			corpoDaVez, desistiu = corpo or corpoDaVez, false
+		end
+
+		local ligada = cfg.primeiras[jogo] and not pessoa.modo
+		if not ligada and deixado then
+			if jogador.CameraMode == TRAVADA then
+				jogador.CameraMode = deixado -- desligou a opção: volta ao que o jogo tinha posto
+			end
+			deixado = nil
+		end
+		if not cabeca then
+			return
+		end
+		local sujeito = camera.CameraSubject
+		local deOutro = sujeito and not sujeito:IsDescendantOf(corpo)
+		local cena = camera.CameraType == Enum.CameraType.Scriptable
+		if (deOutro or cena) and (not vivo or agora - novoEm < JANELA) then
+			novoEm = vivo and agora or novoEm -- a janela só começa quando a câmera volta para você
+		end
+
+		if vivo and agora - novoEm >= JANELA and not doJogo then
+			-- jogo normal: aprende como você está jogando (1 segundo do mesmo jeito)
+			if longe == not estava then
+				mudouDesde = nil
+			else
+				mudouDesde = mudouDesde or agora
+				if agora - mudouDesde > 1 then
+					estava, mudouDesde = not longe, nil
+				end
+			end
+			if estava then
+				modoVivo = jogador.CameraMode
+			end
+			return
+		end
+
+		if not ligada or not estava or desistiu or deOutro or cena or jogador.CameraMinZoomDistance > 1.5 then
+			soltarModo()
+			return
+		end
+		local dedos = 0
+		for _ in pairs(toquesCamera) do
+			dedos = dedos + 1
+		end
+		if dedos >= 2 and vivo then
+			desistiu = true -- pinça: você quer mudar o zoom
+			soltarModo()
+			return
+		end
+
+		if longe and vivo and agora - novoEm >= JANELA then
+			soltarModo() -- não adiantou neste jogo
+			return
+		elseif longe then
+			dentroDesde = nil
+			foraDesde = foraDesde or agora
+			if agora - foraDesde > 0.1 and jogador.CameraMode ~= TRAVADA then
+				doJogo = jogador.CameraMode -- guarda sempre o último que o jogo pôs
+				jogador.CameraMode = TRAVADA
+			end
+			pessoa.voltando = agora - foraDesde < 1.5 -- se não conseguir, não segura a trava para sempre
+		else
+			foraDesde = nil
+			dentroDesde = dentroDesde or agora
+			pessoa.voltando = false
+			if doJogo and vivo and agora - novoEm > 1 and agora - dentroDesde > 0.5 then
+				if modoVivo == TRAVADA then
+					doJogo, deixado = nil, doJogo -- antes de morrer já era travada: fica como estava
+				else
+					soltarModo()
+				end
+			end
+		end
+	end
+
+	table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseWheel and doJogo then
+			desistiu = true
+		end
+	end))
+	table.insert(conexoes, { Disconnect = soltarModo }) -- ao fechar ou atualizar, devolve o do jogo
+end
+
 -- "Olhar para o player": usa a mesma trava dos NPCs. Devolve o texto de status, ou nil e o motivo.
 function alvos.travar(camera, origem)
 	local motivo = nil
@@ -4432,6 +4572,9 @@ local function atualizarAlvoDaCamera()
 	local minhaRaiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
 	local origem = minhaRaiz and minhaRaiz.Position or camera.CFrame.Position
 	local morto, porque = alvos.euMorri()
+	if not morto and pessoa.voltando then
+		morto, porque = true, "voltando para a 1ª pessoa" -- travar agora prenderia a câmera em 3ª
+	end
 	if morto then
 		pararDeSeguir() -- morto, a câmera precisa voltar para o jogo
 		return porque
@@ -4525,6 +4668,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	if not camera then
 		return
 	end
+	pessoa.manterPrimeira(camera)
 	alvos.antesDaCamera(camera)
 	pessoa.atualizarMira(camera, dt)
 	conduzirCamera(camera, dt)
