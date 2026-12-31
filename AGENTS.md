@@ -150,7 +150,14 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 4.0, 31/12/2026. O usuário testou os jeitos de atirar num script separado e só o clique funcionou; pediu para usar só ele, atirar quando o inimigo entra no círculo e um modo de 2 tiros. Bloco `ATIRAR SOZINHO` refeito:
+- Versão atual: 4.1, 31/12/2026. O usuário relatou que a v4.0 não atirava; não disse o jogo nem a linha de status. Causa não confirmada. Mudanças, para eliminar as hipóteses e descobrir qual é:
+  - Clique segurado por 0,12 s (antes 0,06), mais perto do script separado, em que o clique funcionou.
+  - Parede: até 25 partes atravessadas (antes 6); passa por parte com transparência a partir de 0,5 ou sem colisão; basta ver a cabeça ou o tronco.
+  - Opções novas, desligadas: `atirarTime` (atira no próprio time) e `atirarParede` (ignora parede).
+  - A linha `Tiro:` diz o motivo exato: mesmo time, nome do que está na frente, morto, lista negra, conferindo.
+  - Botão `Testar: dar 1 tiro agora`: clica sem olhar regra nenhuma. Se ele não atirar, o problema é o clique; se atirar, é o reconhecimento do alvo. Pedir esse resultado e a linha `Tiro:` antes de mexer de novo.
+  - Testes no simulador das regras novas e dos anteriores passaram. Compilada nos Luau 0.600 a 0.720 e no atual.
+- v4.0, 31/12/2026. O usuário testou os jeitos de atirar num script separado e só o clique funcionou; pediu para usar só ele, atirar quando o inimigo entra no círculo e um modo de 2 tiros. Bloco `ATIRAR SOZINHO` refeito:
   - Só clique no meio da tela (VirtualInputManager). Removidos `Tool:Activate`, toque simulado, `tiroJeito`, `tiroX` e `tiroY`.
   - `atirarCirculo` (padrão desligada): atira quando o alvo está no círculo, sem parede na frente (`alvoNoCirculo`). `atirar` continua sendo só no meio da tela. As duas podem ficar ligadas. Mantidos: mesmo time, lista negra, só o alvo travado, pausas.
   - `atirarDuplo` (padrão desligada): 2 tiros por alvo, contados em `fichas[modelo]`. Regra do usuário: só recomeça com inimigo novo ou quando a vida dele enche de novo. Sair do círculo e voltar não recomeça. A vida precisa ter baixado antes; usa `vidaDoNpc`, então vale para vida própria do jogo. Conta cliques, não acertos.
