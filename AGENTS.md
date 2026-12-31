@@ -150,7 +150,12 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 3.9, 30/12/2026. O usuário pediu que atire quando o alvo chega na mira. Opção `atirar` (aba Início, seção ATIRAR SOZINHO QUANDO, padrão desligada), tabela `tiro`, bloco `ATIRAR SOZINHO`:
+- Versão atual: 4.0, 31/12/2026. O usuário testou os jeitos de atirar num script separado e só o clique funcionou; pediu para usar só ele, atirar quando o inimigo entra no círculo e um modo de 2 tiros. Bloco `ATIRAR SOZINHO` refeito:
+  - Só clique no meio da tela (VirtualInputManager). Removidos `Tool:Activate`, toque simulado, `tiroJeito`, `tiroX` e `tiroY`.
+  - `atirarCirculo` (padrão desligada): atira quando o alvo está no círculo, sem parede na frente (`alvoNoCirculo`). `atirar` continua sendo só no meio da tela. As duas podem ficar ligadas. Mantidos: mesmo time, lista negra, só o alvo travado, pausas.
+  - `atirarDuplo` (padrão desligada): 2 tiros por alvo, contados em `fichas[modelo]`. Regra do usuário: só recomeça com inimigo novo ou quando a vida dele enche de novo. Sair do círculo e voltar não recomeça. A vida precisa ter baixado antes; usa `vidaDoNpc`, então vale para vida própria do jogo. Conta cliques, não acertos.
+  - Testes no simulador: círculo, mira, parede, time, morto, 2 tiros com todas as regras acima, vida própria, travado, NPC, executor sem permissão e fechar; os anteriores passaram de novo. Compilada nos Luau 0.600 a 0.720 e no atual. Falta testar no Delta.
+- v3.9, 30/12/2026. O usuário pediu que atire quando o alvo chega na mira. Opção `atirar` (aba Início, seção ATIRAR SOZINHO QUANDO, padrão desligada), tabela `tiro`, bloco `ATIRAR SOZINHO`:
   - A mira é o meio da tela. Raio de 2000 studs a partir da câmera: vale player ou NPC vivo (`atirarNpc`, padrão ligada), sem parede na frente. Atravessa parte invisível e o que está a menos de 4 studs da câmera (arma de 1ª pessoa). Não atira em quem é do mesmo time nem em NPC da lista negra. Com a trava ligada, só no alvo travado.
   - `tiroJeito`: 1 `Tool:Activate`; 2 toque simulado no botão de tiro do jogo, que o usuário marca tocando nele (`tiroX` e `tiroY`, fração da tela); 3 clique no meio da tela. Os jeitos 2 e 3 usam VirtualInputManager e dependem do executor. O toque simulado se corrige sozinho se cair fora do lugar (`ajuste`).
   - `tiroIntervalo`: 50 a 1000 ms, padrão 150. Pausa com o menu do Roblox aberto, digitando, morto ou se o menu do HUD estiver em cima do ponto. Solta o botão ao desligar ou fechar.
