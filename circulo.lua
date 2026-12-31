@@ -1,5 +1,5 @@
--- CÍRCULO HUD v4.3
-local VERSAO = "4.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v4.4
+local VERSAO = "4.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1043,6 +1043,7 @@ alvos = {
 	travado = nil, -- a parte da câmera coloca aqui a função que devolve { nome, raiz } da trava
 	travar = nil, -- idem: trava a câmera no player do círculo
 	morreu = nil, -- idem: diz se o player está morto, mesmo com a vida do Roblox cheia
+	euMorri = nil, -- idem: diz se você está morto, e o texto para o status
 }
 
 function alvos.partes(player)
@@ -3304,12 +3305,49 @@ local function alcanceDaTrava()
 	return cfg.cameraSemLimite and math.huge or cfg.espAlcance
 end
 
+-- Guarda onde a câmera está em relação a você (zoom e ombro)
+local function assumirCamera(camera)
+	local atual = camera.CFrame
+	local visao = {
+		giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil, fator = pessoa.fator,
+		cabeca = nil, -- da raiz do NPC até a cabeça, sem o balanço da animação
+		ponto = nil, -- último lugar da cabeça no mapa
+		tempo = 0, -- segundos desde que travou
+		firme = false, -- true depois que a mira chegou na cabeça: daí em diante não atrasa mais
+		final = nil, -- última posição e direção que o script colocou
+	}
+
+	local corpo = jogador.Character
+	local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+	if raiz then
+		local foco = camera.Focus.Position
+		if (foco - raiz.Position).Magnitude > 8 then
+			foco = raiz.Position + Vector3.new(0, 1.5, 0) -- foco estranho: usa a altura do pescoço
+		end
+		local recuo = atual.Rotation:Inverse() * (atual.Position - foco)
+		if pessoa.zoom then -- estava espremida numa parede: guarda a distância que ela teria sem a parede
+			recuo = Vector3.new(recuo.X, recuo.Y, recuo.Z / math.max(0.2, pessoa.folga))
+		end
+		if recuo.Magnitude <= 60 then -- mais longe que isso, a câmera não está seguindo o seu corpo
+			visao.raiz, visao.foco, visao.recuo = raiz, foco - raiz.Position, recuo
+		end
+	end
+
+	return visao
+end
+
 -- Continua valendo? Travado, só solta se você mexer na câmera, se um dos dois morrer ou se o NPC
 -- sair do jogo. Parede e distância só contam na hora de travar.
 local function aindaSegue()
-	local minha = seguindo.visao.raiz
-	if minha and not minha.Parent then
-		return false -- você renasceu
+	local minha, corpoMeu = seguindo.visao.raiz, jogador.Character
+	if minha and not (corpoMeu and minha:IsDescendantOf(corpoMeu) and minha:IsDescendantOf(workspace)) then
+		local estado = alvos.trocaDeCorpo()
+		if estado == "esperando" then
+			return true -- o corpo sumiu agora há pouco: pode ser uma transformação
+		elseif estado ~= "transformou" then
+			return false -- você renasceu
+		end
+		seguindo.visao = assumirCamera(workspace.CurrentCamera) -- mesmo lugar, corpo novo: continua
 	end
 
 	local modelo, info = seguindo.modelo, seguindo.info
@@ -3358,37 +3396,6 @@ local function aindaSegue()
 		return false
 	end
 	return true
-end
-
--- Guarda onde a câmera está em relação a você (zoom e ombro)
-local function assumirCamera(camera)
-	local atual = camera.CFrame
-	local visao = {
-		giro = atual.Rotation, raiz = nil, foco = nil, recuo = nil, fator = pessoa.fator,
-		cabeca = nil, -- da raiz do NPC até a cabeça, sem o balanço da animação
-		ponto = nil, -- último lugar da cabeça no mapa
-		tempo = 0, -- segundos desde que travou
-		firme = false, -- true depois que a mira chegou na cabeça: daí em diante não atrasa mais
-		final = nil, -- última posição e direção que o script colocou
-	}
-
-	local corpo = jogador.Character
-	local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
-	if raiz then
-		local foco = camera.Focus.Position
-		if (foco - raiz.Position).Magnitude > 8 then
-			foco = raiz.Position + Vector3.new(0, 1.5, 0) -- foco estranho: usa a altura do pescoço
-		end
-		local recuo = atual.Rotation:Inverse() * (atual.Position - foco)
-		if pessoa.zoom then -- estava espremida numa parede: guarda a distância que ela teria sem a parede
-			recuo = Vector3.new(recuo.X, recuo.Y, recuo.Z / math.max(0.2, pessoa.folga))
-		end
-		if recuo.Magnitude <= 60 then -- mais longe que isso, a câmera não está seguindo o seu corpo
-			visao.raiz, visao.foco, visao.recuo = raiz, foco - raiz.Position, recuo
-		end
-	end
-
-	return visao
 end
 
 -- Não deixa a câmera entrar na parede: aproxima ela de você
@@ -4184,6 +4191,180 @@ function listaBranca.aoTirar()
 	vivosEm = 0
 end
 
+-- O seu corpo: saber quando você morreu (a trava solta) e quando só se transformou (a trava e a
+-- direção da câmera continuam). Ao ganhar um corpo novo, o Roblox vira a câmera para a frente dele, e
+-- alguns jogos ainda giram a câmera junto com a transformação.
+do
+	local SEGURAR = 1.5 -- segundos sem deixar a câmera girar sozinha depois da transformação
+	local PERTO = 15 -- studs; corpo novo mais longe que isso é renascimento
+	local corpoVisto, humanoideVisto, raizVista = nil, nil, nil
+	local corpoComHumanoide = nil
+	local posicao, vistoEm = Vector3.new(0, 0, 0), 0
+	local vidaZerou = false -- o corpo visto morreu pela vida do Roblox
+	local transformouEm, segurarAte = -10, 0
+	local olhar, sujeito = nil, nil -- direção da câmera no quadro anterior e quem ela segue
+	local caidoDesde, avisoDesde, avisoOnde, ignorarAviso = nil, nil, nil, nil
+	local mudancas, mudancasEm = 0, 0
+
+	-- Muitas partes trocadas de uma vez no mesmo corpo também é transformação. Ferramenta não conta.
+	local ligadas = {}
+	local function contar(item)
+		if item:IsA("BasePart") and not item:FindFirstAncestorOfClass("Tool") then
+			local agora = os.clock()
+			if agora - mudancasEm > 0.5 then
+				mudancas, mudancasEm = 0, agora
+			end
+			mudancas = mudancas + 1
+			if mudancas >= 4 and not vidaZerou then
+				segurarAte = agora + SEGURAR
+			end
+		end
+	end
+	local function vigiar(corpo)
+		for _, ligada in ipairs(ligadas) do
+			ligada:Disconnect()
+		end
+		ligadas = corpo and { corpo.DescendantAdded:Connect(contar), corpo.DescendantRemoving:Connect(contar) } or {}
+	end
+	table.insert(conexoes, { Disconnect = function()
+		vigiar(nil)
+	end })
+
+	local function acompanhar(camera, agora)
+		local corpo = jogador.Character
+		local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+		local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+		if raiz and not raiz:IsDescendantOf(workspace) then
+			raiz = nil
+		end
+		if raiz and raizVista and raiz ~= raizVista then
+			local vivo = not vidaZerou and agora - vistoEm < 3
+			if vivo then
+				segurarAte = agora + SEGURAR
+			end
+			if vivo and not avisoDesde and (raiz.Position - posicao).Magnitude < PERTO then
+				transformouEm = agora
+			else
+				transformouEm = -10
+				pararDeSeguir()
+			end
+			vidaZerou, caidoDesde, avisoDesde, ignorarAviso = false, nil, nil, nil
+		elseif raiz and humanoide and humanoideVisto and humanoide ~= humanoideVisto and not vidaZerou then
+			segurarAte = agora + SEGURAR -- mesmo corpo, outro Humanoid
+		end
+		if corpo ~= corpoVisto then
+			corpoVisto = corpo or corpoVisto
+			vigiar(corpo)
+		end
+		if raiz then
+			raizVista, posicao, vistoEm = raiz, raiz.Position, agora
+		end
+		if humanoide then
+			humanoideVisto, corpoComHumanoide = humanoide, corpo
+			vidaZerou = humanoide.Health <= 0 or humanoide:GetState() == Enum.HumanoidStateType.Dead
+			if vidaZerou then
+				segurarAte = 0
+				pararDeSeguir()
+			end
+		end
+		if camera.CameraSubject ~= sujeito then
+			sujeito = camera.CameraSubject
+			if sujeito and corpo and sujeito:IsDescendantOf(corpo) and not vidaZerou then
+				segurarAte = math.max(segurarAte, agora + SEGURAR)
+			end
+		end
+	end
+
+	-- Chamada antes de a trava mexer na câmera
+	function alvos.antesDaCamera(camera)
+		local agora = os.clock()
+		acompanhar(camera, agora)
+		if not olhar or agora >= segurarAte or camera.CameraType == Enum.CameraType.Scriptable then
+			return -- cena do próprio jogo não é tocada
+		end
+		local atual = camera.CFrame.LookVector
+		local giro = math.deg(math.acos(math.clamp(atual:Dot(olhar), -1, 1)))
+		local comDedo = next(toquesCamera) ~= nil or segurandoCamera() or agora - ultimoManual < 0.15
+			or UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default
+		if giro < 0.5 or (comDedo and giro <= 15) then
+			return -- parada, ou é você girando; mais de 15 graus em um quadro não é dedo
+		end
+		local lugar, foco = camera.CFrame.Position, camera.Focus.Position
+		local zoom = (lugar - foco).Magnitude
+		if raizVista and (foco - raizVista.Position).Magnitude < 12 and zoom > 0.1 and zoom < 60 then
+			lugar = foco - olhar * zoom -- 3ª pessoa: continua atrás de você, na mesma direção
+		end
+		camera.CFrame = CFrame.lookAt(lugar, lugar + olhar)
+	end
+
+	-- Chamada no fim do quadro, com a câmera pronta
+	function alvos.depoisDaCamera(camera)
+		olhar = camera.CFrame.LookVector
+	end
+
+	-- O corpo usado pela trava não é mais o seu: "transformou", "esperando" ou "renasceu"
+	function alvos.trocaDeCorpo()
+		if vidaZerou or avisoDesde then
+			return "renasceu"
+		elseif os.clock() - transformouEm < SEGURAR then
+			return "transformou"
+		end
+		return os.clock() - vistoEm < 0.5 and "esperando" or "renasceu"
+	end
+
+	-- Você está morto? Além da vida do Roblox: sem corpo, sem Humanoid, vida ou aviso do próprio jogo,
+	-- corpo caído, ou a câmera assistindo outro player.
+	function alvos.euMorri()
+		local agora, camera = os.clock(), workspace.CurrentCamera
+		local corpo = jogador.Character
+		if not corpo or not corpo:IsDescendantOf(workspace) then
+			-- jogo que nunca usa o personagem do Roblox não conta como morte; meio segundo de folga
+			-- porque na transformação o corpo some e volta
+			return raizVista ~= nil and agora - vistoEm > 0.5, "esperando você renascer"
+		end
+		local humanoide = corpo:FindFirstChildOfClass("Humanoid")
+		if not humanoide then
+			return corpoComHumanoide == corpo, "esperando você renascer" -- este corpo tinha e perdeu
+		elseif humanoide.Health <= 0 then
+			return true, "esperando você renascer"
+		end
+
+		local dono = camera and camera.CameraSubject and modeloAcima(camera.CameraSubject)
+		if dono and dono ~= corpo and Players:GetPlayerFromCharacter(dono) then
+			return true, "você está assistindo outro player"
+		end
+
+		local estado = humanoide:GetState()
+		if estado == Enum.HumanoidStateType.Ragdoll or estado == Enum.HumanoidStateType.FallingDown then
+			caidoDesde = caidoDesde or agora
+			if agora - caidoDesde > 1.5 then
+				return true, "você está caído"
+			end
+		else
+			caidoDesde = nil
+		end
+
+		local raiz = corpo:FindFirstChild("HumanoidRootPart") or corpo.PrimaryPart
+		if not raiz or not alvos.morreu(jogador, corpo, humanoide, raiz) then
+			avisoDesde, ignorarAviso = nil, nil
+			return false
+		elseif ignorarAviso == corpo then
+			return false
+		end
+		-- O jogo diz que você morreu, mas a vida do Roblox está cheia. Se você continua andando, não é
+		-- morte: alguns jogos usam o mesmo aviso para quem virou zumbi.
+		if not avisoDesde then
+			avisoDesde, avisoOnde = agora, raiz.Position
+		end
+		local andou = (raiz.Position - avisoOnde) * Vector3.new(1, 0, 1)
+		if humanoide.MoveDirection.Magnitude > 0.1 and andou.Magnitude > 4 then
+			avisoDesde, avisoOnde, ignorarAviso = nil, nil, corpo
+			return false
+		end
+		return true, "esperando você renascer"
+	end
+end
+
 -- "Olhar para o player": usa a mesma trava dos NPCs. Devolve o texto de status, ou nil e o motivo.
 function alvos.travar(camera, origem)
 	local motivo = nil
@@ -4249,10 +4430,10 @@ local function atualizarAlvoDaCamera()
 	local corpo = jogador.Character
 	local minhaRaiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
 	local origem = minhaRaiz and minhaRaiz.Position or camera.CFrame.Position
-	local meuHumanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
-	if meuHumanoide and meuHumanoide.Health <= 0 then
+	local morto, porque = alvos.euMorri()
+	if morto then
 		pararDeSeguir() -- morto, a câmera precisa voltar para o jogo
-		return "esperando você renascer"
+		return porque
 	end
 	if seguindo and not aindaSegue() then
 		pararDeSeguir()
@@ -4343,11 +4524,13 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	if not camera then
 		return
 	end
+	alvos.antesDaCamera(camera)
 	pessoa.atualizarMira(camera, dt)
 	conduzirCamera(camera, dt)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	pessoa.virarCorpo()
 	pessoa.mostrarCorpo(camera)
+	alvos.depoisDaCamera(camera)
 	desenharTextos(camera, dt)
 
 	-- As skins copiam a pose dos personagens e usam a mesma câmera do jogo
@@ -5790,11 +5973,16 @@ do
 		return not falhou
 	end
 
+	local euMorto, porqueMorto, olharCorpoEm = false, nil, 0
 	local function atualizarTiro(agora)
 		local camera, corpoMeu = workspace.CurrentCamera, jogador.Character
 		local humanoide = corpoMeu and corpoMeu:FindFirstChildOfClass("Humanoid")
-		if not camera or not humanoide or humanoide.Health <= 0 then
-			return "esperando seu personagem"
+		if agora >= olharCorpoEm then
+			olharCorpoEm = agora + 0.1
+			euMorto, porqueMorto = alvos.euMorri()
+		end
+		if not camera or not humanoide or humanoide.Health <= 0 or euMorto then
+			return porqueMorto or "esperando seu personagem"
 		elseif GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then
 			return "pausado"
 		elseif menuNoMeio(camera) then
@@ -6009,7 +6197,7 @@ do
 		end
 		if os.clock() >= proximaBusca then
 			proximaBusca = os.clock() + 0.1
-			perigos = procurar(camera, corpoMeu, minhaRaiz)
+			perigos = alvos.euMorri() and {} or procurar(camera, corpoMeu, minhaRaiz)
 			esconder(#perigos + 1)
 		end
 
