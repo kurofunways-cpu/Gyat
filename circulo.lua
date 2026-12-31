@@ -1,5 +1,5 @@
--- CÍRCULO HUD v4.2
-local VERSAO = "4.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v4.3
+local VERSAO = "4.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -29,6 +29,9 @@ local PADRAO = {
 	atirarParede = false,       -- atira mesmo com algo na frente
 	tiroIntervalo = 150,        -- em milésimos de segundo
 	antiFling = false,          -- aba Início
+	setaAtras = false,          -- aba Início: seta para inimigo atrás de você
+	setaNpc = true,
+	setaDistancia = 20,         -- em studs
 	fullBright = false,         -- aba Início: clareia o jogo todo
 	fullBrightForca = 70,       -- em %
 	pularSentado = false,       -- aba Extra
@@ -664,6 +667,9 @@ do
 	antiFling.status = texto(item, "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
 	soCom("antiFling", abaInicio, item)
 end
+adicionarOpcao(abaInicio, "Seta: inimigo atrás", "setaAtras")
+soCom("setaAtras", abaInicio, adicionarOpcao(abaInicio, "Seta para NPCs também", "setaNpc"))
+soCom("setaAtras", abaInicio, adicionarSlider(abaInicio, "Distância da seta", "setaDistancia", 5, 100, 5, " studs"))
 
 ---------------------------------------------------------------- ABA MIRA (ajustes da trava e do círculo)
 
@@ -5857,6 +5863,179 @@ do
 	table.insert(conexoes, { Disconnect = soltarTiro }) -- não deixa o clique apertado ao fechar
 end
 
+---------------------------------------------------------------- SETA DE INIMIGO ATRÁS
+
+-- Seta em volta do círculo, apontando para cada inimigo vivo atrás de você. Regra do usuário: não
+-- mostrar quem está atrás de parede, em cima ou embaixo (outro andar).
+do
+	local MAXIMO = 4 -- setas ao mesmo tempo, dos mais perto
+	local ANDAR = 7 -- studs de altura; quem só pulou ainda conta
+	local JUNTO = math.rad(12) -- dois na mesma direção usam uma seta só
+	local COR_PERTO, COR_MEIO, COR_LONGE = Color3.fromRGB(255, 60, 60), Color3.fromRGB(255, 150, 40), Color3.fromRGB(255, 220, 70)
+	local raio = RaycastParams.new()
+	raio.FilterType = Enum.RaycastFilterType.Exclude
+	local perigos, proximaBusca = {}, 0 -- perigos = { raiz de cada inimigo }
+
+	local setas = {}
+	for i = 1, MAXIMO do
+		local seta = criar("TextLabel", {
+			Name = "Seta" .. i,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			Size = UDim2.fromOffset(44, 44),
+			Text = "▲",
+			TextSize = 38,
+			TextStrokeTransparency = 0.3,
+			Visible = false,
+		}, gui)
+		local distancia = criar("TextLabel", {
+			Name = "Distancia",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			Size = UDim2.fromOffset(40, 18),
+			TextSize = 14,
+			TextStrokeTransparency = 0.3,
+			Visible = false,
+		}, gui)
+		setas[i] = { seta = seta, distancia = distancia }
+	end
+
+	-- Ângulo em relação à frente da câmera: 0 = frente, positivo = direita, meia volta = atrás
+	local function anguloDe(camera, minhaRaiz, posicao)
+		local frente = camera.CFrame.LookVector * Vector3.new(1, 0, 1)
+		if frente.Magnitude < 0.1 then
+			frente = minhaRaiz.CFrame.LookVector * Vector3.new(1, 0, 1) -- olhando reto para cima ou para baixo
+		end
+		local rumo = (posicao - minhaRaiz.Position) * Vector3.new(1, 0, 1)
+		if frente.Magnitude < 0.1 or rumo.Magnitude < 0.1 then
+			return nil
+		end
+		local lado = frente.X * rumo.Z - frente.Z * rumo.X
+		return math.atan2(lado, frente:Dot(rumo)), rumo.Magnitude
+	end
+
+	-- Dá para ver a cabeça ou o corpo dele a partir da sua cabeça?
+	local function semParede(corpoMeu, minhaRaiz, raizDele, modelo)
+		local cabecaMinha = corpoMeu:FindFirstChild("Head") or minhaRaiz
+		local cabecaDele = modelo:FindFirstChild("Head")
+		local olho = cabecaMinha.Position
+		for _, parteDele in ipairs({ raizDele, cabecaDele }) do
+			local ignorar = { corpoMeu, modelo, workspace.CurrentCamera }
+			for _ = 1, 15 do
+				raio.FilterDescendantsInstances = ignorar
+				local toque = workspace:Raycast(olho, parteDele.Position - olho, raio)
+				if not toque then
+					return true
+				end
+				local parte = toque.Instance
+				local dono = modeloAcima(parte)
+				while dono and not dono:FindFirstChildOfClass("Humanoid") do
+					dono = modeloAcima(dono.Parent) -- arma e acessório ficam em modelos dentro do corpo
+				end
+				if dono then
+					table.insert(ignorar, dono) -- outra pessoa na frente não é parede
+				elseif parte.Transparency >= 0.95 or not parte.CanCollide then
+					table.insert(ignorar, parte)
+				else
+					break
+				end
+			end
+		end
+		return false
+	end
+
+	local function procurar(camera, corpoMeu, minhaRaiz)
+		local achados = {}
+		local function avaliar(raiz, modelo)
+			local diferenca = raiz.Position - minhaRaiz.Position
+			if diferenca.Magnitude > cfg.setaDistancia or math.abs(diferenca.Y) > ANDAR then
+				return
+			end
+			local angulo = anguloDe(camera, minhaRaiz, raiz.Position)
+			if angulo and math.abs(angulo) > math.pi / 2 and semParede(corpoMeu, minhaRaiz, raiz, modelo) then
+				table.insert(achados, { raiz = raiz, angulo = angulo, distancia = diferenca.Magnitude })
+			end
+		end
+		for _, outro in ipairs(Players:GetPlayers()) do
+			if outro ~= jogador then
+				local _, raiz = alvos.partes(outro)
+				if raiz and not lados.aliado(outro) then
+					avaliar(raiz, outro.Character)
+				end
+			end
+		end
+		for _, npc in ipairs(cfg.setaNpc and npcsVivos(camera) or {}) do
+			if npc.raiz.Parent and not npc.duvida and not listaNegra.ignorado(npc) then
+				avaliar(npc.raiz, npc.personagem)
+			end
+		end
+		table.sort(achados, function(a, b)
+			return a.distancia < b.distancia
+		end)
+		local escolhidos = {}
+		for _, achado in ipairs(achados) do
+			local repetido = false
+			for _, outro in ipairs(escolhidos) do
+				local entre = math.abs(achado.angulo - outro.angulo)
+				repetido = repetido or math.min(entre, 2 * math.pi - entre) < JUNTO
+			end
+			if not repetido and #escolhidos < MAXIMO then
+				table.insert(escolhidos, achado)
+			end
+		end
+		return escolhidos
+	end
+
+	local function esconder(aPartirDe)
+		for i = aPartirDe, MAXIMO do
+			setas[i].seta.Visible, setas[i].distancia.Visible = false, false
+		end
+	end
+
+	-- Procura 10 vezes por segundo e gira a seta em todos os quadros
+	table.insert(conexoes, RunService.RenderStepped:Connect(function()
+		local camera, corpoMeu = workspace.CurrentCamera, jogador.Character
+		local minhaRaiz = corpoMeu and (corpoMeu:FindFirstChild("HumanoidRootPart") or corpoMeu.PrimaryPart)
+		local humanoide = corpoMeu and corpoMeu:FindFirstChildOfClass("Humanoid")
+		if not cfg.setaAtras or not camera or not minhaRaiz or humanoide and humanoide.Health <= 0 then
+			if #perigos > 0 then
+				perigos = {}
+				esconder(1)
+			end
+			proximaBusca = 0
+			return
+		end
+		if os.clock() >= proximaBusca then
+			proximaBusca = os.clock() + 0.1
+			perigos = procurar(camera, corpoMeu, minhaRaiz)
+			esconder(#perigos + 1)
+		end
+
+		local tela = camera.ViewportSize
+		local centroX, centroY = tela.X * (0.5 + cfg.posX / 100), tela.Y * (0.5 + cfg.posY / 100)
+		-- fora do círculo, mas sem sair da tela
+		local volta = math.min(math.max(cfg.tamanho / 2 + 30, 80), math.min(tela.X, tela.Y) / 2 - 45)
+		for i, perigo in ipairs(perigos) do
+			local angulo, distancia = anguloDe(camera, minhaRaiz, perigo.raiz.Position)
+			local item = setas[i]
+			item.seta.Visible, item.distancia.Visible = angulo ~= nil, angulo ~= nil
+			if angulo then
+				local cor = distancia <= cfg.setaDistancia * 0.4 and COR_PERTO
+					or distancia <= cfg.setaDistancia * 0.7 and COR_MEIO or COR_LONGE
+				local x, y = math.sin(angulo), -math.cos(angulo)
+				item.seta.Position = UDim2.fromOffset(centroX + x * volta, centroY + y * volta)
+				item.seta.Rotation = math.deg(angulo)
+				item.seta.TextColor3 = cor
+				item.distancia.Position = UDim2.fromOffset(centroX + x * (volta - 28), centroY + y * (volta - 28))
+				item.distancia.Text = tostring(math.floor(distancia + 0.5))
+				item.distancia.TextColor3 = cor
+			end
+		end
+	end))
+end
+
 ---------------------------------------------------------------- LOOP
 
 -- Quando cada tarefa roda de novo. As pequenas se revezam, uma por quadro.
@@ -5885,7 +6064,8 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 
 	if agora >= relogio.esp then
 		relogio.esp = agora + (cfg.modoLeve and 0.25 or 0.15)
-		if cfg.cameraSegue or (cfg.espAtivo and cfg.espNpc) or (tiro.ligado() and cfg.atirarNpc) then
+		if cfg.cameraSegue or (cfg.espAtivo and cfg.espNpc) or (tiro.ligado() and cfg.atirarNpc)
+			or (cfg.setaAtras and cfg.setaNpc) then
 			avaliarCandidatos()
 		end
 		atualizarEsp()
