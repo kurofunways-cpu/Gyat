@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.1
-local VERSAO = "5.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.2
+local VERSAO = "5.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1983,7 +1983,7 @@ do
 		mostrarManter()
 	end)
 	mostrarManter()
-	texto(novaLinha(abaExtra, 48), "Fique em 1ª pessoa e ligue. Vale ao equipar a arma, ao morrer e ao se transformar.", {
+	pessoa.rotulo = texto(novaLinha(abaExtra, 48), "", { -- a parte da câmera escreve aqui o que está fazendo
 		TextColor3 = COR_TEXTO_FRACO,
 		TextSize = 12,
 	})
@@ -5381,19 +5381,17 @@ do
 	end
 end
 
--- Manter 1ª pessoa: alguns jogos em 1ª pessoa às vezes deixam a câmera em 3ª quando você morre, se
--- transforma ou equipa a arma. Lembra como você estava jogando e, se a câmera sair, usa o CameraMode do Roblox para
--- voltar. Não mexe em cena do jogo, em câmera assistindo outro player, nem se o jogo exigir 3ª pessoa.
+-- Manter 1ª pessoa: alguns jogos deixam a câmera em 3ª quando você morre, se transforma ou equipa a arma.
+-- Regra: se você estava em 1ª pessoa, o script volta para ela sempre, até você mesmo afastar a câmera.
+-- Cena do jogo, carro e câmera assistindo outro player só pausam; depois ele continua.
 do
-	local JANELA = 6 -- segundos vigiando depois do corpo novo
 	local TRAVADA = Enum.CameraMode.LockFirstPerson
 	local jogo = tostring(game.GameId)
-	local estava, mudouDesde = false, nil -- você jogava em 1ª pessoa?
-	local modoVivo = nil -- CameraMode enquanto você jogava em 1ª pessoa
+	local estava, mudouDesde = false, nil -- você joga em 1ª pessoa?
+	local normal, candidato = nil, nil -- { modo, minimo, desde }: a câmera do jogo quando ele não puxa
 	local corpoDaVez, novoEm = nil, -100
-	local foraDesde, dentroDesde, desistiu = nil, nil, false
-	local doJogo = nil -- CameraMode que o jogo queria, enquanto o script segura a 1ª pessoa
-	local deixado = nil -- idem, quando a 1ª pessoa já era travada pelo jogo e ficou assim
+	local foraDesde = nil
+	local doJogo = nil -- CameraMode que o jogo queria, enquanto o script segura a 1ª pessoa com você morto
 
 	local function longeDaCabeca(camera)
 		local corpo = jogador.Character
@@ -5408,17 +5406,29 @@ do
 			end
 			doJogo = nil
 		end
-		foraDesde, dentroDesde = nil, nil
+		foraDesde = nil
 		pessoa.voltando = false
 	end
 
+	local frase = nil
+	local function dizer(nova)
+		if nova ~= frase and pessoa.rotulo.Parent then
+			frase = nova
+			pessoa.rotulo.Text = nova
+		end
+	end
+
 	---------- Com você vivo: o jogo puxa a câmera para trás, quase sempre ao equipar a arma
-	local presa = nil -- 1ª pessoa segurada agora: { modo, minimo, item, semItem, foraEm, foraDesde, sinal, camera, parouEm, sempre }
-	local minimoVivo = 0.5 -- CameraMinZoomDistance enquanto você jogava em 1ª pessoa
+	-- presa = 1ª pessoa segurada agora: { modo, minimo, item, semItem, desde, foraEm, foraDesde, bruto, sinal,
+	-- camera, parouEm, sempre, insiste }
+	local presa = nil
 	local altura = 1.5 -- do meio do corpo até os seus olhos
-	local puxouDesde, zoomEm = nil, -100 -- zoomEm = última vez que você mesmo mexeu no zoom
+	local puxouDesde, soltouEm = nil, -100
+	local pincaEm, zoomEm = -100, -100 -- última vez que você mexeu no zoom: com os dedos; com botão ou roda
 	local item, equipouEm, olharItemEm, corpoDesde = nil, -100, 0, 0 -- item = a arma na mão
-	local deSempre = {} -- modelos que já vinham no corpo
+	local deSempre = {} -- [modelo] = true se já veio com o corpo, false se é arma
+	local nomesDeArma = {} -- [nome] = true: modelos que entram e saem do corpo neste jogo
+	local passo, segue = nil, false -- a câmera do jogo anda junto com você?
 	local escondido, listaEm = {}, 0 -- [parte do seu corpo] = transparência que tinha
 	local escrevendo = false
 
@@ -5428,13 +5438,23 @@ do
 			return
 		end
 		olharItemEm = agora + 0.05
+		for modelo, veio in pairs(deSempre) do
+			if modelo.Parent ~= corpo then
+				if veio then
+					nomesDeArma[modelo.Name] = true -- saiu do corpo: não é roupa
+				end
+				deSempre[modelo] = nil
+			end
+		end
 		local achado = corpo:FindFirstChildOfClass("Tool")
 		for _, filho in ipairs(corpo:GetChildren()) do
 			if filho:IsA("Model") and not filho:IsA("Tool") then
-				if agora - corpoDesde < 3 then
-					deSempre[filho] = true
-				elseif not achado and not deSempre[filho] then
+				if deSempre[filho] == nil then
+					deSempre[filho] = agora - corpoDesde < 3 and not nomesDeArma[filho.Name]
+				end
+				if not achado and not deSempre[filho] then
 					achado = filho
+					nomesDeArma[filho.Name] = true
 				end
 			end
 		end
@@ -5442,6 +5462,19 @@ do
 			equipouEm = agora
 		end
 		item = achado
+	end
+
+	-- Câmera de 3ª pessoa anda com você; a de uma cena fica no lugar dela
+	local function andaJunto(onde, cabeca)
+		if (onde - cabeca).Magnitude > 40 then
+			passo, segue = nil, false
+		elseif not passo then
+			passo = { onde = onde, cabeca = cabeca }
+		elseif (cabeca - passo.cabeca).Magnitude > 4 then
+			segue = (onde - passo.onde).Magnitude > 2
+			passo = { onde = onde, cabeca = cabeca }
+		end
+		return segue
 	end
 
 	-- Dois dedos se afastando ou juntando. Atirar com um e mirar com o outro não conta.
@@ -5497,7 +5530,7 @@ do
 		local olho = corpo and olhos(corpo)
 		local distancia = olho and not escrevendo and (camera.CFrame.Position - olho).Magnitude or 0
 		if distancia > 2 then
-			presa.foraEm = os.clock() -- o jogo ainda está puxando a câmera
+			presa.foraEm, presa.bruto = os.clock(), camera.CFrame.Position -- o jogo ainda está puxando a câmera
 		end
 		if distancia <= 0.8 then
 			return
@@ -5521,67 +5554,101 @@ do
 		end
 	end
 
-	-- guardou = você guardou a arma: volta a ser como era antes dela. Senão, fica como o jogo quer.
-	local function largar(guardou)
+	-- voltar = deixa a câmera como era antes de o jogo puxar. Senão, fica como o jogo quer agora.
+	local function largar(voltar)
 		if not presa then
 			return
 		end
 		local antes = presa
-		local modo = antes.modo and (guardou and modoVivo or antes.modo)
+		local modo = antes.modo and (voltar and normal and normal.modo or antes.modo)
 		if modo and jogador.CameraMode == TRAVADA then
 			jogador.CameraMode = modo
 		end
 		if antes.minimo and jogador.CameraMinZoomDistance < antes.minimo then
-			jogador.CameraMinZoomDistance = math.min(guardou and minimoVivo or antes.minimo, jogador.CameraMaxZoomDistance)
+			local minimo = voltar and (normal and normal.minimo or 0.5) or antes.minimo
+			jogador.CameraMinZoomDistance = math.min(minimo, jogador.CameraMaxZoomDistance)
 		end
 		pararDeEncostar()
 		presa, puxouDesde = nil, nil
 	end
 
-	-- Devolve true se está cuidando da câmera
-	local function segurarVivo(camera, corpo, humanoide, longe, deOutro, cena)
+	-- Devolve true se cuidou da câmera ou se está em pausa; false se é hora de aprender como você joga
+	local function segurarVivo(camera, cabeca, corpo, humanoide, longe, deOutro, cena)
 		local agora = os.clock()
 		pessoa.voltando = false
-		if not cfg.primeiras[jogo] or pessoa.modo or deOutro or humanoide.Sit then
+		if not cfg.primeiras[jogo] or pessoa.modo then
 			largar()
+			dizer("Fique em 1ª pessoa e ligue. Vale ao equipar a arma, ao morrer e ao se transformar.")
 			return false
+		elseif deOutro or humanoide.Sit then
+			largar()
+			dizer(deOutro and "Em pausa: a câmera está em outro lugar." or "Em pausa: você está sentado.")
+			return true
 		end
+
 		local pinca = fezPinca()
 		if pinca then
-			zoomEm = agora
+			pincaEm = agora
 		end
+		local junto = cena and andaJunto(presa and presa.sinal and presa.bruto or camera.CFrame.Position, cabeca.Position)
+		if not cena then
+			passo, segue = nil, false
+		end
+
 		if not presa then
-			if not estava or not longe then
-				puxouDesde = nil
+			if not estava then
+				dizer("Esperando: fique 1 segundo em 1ª pessoa para começar.")
 				return false
-			elseif agora - zoomEm < 0.6 and agora - equipouEm > 1 then
+			elseif not longe then
+				puxouDesde = nil
+				dizer("Pronta: se o jogo tirar a câmera, ela volta.")
+				return false
+			elseif not (normal and normal.modo == TRAVADA) and (agora - pincaEm < 0.6
+				or (agora - zoomEm < 0.6 and agora - equipouEm > 1 and agora - novoEm > 3)) then
 				estava, puxouDesde = false, nil -- foi você que afastou a câmera
 				return false
-			elseif not item and (cena or jogador.CameraMinZoomDistance > 1.5) then
-				return false -- sem arma na mão: é uma cena, ou o jogo exige 3ª pessoa
+			elseif cena and not item and not junto then
+				puxouDesde = nil
+				dizer("Em pausa: cena do jogo.")
+				return true
 			end
 			puxouDesde = puxouDesde or agora
+			local insiste = agora - soltouEm < 3 -- acabou de soltar e o jogo puxou de novo
 			-- acabou de equipar: já se sabe o motivo. Senão, confirma que não foi só um tranco.
-			if agora - puxouDesde < 0.1 and agora - equipouEm > 1 then
+			if not insiste and agora - puxouDesde < 0.1 and agora - equipouEm > 1 then
 				pessoa.voltando = not seguindo -- travar em alguém agora prenderia a câmera em 3ª
 				return true
 			end
-			presa = { item = item, foraEm = agora }
+			presa = { item = item, desde = agora, foraEm = agora, insiste = insiste }
 		elseif pinca then
 			largar() -- pinça: você quer sair da 1ª pessoa
 			estava = false
 			return false
-		elseif cena and not item and not presa.item then
-			largar()
-			return false
 		end
+		dizer("Segurando a 1ª pessoa. Pinça com dois dedos solta.")
 
 		if item then
-			presa.item, presa.semItem = item, nil
+			presa.item, presa.semItem, presa.insiste = item, nil, false
 		elseif presa.item then
 			presa.semItem = presa.semItem or agora
-			if agora - presa.semItem > 0.3 then -- espera um pouco, pois pode ser só a troca de arma
+		end
+		if cena and not item and not junto and not (presa.item and agora - presa.semItem < 3) then
+			largar(true) -- sem arma e a câmera não anda com você: é uma cena
+			return true
+		elseif cena and presa.bruto and agora - presa.foraEm < 0.1 and (presa.bruto - cabeca.Position).Magnitude > 40 then
+			largar()
+			dizer("Em pausa: cena do jogo.")
+			return true
+		end
+
+		-- Sem arma e sem o jogo puxar, devolve a câmera. Espera 1 segundo, pois pode ser só a troca de arma.
+		if not item and agora - presa.foraEm > 0.1 then
+			local guardou = presa.item and agora - presa.semItem > 1
+			local calma = not presa.item and not presa.insiste and agora - math.max(presa.foraEm, presa.desde) > 1
+				and not (normal and normal.modo == TRAVADA)
+			if guardou or calma then
 				largar(true)
+				soltouEm = agora
 				return true
 			end
 		end
@@ -5631,6 +5698,33 @@ do
 		return true
 	end
 
+	-- Aprende como você joga e qual é a câmera normal do jogo. Só vale o que fica igual por 1 segundo:
+	-- quando o jogo puxa a câmera, ela leva alguns quadros para sair de perto.
+	local function aprender(camera, corpo, humanoide, longe)
+		local agora = os.clock()
+		if longe == not estava or (longe and cfg.primeiras[jogo]) then
+			mudouDesde = nil -- com a opção ligada, só você tira da 1ª pessoa (pinça ou zoom)
+		else
+			mudouDesde = mudouDesde or agora
+			if agora - mudouDesde > 1 then
+				estava, mudouDesde = not longe, nil
+			end
+		end
+		local modo, minimo = jogador.CameraMode, jogador.CameraMinZoomDistance
+		if longe then
+			candidato = nil
+		elseif not candidato or candidato.modo ~= modo or candidato.minimo ~= minimo then
+			candidato = { modo = modo, minimo = minimo, desde = agora }
+		elseif agora - candidato.desde > 1 then
+			normal = candidato
+			local raiz = corpo:FindFirstChild("HumanoidRootPart")
+			local alto = raiz and camera.CFrame.Position.Y - raiz.Position.Y - math.min(0, humanoide.CameraOffset.Y)
+			if alto and alto > 0.5 and alto < 4 then
+				altura = altura + (alto - altura) * 0.05 -- aos poucos, para ignorar balanço e pulo
+			end
+		end
+	end
+
 	-- Você jogava em 1ª pessoa e a câmera está longe da cabeça?
 	function pessoa.saiuDaPrimeira()
 		return estava and longeDaCabeca(workspace.CurrentCamera) == true
@@ -5641,21 +5735,12 @@ do
 		local agora = os.clock()
 		local corpo = jogador.Character
 		local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
-		local vivo = humanoide ~= nil and humanoide.Health > 0
 		local longe, cabeca = longeDaCabeca(camera)
 		if corpo ~= corpoDaVez then
-			largar()
-			novoEm = corpoDaVez and agora or -100 -- ao abrir o script, já começa aprendendo
-			corpoDaVez, desistiu = corpo or corpoDaVez, false
-			item, corpoDesde, altura, deSempre = nil, agora, 1.5, {}
-		end
-
-		local ligada = cfg.primeiras[jogo] and not pessoa.modo
-		if not ligada and deixado then
-			if jogador.CameraMode == TRAVADA then
-				jogador.CameraMode = deixado -- desligou a opção: volta ao que o jogo tinha posto
-			end
-			deixado = nil
+			largar(true)
+			novoEm = corpoDaVez and agora or -100
+			corpoDaVez = corpo or corpoDaVez
+			item, corpoDesde, altura, deSempre, candidato = nil, agora, 1.5, {}, nil
 		end
 		if not cabeca then
 			return
@@ -5663,68 +5748,27 @@ do
 		local sujeito = camera.CameraSubject
 		local deOutro = sujeito and not sujeito:IsDescendantOf(corpo)
 		local cena = camera.CameraType == Enum.CameraType.Scriptable
-		if (deOutro or cena) and (not vivo or agora - novoEm < JANELA) then
-			novoEm = vivo and agora or novoEm -- a janela só começa quando a câmera volta para você
-		end
 
-		if vivo then
+		if humanoide and humanoide.Health > 0 then
+			if doJogo then -- renasceu: continua segurando, agora com as regras de quem está vivo
+				presa = { modo = doJogo, desde = agora, foraEm = agora }
+				doJogo, foraDesde = nil, nil
+			end
 			if longe and estava and not presa then
 				olharItemEm = 0 -- a câmera acabou de sair: confere a arma já
 			end
 			procurarItem(corpo, agora)
-		end
-		if not vivo then
-			largar()
-		elseif (presa or agora - novoEm >= JANELA or item) and not desistiu then
-			if doJogo and item and longe then
-				soltarModo() -- renasceu já com a arma: daqui em diante é com a parte da arma
-			end
-			if not doJogo and segurarVivo(camera, corpo, humanoide, longe, deOutro, cena) then
-				return
-			end
-		end
-
-		if vivo and agora - novoEm >= JANELA and not doJogo then
-			-- jogo normal: aprende como você está jogando (1 segundo do mesmo jeito)
-			if longe == not estava then
-				mudouDesde = nil
-			else
-				mudouDesde = mudouDesde or agora
-				if agora - mudouDesde > 1 then
-					estava, mudouDesde = not longe, nil
-				end
-			end
-			if estava and not longe then
-				desistiu = false
-				modoVivo, minimoVivo = jogador.CameraMode, jogador.CameraMinZoomDistance
-				local raiz = corpo:FindFirstChild("HumanoidRootPart")
-				local alto = raiz and camera.CFrame.Position.Y - raiz.Position.Y - math.min(0, humanoide.CameraOffset.Y)
-				if alto and alto > 0.5 and alto < 4 then
-					altura = altura + (alto - altura) * 0.05 -- aos poucos, para ignorar balanço e pulo
-				end
+			if not segurarVivo(camera, cabeca, corpo, humanoide, longe, deOutro, cena) then
+				aprender(camera, corpo, humanoide, longe)
 			end
 			return
 		end
 
-		if not ligada or not estava or desistiu or deOutro or cena or jogador.CameraMinZoomDistance > 1.5 then
+		-- Morto: a arma foi embora, então volta ao normal do jogo antes de tudo
+		largar(true)
+		if not cfg.primeiras[jogo] or pessoa.modo or not estava or deOutro or cena or jogador.CameraMinZoomDistance > 1.5 then
 			soltarModo()
-			return
-		end
-		local dedos = 0
-		for _ in pairs(toquesCamera) do
-			dedos = dedos + 1
-		end
-		if dedos >= 2 and vivo then
-			desistiu = true -- pinça: você quer mudar o zoom
-			soltarModo()
-			return
-		end
-
-		if longe and vivo and agora - novoEm >= JANELA then
-			soltarModo() -- não adiantou neste jogo
-			return
 		elseif longe then
-			dentroDesde = nil
 			foraDesde = foraDesde or agora
 			if agora - foraDesde > 0.1 and jogador.CameraMode ~= TRAVADA then
 				doJogo = jogador.CameraMode -- guarda sempre o último que o jogo pôs
@@ -5733,21 +5777,13 @@ do
 			pessoa.voltando = agora - foraDesde < 1.5 -- se não conseguir, não segura a trava para sempre
 		else
 			foraDesde = nil
-			dentroDesde = dentroDesde or agora
 			pessoa.voltando = false
-			if doJogo and vivo and agora - novoEm > 1 and agora - dentroDesde > 0.5 then
-				if modoVivo == TRAVADA then
-					doJogo, deixado = nil, doJogo -- antes de morrer já era travada: fica como estava
-				else
-					soltarModo()
-				end
-			end
 		end
 	end
 
 	table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseWheel then
-			desistiu, zoomEm = desistiu or doJogo ~= nil, os.clock()
+			zoomEm = os.clock()
 		end
 	end))
 	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
