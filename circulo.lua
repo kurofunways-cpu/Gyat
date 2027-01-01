@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.3
-local VERSAO = "5.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.4
+local VERSAO = "5.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -53,6 +53,7 @@ local PADRAO = {
 	ombroMira = true,           -- ao mirar, aproxima a câmera e vira o corpo
 	cameraSegue = false,        -- aba Início: trava no NPC
 	olharPlayer = false,        -- aba Início: trava no player
+	soltarZero = false,         -- aba Início: solta no quadro em que a vida do alvo chega a zero
 	cameraVelocidade = 8,       -- aba Mira
 	cameraParede = true,        -- aba Mira
 	cameraSemLimite = true,     -- aba Mira
@@ -797,6 +798,9 @@ local abaInicio = criarAba("Início", 1)
 adicionarSecao(abaInicio, "OLHAR PARA O ALVO")
 adicionarOpcao(abaInicio, "Olhar para players", "olharPlayer")
 adicionarOpcao(abaInicio, "Olhar para NPCs", "cameraSegue")
+soCom(function()
+	return cfg.olharPlayer or cfg.cameraSegue
+end, abaInicio, adicionarOpcao(abaInicio, "Soltar quando a vida zerar", "soltarZero", 40))
 local statusCamera = texto(novaLinha(abaInicio, 28), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
 
 adicionarSecao(abaInicio, "PULAR SOZINHO QUANDO")
@@ -2064,6 +2068,8 @@ alvos = {
 	travar = nil, -- idem: trava a câmera no player do círculo
 	morreu = nil, -- idem: diz se o player está morto, mesmo com a vida do Roblox cheia
 	euMorri = nil, -- idem: diz se você está morto, e o texto para o status
+	zerou = nil, -- idem: a vida dele chegou a zero em algum lugar? Só usar com cfg.soltarZero
+	recado = nil, -- { texto, ate }: por que soltou, para o status
 	inimigo = nil, -- a seção ALIADOS E INIMIGOS coloca aqui: recusa aliado no noCirculo
 }
 
@@ -4192,7 +4198,7 @@ do
 			return true
 		end
 		local vida = vidaDoNpc(modelo, humanoide, info)
-		if vida and vida <= 0 then
+		if vida and vida <= 0 or cfg.soltarZero and alvos.zerou(modelo, player) then
 			return true
 		end
 		local rapido = seguindo ~= nil and seguindo.player == player
@@ -4216,6 +4222,161 @@ do
 
 	function alvos.esquecer(player)
 		fichas[player] = nil
+	end
+end
+
+-- Opção "Soltar quando a vida zerar": olha todos os lugares em que o jogo mostra a vida do alvo (corpo,
+-- player, pastas, texto e barra em cima da cabeça). Basta um deles cair a zero. Um lugar que já estava em
+-- zero quando o alvo foi visto não conta, porque é campo que o jogo não usa.
+do
+	local VIDA = { health = true, hp = true, currenthealth = true, currenthp = true, playerhealth = true, playerhp = true,
+		humanoidhealth = true, hitpoints = true, healthvalue = true, vida = true, vidaatual = true }
+	local fichas = {} -- [modelo] = { em, lugares = { [chave] = { ler, teve } }, correu, visto }
+	local mentem = {} -- [chave] = true: zera com o alvo vivo neste jogo
+	local limparEm = 0
+
+	local function numeroDoTexto(texto, deVida)
+		texto = texto:gsub("<[^>]->", ""):gsub("(%d),(%d%d%d)", "%1%2"):lower()
+		local atual, maximo = texto:match("^%s*(%d+%.?%d*)%s*/%s*(%d+)")
+		if atual and (deVida or tonumber(maximo) >= 50) then
+			return tonumber(atual)
+		end
+		atual = texto:match("(%d+%.?%d*)%s*hp") or texto:match("hp%s*:?%s*(%d+%.?%d*)") or texto:match("health%s*:?%s*(%d+%.?%d*)")
+			or texto:match("vida%s*:?%s*(%d+%.?%d*)") or (deVida and texto:match("^%s*(%d+%.?%d*)%s*%%?%s*$"))
+		return tonumber(atual)
+	end
+
+	local function falaDeVida(item, ate)
+		while item and item ~= ate do
+			local nome = soLetras(item.Name)
+			if nome:find("health", 1, true) or nome:find("vida", 1, true) or nome == "hp" or nome:find("^hpb") or nome:find("^hpf") then
+				return true
+			end
+			item = item.Parent
+		end
+		return false
+	end
+
+	local function procurar(modelo, player, ficha)
+		local achados = {}
+		local function por(chave, ler)
+			if not mentem[chave] and not achados[chave] then
+				achados[chave] = ficha.lugares[chave] or { teve = false }
+				achados[chave].ler = ler
+			end
+		end
+		local function campos(item, caminho, fundo)
+			for nome, valor in pairs(item:GetAttributes()) do
+				if type(valor) == "number" and VIDA[soLetras(nome)] then
+					por(caminho .. "@" .. nome, function()
+						return item:GetAttribute(nome)
+					end)
+				end
+			end
+			for _, filho in ipairs(item:GetChildren()) do
+				if filho:IsA("ValueBase") then
+					if type(filho.Value) == "number" and VIDA[soLetras(filho.Name)] then
+						por(caminho .. filho.Name, function()
+							return filho.Parent and filho.Value
+						end)
+					end
+				elseif fundo > 0 and (filho:IsA("Folder") or filho:IsA("Configuration")) then
+					campos(filho, caminho .. filho.Name .. ".", fundo - 1)
+				end
+			end
+		end
+		campos(modelo, "corpo.", 2)
+		if player then
+			campos(player, "player.", 2)
+		end
+		for _, placa in ipairs(modelo:GetDescendants()) do
+			for _, item in ipairs(placa:IsA("BillboardGui") and placa:GetDescendants() or {}) do
+				local deVida = falaDeVida(item, placa.Parent)
+				if item:IsA("TextLabel") and numeroDoTexto(item.Text, deVida) then
+					por("texto." .. placa.Name .. "." .. item.Name, function()
+						return item:IsDescendantOf(modelo) and numeroDoTexto(item.Text, deVida)
+					end)
+				elseif deVida and (item:IsA("Frame") or item:IsA("ImageLabel")) and item.Size.X.Scale > 0 then
+					por("barra." .. placa.Name .. "." .. item.Name, function()
+						-- barra cheia = 100; só vale a que encolhe pela largura
+						return item:IsDescendantOf(modelo) and item.Size.X.Offset == 0 and item.Size.X.Scale * 100
+					end)
+				end
+			end
+		end
+		-- texto e barra somem da busca quando zeram ou o jogo troca a placa: guarda os que já conhecia
+		for chave, lugar in pairs(ficha.lugares) do
+			if not achados[chave] and not mentem[chave] and lugar.ler() then
+				achados[chave] = lugar
+			end
+		end
+		ficha.lugares = achados
+	end
+
+	function alvos.zerou(modelo, player)
+		local agora = os.clock()
+		if agora >= limparEm then
+			limparEm = agora + 10
+			for outro, ficha in pairs(fichas) do
+				if agora - ficha.visto > 10 then
+					fichas[outro] = nil
+				end
+			end
+		end
+		local ficha = fichas[modelo]
+		if not ficha then
+			ficha = { em = 0, lugares = {}, correu = 0, visto = agora }
+			fichas[modelo] = ficha
+		end
+		local passou = agora - ficha.visto
+		ficha.visto = agora
+		if agora >= ficha.em then
+			ficha.em = agora + 1.5 + math.random()
+			procurar(modelo, player, ficha)
+		end
+
+		local humanoide = modelo:FindFirstChildOfClass("Humanoid")
+		if humanoide and humanoide.MaxHealth > 0 then
+			if humanoide.Health >= 1 then
+				ficha.teve = true
+			elseif ficha.teve and humanoide.Health < 0.5 then
+				return true -- 0,3 aparece como 0 na tela
+			end
+		end
+		local zerado = nil
+		for chave, lugar in pairs(ficha.lugares) do
+			local valor = lugar.ler()
+			if type(valor) == "number" then
+				if valor >= 1 then
+					lugar.teve = true
+				elseif lugar.teve and valor < 0.5 then
+					zerado = chave
+				end
+			end
+		end
+		if not zerado then
+			ficha.correu = 0
+			return false
+		end
+		-- Zerou, mas ele continua correndo por aí: esse campo não é a vida dele
+		local raiz = modelo:FindFirstChild("HumanoidRootPart") or modelo.PrimaryPart
+		local velocidade = raiz and raiz.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+		if humanoide and humanoide.Health >= 1 and velocidade and velocidade.Magnitude > 10 then
+			ficha.correu = ficha.correu + math.min(passou, 0.3)
+			if ficha.correu > 2 then
+				mentem[zerado], ficha.lugares[zerado], ficha.correu = true, nil, 0
+				return false
+			end
+		end
+		return true
+	end
+
+	-- A cada quadro, antes de a trava mexer na câmera
+	function alvos.conferirVida()
+		if seguindo and cfg.soltarZero and seguindo.modelo.Parent and alvos.zerou(seguindo.modelo, seguindo.player) then
+			alvos.recado = { texto = seguindo.nome .. " ficou com 0 de vida", ate = os.clock() + 2 }
+			pararDeSeguir()
+		end
 	end
 end
 
@@ -5930,6 +6091,8 @@ local function atualizarAlvoDaCamera()
 			motivo, conferindo = "conferindo se " .. alvo.nome .. " é player", true
 		elseif noCirculo and (alvo.raiz.Position - origem).Magnitude > alcance then
 			motivo = alvo.nome .. " está longe demais"
+		elseif noCirculo and cfg.soltarZero and alvos.zerou(alvo.personagem) then
+			motivo = alvo.nome .. " está com 0 de vida"
 		elseif noCirculo then
 			local mira = acharMira(alvo.personagem, alvo.raiz)
 			local cabeca = pontoDaMira(mira)
@@ -5997,6 +6160,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	pessoa.desenhando = true -- daqui até o fim, quem mexe na câmera é este script
 	alvos.antesDaCamera(camera)
 	pessoa.atualizarMira(camera, dt)
+	alvos.conferirVida()
 	conduzirCamera(camera, dt)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	pessoa.virarCorpo()
@@ -7539,6 +7703,9 @@ do
 
 	-- Por que este alvo não pode levar tiro agora, ou nil se pode
 	local function bloqueio(nome, modelo)
+		if cfg.soltarZero and alvos.zerou(modelo, Players:GetPlayerFromCharacter(modelo)) then
+			return nome .. " está com 0 de vida"
+		end
 		if not cfg.atirarDuplo then
 			return nil
 		end
@@ -8048,6 +8215,9 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 		local estado = atualizarAlvoDaCamera()
 		listaNegra.atualizarBotao()
 		if abaAberta(abaInicio) then
+			if alvos.recado and agora < alvos.recado.ate and not alvos.travado() then
+				estado = alvos.recado.texto
+			end
 			statusCamera.Text = "Olhar: " .. estado
 			tiro.status.Text = "Tiro: " .. tiro.estado
 			lados.ultimo = alvos.noCirculo() or lados.ultimo
