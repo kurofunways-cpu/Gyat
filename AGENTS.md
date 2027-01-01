@@ -150,7 +150,15 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 5.7, 01/01/2027. O usuário mandou 4 prints do Westbound (Dig Site da Rust Ridge Quarry, picareta na mão, 1ª pessoa) e pediu uma opção que ande e quebre a parede de pedra. Seção MINERAR SOZINHO (aba Extra, fechada); não fica salva ligada.
+- Versão atual: 5.8, 01/01/2027. O usuário mandou um vídeo de 5 s do Westbound: "Ele não está batendo". No vídeo ele chega na pedra, mostra "Minerando." e fica 1,8 s sem clicar; depois dá uma batida só. A câmera é de ombro, controlada pelo jogo, e o pontinho da mira (só aparece depois do primeiro clique) fica a 1/3 da altura da tela, não no meio.
+  - Causa provável: o clique esperava a câmera apontar certo (`mina.erro > 0.99`), e o jogo desfazia o giro a cada quadro. No simulador, com uma câmera dessas, a v5.7 dá 0 cliques em 3 min.
+  - `tiro.mirarMina` guarda o próprio giro, roda depois de `pessoa.noOmbro` e põe a câmera na linha pedra-cabeça-mira: a batida acerta o mesmo ponto saindo da câmera ou do boneco. Repete a posição em `RenderStepped`. Clica se a mira está na pedra ou, no máximo, 0,5 s depois.
+  - `miraDoJogo.desenho` acha a mira desenhada mesmo sem controle. `JEITOS`: cliques seguidos, segurando, os dois no outro lugar da mira (meio ou 1/3) e um clique lento. Troca a cada 5 s até uma pedra quebrar (`conferirPedra`) e fica no que funcionou.
+  - O alcance conta da cabeça e diminui se as batidas não quebram. `demora` aprende quanto uma pedra leva. Mira puxada para dentro da pedra nas quinas (`firmeza`) e de preferência reto.
+  - Jogo que desfaz o giro por mais de 2 s (`mina.teimosa`): o script para de brigar com a câmera, bate no que estiver na mira e avisa para o usuário virar.
+  - O aviso agora mostra cliques, pedras quebradas e o jeito: pedir esses números se falhar.
+  - Testes no simulador, com câmera de ombro, batida de 1 s, mira no meio ou a 1/3, pedra de 2, 5 e 12 batidas, jogo que exige segurar e jogo que só aceita clique lento: quebra pedra em todos, e a v5.7 em nenhum dos que foram comparados com essa câmera. Os testes antigos de mina e a bateria geral deram o mesmo resultado. Compilada nos Luau 0.600 a 0.720 e no atual. Falta confirmar no Westbound.
+- v5.7, 01/01/2027. O usuário mandou 4 prints do Westbound (Dig Site da Rust Ridge Quarry, picareta na mão, 1ª pessoa) e pediu uma opção que ande e quebre a parede de pedra. Seção MINERAR SOZINHO (aba Extra, fechada); não fica salva ligada.
   - Ao ligar, a pedra que está no círculo por 1 s, com o menu fora do meio, vira a amostra (`amostra`/`ehPedra`: material do Terrain, ou material, cor e nome/pasta da peça). Só cava igual a ela.
   - Nove raios na altura de canela, peito e cabeça escolhem o ponto (`olharFrente`); confere da cabeça se a batida acerta e prefere ponto com pedra em volta. Sem pedra na altura do corpo, quebra o teto. `escolherRumo` procura a mais perto em volta, até 45 studs, sem passar de 130 de onde ligou.
   - Anda com `jogador:Move` logo depois do controle do Roblox, vira a câmera em `tiro.mirarMina` e clica com `SendMouseButtonEvent` (0,25 s apertado, 0,1 s solto). Não pisa onde não há chão.
