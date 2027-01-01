@@ -1,5 +1,5 @@
--- CÍRCULO HUD v7.5
-local VERSAO = "7.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.6
+local VERSAO = "7.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -4051,13 +4051,25 @@ do
 		return #nomes >= 3 and table.concat(nomes, ",", 1, math.min(#nomes, 12)) or nil
 	end
 
+	-- Figura de menu, pódio ou ranking: tem o corpo e até o nome de um player, mas não é ele
+	function alvos.nomeDeVitrine(caminho)
+		caminho = soLetras(caminho)
+		for _, palavra in ipairs({ "showcase", "vitrine", "podium", "leaderboard", "statue", "mannequin", "manequim", "previewroom",
+			"menuroom", "menuscene", "displayroom", "toplayers", "topplayers", "halloffame" }) do
+			if caminho:find(palavra, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
 	function alvos.aprendido(modelo)
 		local sabe = cfg.corpos[jogo]
 		if type(sabe) ~= "table" or not modelo.Parent then
 			return false
 		end
 		for _, caminho in ipairs(type(sabe.caminhos) == "table" and sabe.caminhos or {}) do
-			if modelo.Parent.Name == caminho:match("[^/]*$") and modelo.Parent:GetFullName():gsub("%.", "/") == caminho then
+			if modelo.Parent.Name == caminho:match("[^/]*$") and not alvos.nomeDeVitrine(caminho) and modelo.Parent:GetFullName():gsub("%.", "/") == caminho then
 				return true
 			end
 		end
@@ -4364,14 +4376,19 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 	-- O jogo usa corpo próprio para todo mundo? Vale quando o seu também está escondido, por 3 segundos.
 	local trocaDesde, trocaGeral = nil, false
 	local euLonge = false -- o seu corpo normal não é o que a câmera segue
+	-- O jogo não deixa no seu aparelho o personagem dos outros, só o seu. O corpo deles é montado pelo próprio jogo,
+	-- sem nome nenhum. Vale quando falta o personagem de metade dos players por 3 segundos.
+	local semCorpo, faltaDesde, quantosFaltam, avatares = false, nil, 0, setmetatable({}, { __mode = "k" })
 	local function conferirTroca()
 		local outros, faltam, eu = 0, 0, nil
+		quantosFaltam = 0
 		for _, dados in ipairs(lista) do
 			if dados.player == jogador then
 				eu = dados
 			else
 				outros = outros + 1
 				faltam = faltam + (dados.escondido and 1 or 0)
+				quantosFaltam = quantosFaltam + (dados.semNada and 1 or 0)
 				-- guardados todos no mesmo canto: ali não tem ninguém de verdade
 				dados.guardado = false
 				for _, outro in ipairs(dados.sumido and dados.posicao and lista or {}) do
@@ -4381,6 +4398,12 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 					end
 				end
 			end
+		end
+		if outros > 0 and quantosFaltam * 2 >= outros then
+			faltaDesde = faltaDesde or os.clock()
+			semCorpo = semCorpo or os.clock() - faltaDesde >= 3
+		elseif quantosFaltam * 4 < outros or outros == 0 then
+			faltaDesde, semCorpo = nil, false
 		end
 		local camera = workspace.CurrentCamera
 		local meuLonge = eu and camera and (eu.sumido or not eu.posicao
@@ -4417,6 +4440,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			table.insert(lista, {
 				player = outro,
 				sumido = sumido, -- não tem corpo normal, ou ele está todo invisível
+				semNada = not corpo or not corpo:IsDescendantOf(workspace),
 				-- personagem normal escondido: o player deve estar usando outro corpo
 				escondido = sumido or not raiz or raiz.Anchored
 					or (outro ~= jogador and cabeca ~= nil and cabeca:IsA("BasePart") and cabeca.Transparency >= 0.9),
@@ -4562,8 +4586,89 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		return euLonge
 	end
 
+	-- Parado, preso no lugar e com nome de vitrine
+	local function ehVitrine(modelo, info)
+		local raiz = info.raiz
+		if info.saiuDoLugar or not raiz or not raiz.Anchored then
+			return false
+		end
+		info.nasceuEm = info.nasceuEm or raiz.Position
+		info.saiuDoLugar = (raiz.Position - info.nasceuEm).Magnitude > 3 or nil
+		if info.vitrine == nil then
+			info.vitrine = alvos.nomeDeVitrine(modelo:GetFullName())
+		end
+		return info.vitrine and not info.saiuDoLugar
+	end
+
+	-- Corpo de gente, com roupa ou acessório de avatar, fora de pasta de bicho ou de cadáver
+	local function pareceAvatar(modelo, info)
+		local agora = os.clock()
+		if agora < (info.avatarEm or 0) then
+			return info.avatar
+		end
+		-- acabou de aparecer: a roupa pode chegar um pouco depois
+		info.avatarVezes = (info.avatarVezes or 0) + 1
+		info.avatarEm = agora + (info.avatarVezes < 8 and 0.4 or 4 + math.random())
+		info.avatar = false
+		if info.manual or (info.corpo or 1) < 4 or not (modelo:FindFirstChild("Right Arm") or modelo:FindFirstChild("RightUpperArm")) then
+			return false
+		end
+		local acima = modelo
+		while acima and acima ~= workspace do
+			local nome = soLetras(acima.Name)
+			for _, palavra in ipairs({ "npc", "enem", "zomb", "mob", "monster", "boss", "corpse", "cadaver", "ragdoll", "dead", "dummy", "bot" }) do
+				if nome:find(palavra, 1, true) and nome ~= "bottom" then
+					return false
+				end
+			end
+			acima = acima.Parent
+		end
+		if not info.humanoide then
+			info.avatar = true -- corpo inteiro montado pelo jogo: a roupa vem pintada nas peças
+			return true
+		end
+		local tipos, quantos = {}, info.humanoide:FindFirstChildOfClass("HumanoidDescription") and 1 or 0
+		for _, item in ipairs(modelo:GetChildren()) do
+			local tipo = item:IsA("Accessory") and "Accessory" or item:IsA("Clothing") and item.ClassName or item:IsA("BodyColors") and "BodyColors"
+			if tipo and not tipos[tipo] then
+				tipos[tipo], quantos = true, quantos + 1
+			end
+		end
+		info.avatar = quantos >= 2
+		return info.avatar
+	end
+
+	-- Sem personagem para ninguém: o corpo de avatar solto no mapa é de um player. Se tiver bem mais corpos do que
+	-- players faltando, são NPCs com roupa.
+	local function corpoDeQuemFalta(modelo, info)
+		if not faltaDesde or not pareceAvatar(modelo, info) then
+			return false
+		end
+		local agora, quantos = os.clock(), 0
+		avatares[modelo] = agora -- já conta durante os 3 segundos de espera
+		if not semCorpo then
+			return false
+		end
+		for _, em in pairs(avatares) do
+			quantos = quantos + (agora - em < 1 and 1 or 0)
+		end
+		return quantos <= quantosFaltam + 2
+	end
+
+	function alvos.comoEstao()
+		local quantos = 0
+		for _, em in pairs(avatares) do
+			quantos = quantos + (os.clock() - em < 1 and 1 or 0)
+		end
+		return string.format("sem personagem: %d (%s), corpos de avatar: %d, troca geral %s, meu corpo longe %s", quantosFaltam,
+			semCorpo and "jogo esconde" or "normal", quantos, tostring(trocaGeral), tostring(euLonge))
+	end
+
 	-- Guarda o corpo que é de player mas não é o Character dele. Devolve true se é gente, e não NPC.
 	local function guardarCorpo(modelo, info, dePlayer, camera)
+		if ehVitrine(modelo, info) then
+			return true -- não é ninguém
+		end
 		local dono = info.de or info.peloNome and dadosDe(info.peloNome) or (info.grudado or 0) >= 3 and info.colado or nil
 		if info.normal then
 			return false -- é o Character mesmo
@@ -4572,7 +4677,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			return true
 		end
 		local quem = dono and dono.player
-		if not quem and not dePlayer and not info.aprendido and not trocaGeral then
+		if not quem and not dePlayer and not info.aprendido and not trocaGeral and not corpoDeQuemFalta(modelo, info) then
 			return false
 		elseif (info.corpo or 1) < 2 and not info.aprendido then
 			return false -- arma ou enfeite
@@ -5600,7 +5705,7 @@ function npcsVivos(camera)
 					if gente and info.dados then
 						info.dados.vida, info.dados.vidaMax = vida, vidaMax
 					end
-					if vivo and not dePlayer and not (gente and (info.comigo or 0) >= 3) and (humanoide or info.manual or cfg.espNpcExtra) then
+					if vivo and not dePlayer and not (gente and not info.dados) and not (gente and (info.comigo or 0) >= 3) and (humanoide or info.manual or cfg.espNpcExtra) then
 						local alvo = info.alvo or { personagem = modelo, npc = true }
 						info.alvo = alvo
 						alvo.gente = gente -- o ESP já marca como player
@@ -8574,6 +8679,37 @@ do
 				table.insert(linhas, i .. ": " .. alvos.estadoDoPlayer(outro))
 			end
 		end
+		local camera, minhaRaiz = workspace.CurrentCamera, jogador.Character and jogador.Character:FindFirstChild("HumanoidRootPart")
+		table.insert(linhas, string.format("câmera a %s studs do meu corpo, %s", minhaRaiz and math.floor((camera.CFrame.Position - minhaRaiz.Position).Magnitude) or "?",
+			camera.CameraType.Name))
+		table.insert(linhas, alvos.comoEstao())
+
+		-- o que o script acha que é gente ou bicho, do mais perto para o mais longe
+		table.insert(linhas, "\n== CORPOS ==")
+		local corpos = {}
+		for item, info in pairs(npcs) do
+			if item.Parent and info.raiz and info.raiz.Parent and item ~= jogador.Character then
+				table.insert(corpos, { item = item, info = info, longe = (info.raiz.Position - camera.CFrame.Position).Magnitude })
+			end
+		end
+		table.sort(corpos, function(a, b)
+			return a.longe < b.longe
+		end)
+		table.insert(linhas, #corpos .. " no total")
+		for i = 1, math.min(14, #corpos) do
+			local item, info = corpos[i].item, corpos[i].info
+			local ponto, naTela = camera:WorldToViewportPoint(info.raiz.Position)
+			local atributos = {}
+			for nome in pairs(item:GetAttributes()) do
+				table.insert(atributos, nome)
+			end
+			table.sort(atributos)
+			table.insert(linhas, string.format("%s, %d studs, %s, %s%s%s%s, votos %s, %d filhos%s", item:GetFullName(), corpos[i].longe,
+				naTela and string.format("tela %d,%d", ponto.X, ponto.Y) or "fora da tela", info.dados and "player" or "npc",
+				info.humanoide and string.format(", vida %.0f/%.0f", info.humanoide.Health, info.humanoide.MaxHealth) or ", sem Humanoid",
+				info.avatar and ", avatar" or "", info.raiz.Anchored and ", ancorado" or "", tostring(info.votos), #item:GetChildren(),
+				#atributos > 0 and ", atributos " .. table.concat(atributos, " "):sub(1, 120) or ""))
+		end
 		table.insert(linhas, "\n== SE MEXEU ==")
 		for i = 1, math.min(15, #ordem) do
 			local dono = ordem[i]
@@ -8594,6 +8730,8 @@ do
 			table.insert(linhas, "filhos: " .. dados.filhos)
 			if Players:GetPlayerFromCharacter(modelo) then
 				frase = "Esse já é o corpo normal de um player."
+			elseif alvos.nomeDeVitrine(modelo:GetFullName()) then
+				frase = "Esse é um boneco do menu, não é um player. Entre na partida, mire em um player e toque de novo."
 			elseif modelo:IsDescendantOf(pastaEsp) or modelo:GetExtentsSize().Magnitude > 25 then
 				frase = "O que está no círculo é grande demais para ser um player."
 			else
@@ -8606,10 +8744,16 @@ do
 			end
 		end
 		table.insert(linhas, "\n== MAPA ==")
-		for i, item in ipairs(workspace:GetChildren()) do
-			if i <= 40 then
-				table.insert(linhas, item.Name .. " (" .. item.ClassName .. ", " .. #item:GetChildren() .. ")")
+		local iguais, mapa = {}, {}
+		for _, item in ipairs(workspace:GetChildren()) do
+			local linha = item.Name .. " (" .. item.ClassName .. ", " .. #item:GetChildren() .. ")"
+			if not iguais[linha] then
+				table.insert(mapa, linha)
 			end
+			iguais[linha] = (iguais[linha] or 0) + 1
+		end
+		for i = 1, math.min(50, #mapa) do
+			table.insert(linhas, mapa[i] .. (iguais[mapa[i]] > 1 and " x" .. iguais[mapa[i]] or ""))
 		end
 
 		local relatorio = table.concat(linhas, "\n")

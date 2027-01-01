@@ -150,7 +150,15 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 7.5, 01/01/2027. O usuário mandou vídeo do FPS de blocos (20:37 a 20:40, provavelmente já na v7.4) e disse que os times parecem ter funcionado. O vídeo mostra que ele joga no controle e que a arma vira pelo analógico falso ("pelo controle"), não pelo toque: as correções da v7.4 para toque não valiam para ele.
+- Versão atual: 7.6, 01/01/2027. O usuário colou o diagnóstico "Ensinar o corpo" de um jogo novo (jogo 10775238060, lugar 124079485347539): os 12 outros players estão sem personagem no aparelho dele, só o dele aparece.
+  - O diagnóstico foi feito com a câmera no menu: no círculo estava `ShowcaseRoom.Dancer1`, um boneco de vitrine com o UserId de um player. O script aprendeu essa pasta como corpo de player e ligou o boneco ao player 6.
+  - Vitrine (`alvos.nomeDeVitrine`, `ehVitrine`): boneco ancorado, parado e com nome de menu, pódio ou ranking não é player nem NPC. O botão de ensinar recusa, e a pasta já aprendida é ignorada.
+  - `semCorpo`: se metade ou mais dos players está sem personagem por 3 s, corpo de avatar solto no mapa vale como player, mesmo com o dele normal. Fora: pastas de NPC, zumbi, cadáver etc., e quando há bem mais corpos do que players faltando.
+  - Suposição não confirmada: os corpos dos outros são os modelos `Model` com 17 ou 18 filhos soltos em Workspace.
+  - Diagnóstico novo: lista CORPOS (até 14, do mais perto ao mais longe, com o que o script acha de cada um), distância da câmera ao corpo dele, e o MAPA junta os repetidos.
+  - Testes: compilou nas 30 combinações; globais iguais; `semcorpo.sh` (novo): a v7.5 não travava em ninguém e seguia o boneco de vitrine, a v7.6 trava no corpo certo e não confunde NPC; corpos.sh e a bateria geral iguais à v7.5.
+  - Falta ele confirmar nesse jogo. Se falhar, pedir o diagnóstico feito dentro da partida, com um player no círculo.
+- v7.5, 01/01/2027. O usuário mandou vídeo do FPS de blocos (20:37 a 20:40, provavelmente já na v7.4) e disse que os times parecem ter funcionado. O vídeo mostra que ele joga no controle e que a arma vira pelo analógico falso ("pelo controle"), não pelo toque: as correções da v7.4 para toque não valiam para ele.
   - O que o vídeo mostra: várias vezes o centro da tela está no inimigo e a linha Olhar fica em "virando a arma, pelo controle" por 1 a 3 s enquanto ele anda e atira.
   - Causa reproduzida no simulador (não confirmada no Roblox): andando, o controle de verdade avisa o jogo sem parar e cada aviso traz junto o analógico direito parado, que apaga o valor do script. Com 80% a 90% dos quadros apagados, a arma ficava na cabeça 23% a 56% do tempo.
   - Três caminhos (`caminho.qual`, guardado em `cfg.giros[jogo].caminho`): 1 = o próprio controle, mandando o valor de novo no começo do quadro (`reforcar`, só ligado enquanto gira); 2 = um controle a mais (`CONTROLE_NOVO`); 3 = trancos de mouse ou toque (os `JEITOS` da v7.4). Troca quando o analógico está todo virado por 0,25 s e a arma continua longe, só com ele andando. O status diz "controle", "controle extra" ou "tranco".
