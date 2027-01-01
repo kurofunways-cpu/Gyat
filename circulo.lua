@@ -1,5 +1,5 @@
--- CÍRCULO HUD v4.7
-local VERSAO = "4.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v4.8
+local VERSAO = "4.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -38,6 +38,8 @@ local PADRAO = {
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
+	servidorOrdem = 1,          -- aba Extra: 1 = mais cheios, 2 = mais vazios, 3 = menor ping
+	servidoresVistos = {},      -- [servidor] = hora em que você esteve nele, por 3 horas
 	modoLeve = false,           -- aba Extra
 	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
 	visoes = {},                -- aba Extra: [jogo] = "terceira"; sem nada = visão do jogo
@@ -1002,6 +1004,234 @@ texto(novaLinha(abaExtra, 32), podeSalvar and "Suas configurações são salvas 
 	TextColor3 = COR_TEXTO_FRACO,
 	TextSize = 12,
 })
+
+---------- Servidores: trocar para outro ou escolher na lista
+do
+	local TeleportService = game:GetService("TeleportService")
+	local ORDENS = { "mais cheios", "mais vazios", "menor ping" }
+	local MAXIMO = 25 -- linhas de cada vez
+	local LEMBRAR = 3 * 60 * 60 -- segundos
+	local LOADER = "if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1) "
+		.. 'local f,e=loadstring(game:HttpGet("https://raw.githubusercontent.com/' .. REPOSITORIO
+		.. "/main/" .. ARQUIVO_SCRIPT .. '")) if f then f() else warn(e) end'
+	local secao = adicionarSecao(abaExtra, "SERVIDORES", true)
+	local servidores, mostrados = {}, 0 -- { id, jogadores, vagas, ping }
+	local linhas = {}
+	local ocupado, indo = false, nil -- indo = servidor para onde está trocando
+	local naFila = false
+	local proximaBusca = 0
+	local status
+
+	local function avisar(frase)
+		if gui.Parent then
+			status.Text = frase
+		end
+	end
+
+	-- Este servidor e os de antes, para a troca não te levar de volta
+	local function lembrar(id)
+		local vistos, agora = {}, os.time()
+		for outro, hora in pairs(cfg.servidoresVistos) do
+			if type(hora) == "number" and agora - hora < LEMBRAR then
+				vistos[outro] = hora
+			end
+		end
+		if id ~= "" then
+			vistos[id] = agora
+		end
+		cfg.servidoresVistos = vistos
+	end
+	lembrar(game.JobId)
+
+	local function buscar()
+		local ordem = cfg.servidorOrdem == 2 and "Asc" or "Desc"
+		local resposta = HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games/" .. game.PlaceId
+			.. "/servers/Public?excludeFullGames=true&limit=100&sortOrder=" .. ordem))
+		assert(type(resposta) == "table" and type(resposta.data) == "table", "resposta sem servidores")
+		local lista = {}
+		for _, item in ipairs(resposta.data) do
+			local jogadores, vagas = tonumber(item.playing) or 0, tonumber(item.maxPlayers) or 0
+			if type(item.id) == "string" and item.id ~= game.JobId and jogadores < vagas then
+				table.insert(lista, { id = item.id, jogadores = jogadores, vagas = vagas, ping = tonumber(item.ping) })
+			end
+		end
+		table.sort(lista, function(a, b)
+			if cfg.servidorOrdem == 3 and a.ping ~= b.ping then
+				return (a.ping or math.huge) < (b.ping or math.huge)
+			elseif a.jogadores ~= b.jogadores then
+				if cfg.servidorOrdem == 2 then
+					return a.jogadores < b.jogadores
+				end
+				return a.jogadores > b.jogadores
+			end
+			return a.id < b.id
+		end)
+		return lista
+	end
+
+	-- Busca fora do menu, porque a resposta demora. "pronto" recebe a lista.
+	local function comLista(pronto)
+		if ocupado then
+			return
+		elseif os.clock() < proximaBusca then
+			pronto(servidores) -- o Roblox bloqueia quem pergunta rápido demais
+			return
+		end
+		ocupado = true
+		avisar("Procurando servidores...")
+		task.spawn(function()
+			local certo, lista = pcall(buscar)
+			ocupado = false
+			if not gui.Parent then
+				return
+			elseif not certo then
+				warn("Círculo HUD: servidores: " .. tostring(lista))
+				avisar(tostring(lista):find("429", 1, true) and "O Roblox pediu para esperar. Tente em 1 minuto."
+					or "Não consegui a lista. Tente de novo daqui a pouco.")
+				return
+			end
+			proximaBusca = os.clock() + 10
+			servidores = lista
+			pronto(lista)
+		end)
+	end
+
+	local function entrar(servidor)
+		if indo then
+			return
+		end
+		indo = servidor
+		avisar(string.format("Entrando no servidor com %d/%d jogadores...", servidor.jogadores, servidor.vagas))
+		lembrar(game.JobId)
+		salvarAgora()
+		-- Deixa o HUD pronto para abrir sozinho lá, se o executor tiver essa função
+		naFila = naFila or pcall(function()
+			(queue_on_teleport or queueonteleport)(LOADER)
+		end)
+		local certo, erro = pcall(function()
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, servidor.id, jogador)
+		end)
+		if not certo then
+			warn("Círculo HUD: troca de servidor: " .. tostring(erro))
+			indo = nil
+			avisar("Não deu para trocar. Tente outro servidor.")
+		end
+		task.delay(20, function()
+			if indo == servidor then
+				indo = nil
+				avisar("Demorou demais. Tente outro servidor.")
+			end
+		end)
+	end
+
+	table.insert(conexoes, TeleportService.TeleportInitFailed:Connect(function(quem, resultado)
+		if quem ~= jogador or not indo then
+			return
+		end
+		local cheio = resultado == Enum.TeleportResult.GameFull or resultado == Enum.TeleportResult.GameEnded
+		for i, servidor in ipairs(servidores) do
+			if servidor == indo then
+				table.remove(servidores, i) -- não oferece de novo
+				break
+			end
+		end
+		indo = nil
+		avisar(cheio and "Esse servidor encheu ou fechou. Escolha outro." or "O jogo não deixou trocar. Tente outro servidor.")
+	end))
+
+	adicionarBotao(abaExtra, "Trocar de servidor", function()
+		comLista(function(lista)
+			local novos = {}
+			for _, servidor in ipairs(lista) do
+				-- com folga de 2 vagas, para não encher enquanto você entra
+				if not cfg.servidoresVistos[servidor.id] and servidor.vagas - servidor.jogadores >= 2 then
+					table.insert(novos, servidor)
+				end
+			end
+			if #novos == 0 then
+				avisar(#lista == 0 and "Não há outro servidor com vaga agora." or "Você já esteve em todos. Escolha um na lista.")
+				return
+			end
+			entrar(novos[math.random(1, math.min(10, #novos))])
+		end)
+	end)
+
+	local desenhar
+	local mostrarMais
+	desenhar = function(comecar)
+		if comecar then
+			for _, linhaAntiga in ipairs(linhas) do
+				linhaAntiga:Destroy()
+			end
+			linhas, mostrados = {}, 0
+		end
+		if mostrarMais then
+			mostrarMais:Destroy()
+			mostrarMais = nil
+		end
+		local ate = math.min(#servidores, mostrados + MAXIMO)
+		for i = mostrados + 1, ate do
+			local servidor = servidores[i]
+			local nome = string.format("%d/%d jogadores%s%s", servidor.jogadores, servidor.vagas,
+				servidor.ping and string.format("  %d ms", servidor.ping) or "",
+				cfg.servidoresVistos[servidor.id] and "  (já foi)" or "")
+			local confirmarAte = 0
+			local botao
+			botao = adicionarBotao(secao, nome, function()
+				if os.clock() < confirmarAte then
+					entrar(servidor)
+					return
+				end
+				-- pede outro toque, para você não sair do jogo por engano ao rolar a lista
+				confirmarAte = os.clock() + 3
+				botao.Text = "Toque de novo para entrar"
+				task.delay(3, function()
+					if botao.Parent and os.clock() >= confirmarAte then
+						botao.Text = nome
+					end
+				end)
+			end)
+			table.insert(linhas, botao.Parent)
+		end
+		mostrados = ate
+		if ate < #servidores then
+			mostrarMais = adicionarBotao(secao, "Mostrar mais", function()
+				desenhar(false)
+			end).Parent
+		end
+		avisar(#servidores == 0 and "Não há outro servidor com vaga agora."
+			or string.format("%d servidores com vaga. Mostrando %d.", #servidores, ate))
+	end
+
+	local ordem
+	local function mostrarOrdem()
+		ordem.Text = "Ordem: " .. (ORDENS[cfg.servidorOrdem] or ORDENS[1])
+	end
+	adicionarBotao(abaExtra, "Ver lista de servidores", function()
+		comLista(function()
+			desenhar(true)
+		end)
+	end)
+	ordem = adicionarBotao(abaExtra, "", function()
+		if ocupado then
+			return
+		end
+		cfg.servidorOrdem = cfg.servidorOrdem % #ORDENS + 1
+		salvarEm = os.clock() + 1
+		mostrarOrdem()
+		if mostrados > 0 then
+			proximaBusca = 0 -- a ordem muda quais servidores o Roblox manda
+			comLista(function()
+				desenhar(true)
+			end)
+		end
+	end)
+	mostrarOrdem()
+	status = texto(novaLinha(abaExtra, 32), "Escolha um servidor ou deixe o HUD escolher.", {
+		TextColor3 = COR_TEXTO_FRACO,
+		TextSize = 12,
+	})
+end
 
 fps = { quadros = 0, total = 0, desde = os.clock() }
 adicionarSecao(abaExtra, "DESEMPENHO", true)
