@@ -150,7 +150,7 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 6.8, 01/01/2027. O usuário relatou que na v6.7 a arma fica congelada no primeiro lugar em que pegou o alvo e os tiros vão como no começo (antes da v6.3). Piora causada pela v6.7.
+- Versão atual: 6.8, 01/01/2027. O usuário relatou que na v6.7 a arma fica congelada no primeiro lugar em que pegou o alvo e os tiros vão como no começo (antes da v6.3). Ele lembrou que as duas versões anteriores já tinham o problema, só que menos: o defeito começou na v6.5 e piorou na v6.7.
   - Causa provável, que explica também os relatos da v6.5 à v6.7: o jogo não vê o toque relâmpago da v6.5 (encostar, arrastar e levantar no mesmo quadro). Simulado com um jogo que olha o dedo uma vez por quadro: a v6.6 levava 1,9 s testando estilos até cair no antigo ("demora uns segundos"), não alinhava atirando, e no controle o boneco andava 14% a 19% do tempo. A v6.7 tomava o coice por efeito do dedo, confirmava o estilo errado e não saía mais dele. A v6.4, com o dedo normal, alinha.
   - Os quatro estilos saíram. `girarComDedo` é um só: encosta em um quadro, arrasta até 50 pixels por quadro e, no controle, só levanta depois de ver o jogo girar. Na tela o dedo pode ficar encostado.
   - Só confia no toque (`giro.confirmado`, `miraDoJogo.dedoFunciona`) depois de três giros seguidos perto do pedido. Sem efeito: espera mais quadros antes de arrastar (`giro.repouso`), muda de lugar na tela e volta ao palpite. Se já funcionou no jogo, insiste.
