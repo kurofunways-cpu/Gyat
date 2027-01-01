@@ -1,5 +1,5 @@
--- CÍRCULO HUD v6.9
-local VERSAO = "6.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.0
+local VERSAO = "7.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -42,6 +42,7 @@ local PADRAO = {
 	deltaSumir = true,          -- aba Extra: o ícone some com o toque junto; false = fica invisível e o toque abre
 	trocaArmas = {},            -- aba Extra: [jogo] = { ligada, botoes, jeito, vagas, lugares }
 	abrirSozinho = true,        -- aba Extra: abre de novo ao mudar de servidor ou de lugar
+	secoes = {},                -- [categoria] = true minimizada, false aberta: só as que você mexeu
 	fechado = false,            -- você fechou no X: não abre sozinho até você executar de novo
 	servidorOrdem = 1,          -- aba Extra: 1 = mais cheios, 2 = mais vazios, 3 = menor ping
 	servidores = {},            -- [servidor] = { em, mortes, lugar, perto }: o que você viu em cada um, por 3 dias
@@ -629,6 +630,11 @@ end
 -- Título que abre e fecha o que está dentro dele. O que for criado depois na aba entra nesta seção.
 local function adicionarSecao(aba, nome, fechada)
 	aba.secoes = aba.secoes + 1
+	local chave = nome:gsub("%s*%(.*$", "") -- "ATUALIZAÇÃO (VERSÃO 7.0)" muda a cada versão
+	local salva = cfg.secoes[chave]
+	if type(salva) == "boolean" then
+		fechada = salva
+	end
 	local secao = {
 		lista = aba.lista, ordem = aba.secoes * 100000, itens = 0, linhas = {}, fechada = fechada or false,
 	}
@@ -672,6 +678,8 @@ local function adicionarSecao(aba, nome, fechada)
 	desenhar()
 	botao.Activated:Connect(function()
 		secao.fechada = not secao.fechada
+		cfg.secoes[chave] = secao.fechada
+		salvarEm = os.clock() + 1
 		desenhar()
 		redesenhar() -- volta a esconder os ajustes de opções desligadas
 	end)
@@ -955,6 +963,18 @@ adicionarOpcao(abaMira, "Travar atrás da parede", "cameraParede")
 adicionarOpcao(abaMira, "Sem limite de distância", "cameraSemLimite")
 adicionarSlider(abaMira, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
 adicionarSlider(abaMira, "Altura na cabeça", "miraAltura", -300, 100, 25, "%")
+do
+	local copiar
+	copiar = adicionarBotao(abaMira, "Copiar diagnóstico da mira", function()
+		copiar.Text = miraDoJogo.diagnostico()
+		task.delay(4, function()
+			if gui.Parent then
+				copiar.Text = "Copiar diagnóstico da mira"
+			end
+		end)
+	end)
+	copiar.TextTruncate = Enum.TextTruncate.AtEnd
+end
 
 adicionarSecao(abaMira, "LUGAR DO CÍRCULO", true)
 do
@@ -4328,6 +4348,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 
 	-- O jogo usa corpo próprio para todo mundo? Vale quando o seu também está escondido, por 3 segundos.
 	local trocaDesde, trocaGeral = nil, false
+	local euLonge = false -- o seu corpo normal não é o que a câmera segue
 	local function conferirTroca()
 		local outros, faltam, eu = 0, 0, nil
 		for _, dados in ipairs(lista) do
@@ -4349,6 +4370,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		local camera = workspace.CurrentCamera
 		local meuLonge = eu and camera and (eu.sumido or not eu.posicao
 			or math.min((eu.posicao - camera.CFrame.Position).Magnitude, (eu.posicao - camera.Focus.Position).Magnitude) > 60)
+		euLonge = meuLonge and true or false
 		if meuLonge and outros > 0 and faltam * 2 >= outros then
 			trocaDesde = trocaDesde or os.clock()
 			trocaGeral = trocaGeral or os.clock() - trocaDesde >= 3
@@ -4574,7 +4596,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
 		local dados = dadosDe(player)
 		if not raiz or dados and dados.sumido
-			or (trocaGeral or dados and dados.escondido) and (raiz.Position - troca.raiz.Position).Magnitude > 8 then
+			or (trocaGeral or euLonge or dados and dados.escondido) and (raiz.Position - troca.raiz.Position).Magnitude > 8 then
 			return troca -- com o corpo normal à vista, o outro com o nome dele é cadáver, cópia ou bicho
 		end
 		return nil
@@ -4693,6 +4715,102 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		return nomes
 	end
 
+	-- Letras feitas de imagem não têm texto para ler. Aí vale qualquer desenho que ande junto com a cabeça:
+	-- letreiro do mapa com texto ou imagem, ou peça da tela que muda de lugar.
+	local soltos, antesEm, nomeVistoEm = {}, {}, -99 -- soltos = [peça da tela] = true: já se mexeu
+	local function procurarSoltos(tela)
+		local agora = {}
+		for _, item in ipairs(playerGui:GetDescendants()) do
+			if (item:IsA("ImageLabel") or item:IsA("TextLabel")) and not etiquetas[item] then
+				local tamanho = item.AbsoluteSize
+				if tamanho.Y > 2 and tamanho.Y < tela.Y * 0.08 and tamanho.X < tela.X * 0.3 and not item:IsDescendantOf(gui) and not item:IsDescendantOf(guiEsp)
+					and not item:FindFirstAncestorWhichIsA("BillboardGui") then
+					local canto = item.AbsolutePosition
+					local antes = antesEm[item]
+					agora[item] = canto
+					if antes and (math.abs(antes.X - canto.X) + math.abs(antes.Y - canto.Y)) > 6 then
+						soltos[item] = true
+					end
+				end
+			elseif item:IsA("BillboardGui") then
+				alvos.letreiros[item] = true
+			end
+		end
+		antesEm = agora
+		for item in pairs(soltos) do
+			if not agora[item] then
+				soltos[item] = nil
+			end
+		end
+	end
+
+	local function corDoDesenho(item)
+		return corDe(item:IsA("ImageLabel") and item.ImageColor3 or item.TextColor3)
+	end
+
+	-- Mesma lista de nomesAgora, mas sem saber de quem é
+	local function desenhosAgora(tela)
+		local nomes, pecas, quantos = {}, {}, 0
+		for letreiro in pairs(alvos.letreiros) do
+			local lugar = letreiro.Parent and letreiro.Enabled and not letreiro:IsDescendantOf(guiEsp) and not letreiro:IsDescendantOf(pastaEsp)
+				and ondeFica(letreiro.Adornee or letreiro.Parent)
+			for _, item in ipairs(lugar and letreiro:GetDescendants() or {}) do
+				-- número solto costuma ser vida, que o inimigo também tem
+				if (item:IsA("ImageLabel") or item:IsA("TextLabel") and #item.Text >= 2 and not tonumber((item.Text:gsub("[%s%%/]", "")))) and miraDoJogo.visivel(item) then
+					table.insert(nomes, { cor = corDoDesenho(item), lugar = lugar + letreiro.StudsOffsetWorldSpace + letreiro.StudsOffset * Vector3.new(0, 1, 0) })
+					break
+				end
+			end
+		end
+		for item in pairs(soltos) do
+			if quantos < 80 and item:IsDescendantOf(playerGui) and miraDoJogo.visivel(item) then
+				quantos = quantos + 1
+				local x, y = miraDoJogo.centroDe(item)
+				if x > 0 and y > 0 and x < tela.X and y < tela.Y then
+					table.insert(pecas, { cor = corDoDesenho(item), x = x, y = y, meio = item.AbsoluteSize.X / 2 })
+				end
+			end
+		end
+		-- letra por letra: junta as vizinhas da mesma linha em um nome só
+		table.sort(pecas, function(a, b)
+			return a.x < b.x
+		end)
+		local juntos = {}
+		for _, peca in ipairs(pecas) do
+			local dono = nil
+			for _, junto in ipairs(juntos) do
+				if math.abs(junto.y - peca.y) < tela.Y * 0.012 and peca.x - peca.meio - junto.fim < tela.Y * 0.03 then
+					dono = junto
+				end
+			end
+			if not dono then
+				dono = { y = peca.y, comeco = peca.x - peca.meio, cor = peca.cor }
+				table.insert(juntos, dono)
+			end
+			dono.fim = peca.x + peca.meio
+		end
+		for _, junto in ipairs(juntos) do
+			table.insert(nomes, { cor = junto.cor, x = (junto.comeco + junto.fim) / 2, y = junto.y, desenho = true })
+		end
+		return nomes
+	end
+
+	-- Dá para ver este ponto? Parede invisível e peça sem colisão do mapa não contam.
+	local function aVista(camera, corpo, ponto)
+		local olho, ignorar = camera.CFrame.Position, { corpo.modelo, camera, jogador.Character or camera, alvos.meuCorpo or camera }
+		for _ = 1, 6 do
+			filtroRaio.FilterDescendantsInstances = ignorar
+			local toque = workspace:Raycast(olho, ponto - olho, filtroRaio)
+			if not toque then
+				return true
+			elseif toque.Instance.Transparency < 0.5 and toque.Instance.CanCollide then
+				return false
+			end
+			table.insert(ignorar, toque.Instance)
+		end
+		return false
+	end
+
 	-- 10 vezes por segundo, só em jogo que troca os corpos
 	local function lerNomes(camera)
 		local agora, tela = os.clock(), camera.ViewportSize
@@ -4710,6 +4828,9 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			for _, item in ipairs(playerGui:GetDescendants()) do
 				guardarTexto(item, item:IsA("TextLabel") and #item.Text <= 24)
 			end
+			if agora - nomeVistoEm > 8 then
+				procurarSoltos(tela)
+			end
 			-- de que cor o placar mostra cada um, mesmo fechado
 			alvos.corNoPlacar = {}
 			for item in pairs(etiquetas) do
@@ -4726,6 +4847,11 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 
 		-- o alto de cada corpo, no mapa e na tela
 		local nomes, corposDaVez = nomesAgora(tela), {}
+		if agora - nomeVistoEm > 8 then
+			for _, desenho in ipairs(desenhosAgora(tela)) do
+				table.insert(nomes, desenho)
+			end
+		end
 		for modelo, info in pairs(npcs) do
 			if info.raiz and info.raiz.Parent and not info.normal and not info.recipiente and ((info.corpo or 1) >= 2 or info.humanoide)
 				and (info.comigo or 0) < 3 and modelo ~= alvos.meuCorpo then
@@ -4751,24 +4877,28 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 					custo = lado < 3 and para.Y > -2 and para.Y < corpo.info.topo + 6 and lado or nil
 				elseif corpo.alto.Z > 0 then
 					local lado, sobe = math.abs(nome.x - corpo.alto.X), corpo.alto.Y - nome.y
-					if lado < math.max(tela.Y * 0.03, corpo.altura * 0.6) and sobe > -math.max(tela.Y * 0.02, corpo.altura * 0.5) and sobe < tela.Y * 0.14 then
+					if lado < math.max(tela.Y * 0.03, corpo.altura * 0.6) and sobe < tela.Y * 0.14
+						and sobe > (nome.desenho and 0 or -math.max(tela.Y * 0.02, corpo.altura * 0.5)) then
 						custo = lado + math.abs(sobe) * 0.5
 					end
 				end
-				if custo and custo < menor and (not corpo.nome or custo < corpo.custo) then
+				if custo and custo < menor and (not corpo.comNome or custo < corpo.custo) then
 					melhor, menor = corpo, custo
 				end
 			end
 			if melhor then
-				melhor.nome, melhor.cor, melhor.custo = nome.player, nome.cor, menor
+				melhor.nome, melhor.cor, melhor.custo, melhor.comNome = nome.player or melhor.nome, nome.cor, menor, true
+				if nome.player then
+					nomeVistoEm = agora
+				end
 			end
 		end
 
 		local sabe, maisLonge, comNome, semNome, raios = lados.porNome(), 0, false, false, 0
-		local cores = {}
+		local cores, atravessa = {}, false
 		for _, corpo in ipairs(corposDaVez) do
 			local info = corpo.info
-			if corpo.nome then
+			if corpo.comNome then
 				-- nome que só aparece em quem está na mira não diz o lado
 				local naMira = math.abs(corpo.alto.X - tela.X / 2) < tela.Y * 0.1 and math.abs(corpo.alto.Y - tela.Y / 2) < tela.Y * 0.15
 				if sabe or not naMira or (info.votos or 0) > 0 then
@@ -4776,11 +4906,24 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 					maisLonge = math.max(maisLonge, corpo.longe)
 				end
 				info.longeComNome, info.semNomeDesde = math.max(info.longeComNome or 0, corpo.longe), nil
+				if not naMira then
+					alvos.nomeAte, alvos.nomeEm = math.max(alvos.nomeAte or 0, corpo.longe), agora
+				end
+				-- nome que aparece através da parede é marca de aliado: de inimigo nenhum jogo mostra
+				if not sabe and not naMira and info.votos and info.votos >= 3 and raios < 4 then
+					raios = raios + 1
+					if not aVista(camera, corpo, corpo.lugar + Vector3.new(0, info.topo * 0.6, 0)) then
+						info.atras = (info.atras or 0) + 1
+						atravessa = atravessa or info.atras >= 8
+					end
+				end
 				info.cor = corpo.cor or info.cor
-				info.nomes = info.nomes or {}
-				info.nomes[corpo.nome] = (info.nomes[corpo.nome] or 0) + 1
-				if info.nomes[corpo.nome] >= 3 and info.nomes[corpo.nome] > (info.nomes[info.peloNome] or 0) then
-					info.peloNome = corpo.nome
+				if corpo.nome then
+					info.nomes = info.nomes or {}
+					info.nomes[corpo.nome] = (info.nomes[corpo.nome] or 0) + 1
+					if info.nomes[corpo.nome] >= 3 and info.nomes[corpo.nome] > (info.nomes[info.peloNome] or 0) then
+						info.peloNome = corpo.nome
+					end
 				end
 			end
 			comNome = comNome or (info.votos or 0) >= 3
@@ -4792,17 +4935,16 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			local info, alto = corpo.info, corpo.alto
 			local naTela = alto.Z > 0 and alto.X > tela.X * 0.03 and alto.X < tela.X * 0.97 and alto.Y > tela.Y * 0.05 and alto.Y < tela.Y * 0.95
 			-- sem nome só diz algo se ele está à vista e mais perto do que alguém com nome
-			local perto = corpo.longe <= maisLonge * 1.1 or sabe and corpo.longe < 120
-			if not corpo.nome and (info.votos or 0) > 0 then
+			local haPouco = agora - (alvos.nomeEm or -99) < 10
+			local perto = corpo.longe <= math.max(maisLonge, haPouco and alvos.nomeAte or 0) * 1.1 or sabe and corpo.longe < 120
+			if not corpo.comNome and (info.votos or 0) > 0 then
 				-- era aliado e o nome sumiu. Se sumiram todos, deve ser a luneta ou um menu: espera 4 segundos
 				info.semNomeDesde = info.semNomeDesde or agora
 				perto = corpo.longe <= math.max(maisLonge, info.longeComNome or 0) * 1.1 and (maisLonge > 0 or agora - info.semNomeDesde > 4)
 			end
-			if not corpo.nome and naTela and perto and raios < 6 then
+			if not corpo.comNome and naTela and perto and raios < 8 then
 				raios = raios + 1
-				local olho = camera.CFrame.Position
-				filtroRaio.FilterDescendantsInstances = { corpo.modelo, camera, jogador.Character or camera, alvos.meuCorpo or camera }
-				if not workspace:Raycast(olho, corpo.lugar + Vector3.new(0, info.topo * 0.6, 0) - olho, filtroRaio) then
+				if aVista(camera, corpo, corpo.lugar + Vector3.new(0, info.topo * 0.6, 0)) then
 					info.votos = math.max(-8, (info.votos or 0) - 1)
 				elseif sabe then
 					info.votos = info.votos or 0
@@ -4810,10 +4952,13 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			end
 			semNome = semNome or (info.votos or 0) <= -5
 		end
+		if euLonge and comNome then
+			trocaGeral, trocaDesde = true, trocaDesde or agora -- tem nome de player em cima de corpo que não é o normal
+		end
 		-- nome azul em uns e vermelho em outros: quem diz o lado é a cor, e não ter ou não nome
 		if cores.azul and cores.vermelho then
 			alvos.duasCoresEm = agora
-		elseif comNome and semNome and not sabe and agora - (alvos.duasCoresEm or -99) > 30 then
+		elseif (comNome and semNome or atravessa) and not sabe and agora - (alvos.duasCoresEm or -99) > 30 then
 			lados.aprendeuNome()
 		end
 	end
@@ -4823,7 +4968,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 	local gentes, gentesDe = {}, nil
 	function alvos.gentes(camera)
 		atualizarPlayers()
-		local precisa = trocaGeral or cfg.corpos[tostring(game.GameId)] ~= nil
+		local precisa = trocaGeral or euLonge or cfg.corpos[tostring(game.GameId)] ~= nil
 		for _, dados in ipairs(precisa and {} or lista) do
 			precisa = precisa or dados.escondido and dados.player ~= jogador
 		end
@@ -4879,6 +5024,60 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			end
 		end
 		return melhor
+	end
+
+	-- Para o diagnóstico: o que o script sabe do jogo e o que está desenhado perto da cabeça de cada corpo
+	function alvos.verCorpos(camera, limpar)
+		atualizarPlayers()
+		local linhas, tela, contagem = {}, camera.ViewportSize, 0
+		table.insert(linhas, "troca geral " .. tostring(trocaGeral) .. ", meu corpo normal longe " .. tostring(euLonge) .. ", lendo " .. tostring(alvos.lendoNomes))
+		for i, dados in ipairs(lista) do
+			if i <= 10 then
+				table.insert(linhas, (dados.player == jogador and "eu: " or "p: ") .. limpar(alvos.estadoDoPlayer(dados.player), 200))
+			end
+		end
+		local quantos = { textos = 0, soltos = 0, letreiros = 0 }
+		for nome, lote in pairs({ textos = etiquetas, soltos = soltos, letreiros = alvos.letreiros }) do
+			for _ in pairs(lote) do
+				quantos[nome] = quantos[nome] + 1
+			end
+		end
+		table.insert(linhas, "textos " .. quantos.textos .. ", soltos " .. quantos.soltos .. ", letreiros " .. quantos.letreiros)
+		local margem = game:GetService("GuiService"):GetGuiInset()
+		for modelo, info in pairs(npcs) do
+			local alto = info.raiz and info.raiz.Parent and camera:WorldToViewportPoint(info.raiz.Position + Vector3.new(0, info.topo or 2, 0))
+			if alto and alto.Z > 0 and alto.X > 0 and alto.X < tela.X and alto.Y > 0 and alto.Y < tela.Y and contagem < 7 then
+				contagem = contagem + 1
+				table.insert(linhas, string.format("NA TELA %d: %s em %s, %d studs, votos %s, comigo %s", contagem, limpar(modelo.Name), limpar(modelo.Parent and modelo.Parent.Name or "-"),
+					(info.raiz.Position - camera.CFrame.Position).Magnitude, tostring(info.votos), tostring(info.comigo)))
+				local vistos = 0
+				for _, sobe in ipairs({ 0.02, 0.05, 0.09 }) do
+					local leu, itens = pcall(function()
+						return playerGui:GetGuiObjectsAtPosition(alto.X - margem.X, alto.Y - tela.Y * sobe - margem.Y)
+					end)
+					for _, item in ipairs(leu and itens or {}) do
+						if vistos < 6 and not item:IsDescendantOf(gui) and item.AbsoluteSize.X < tela.X * 0.5 then
+							vistos = vistos + 1
+							table.insert(linhas, "  tela: " .. item.ClassName .. " " .. limpar(item:GetFullName():sub(-90), 90) .. (item:IsA("TextLabel") and " \"" .. limpar(item.Text:sub(1, 30)) .. "\"" or ""))
+						end
+					end
+				end
+				for letreiro in pairs(alvos.letreiros) do
+					local onde = letreiro.Parent and ondeFica(letreiro.Adornee or letreiro.Parent)
+					if onde and (onde - info.raiz.Position).Magnitude < 9 and vistos < 9 then
+						vistos = vistos + 1
+						local dentro = {}
+						for i, item in ipairs(letreiro:GetDescendants()) do
+							if i <= 8 then
+								table.insert(dentro, item.ClassName .. (item:IsA("TextLabel") and "\"" .. limpar(item.Text:sub(1, 20)) .. "\"" or ""))
+							end
+						end
+						table.insert(linhas, "  letreiro: " .. limpar(letreiro:GetFullName():sub(-90), 90) .. (letreiro.Enabled and "" or " (desligado)") .. " { " .. table.concat(dentro, ", ") .. " }")
+					end
+				end
+			end
+		end
+		return linhas
 	end
 
 	-- Para o diagnóstico: { texto na tela ou no mapa, aparecendo }, e os corpos
@@ -5491,10 +5690,14 @@ local PAUSA_PARA_TRAVAR = 0.2 -- segundos sem mexer até poder travar de novo
 local TREMIDA = { solto = 4, travado = 10 } -- pixels em 0,15 s
 local ZONA_MORTA = { solto = 0.3, travado = 0.45 } -- força do analógico direito
 
-local function pararDeSeguir()
+local function pararDeSeguir(porque)
+	if seguindo and miraDoJogo.anotar then
+		miraDoJogo.anotar("SOLTOU: " .. (porque or "outro motivo"))
+	end
 	seguindo = nil
 	if miraDoJogo.soltarGiro then
-		miraDoJogo.soltarGiro()
+		-- o alvo morreu: pode vir outro já, então a arma continua de onde estava em vez de recomeçar
+		miraDoJogo.soltarGiro(porque == "alvo")
 	end
 end
 
@@ -6076,11 +6279,11 @@ do
 		seguindo.semCorpo = sumiu and (seguindo.semCorpo or os.clock()) or nil
 		if sumiu and os.clock() - seguindo.semCorpo > 0.1 then
 			alvos.recado = { texto = seguindo.nome .. ": o corpo sumiu", ate = os.clock() + 2 }
-			pararDeSeguir()
+			pararDeSeguir("alvo")
 		elseif not sumiu and alvos.zerou(seguindo.modelo, seguindo.player or seguindo.dono) then
 			local ficha = fichas[seguindo.modelo]
 			alvos.recado = { texto = seguindo.nome .. ": " .. (ficha and ficha.porque or "morreu"), ate = os.clock() + 2 }
-			pararDeSeguir()
+			pararDeSeguir("alvo")
 		end
 	end
 end
@@ -6299,11 +6502,15 @@ do
 		end
 	end })
 
-	function miraDoJogo.soltarGiro()
-		foraDesde = nil
+	function miraDoJogo.soltarGiro(esperar)
 		if not giro then
+			foraDesde = nil
+			return
+		elseif esperar == true and giro.modo == "dedo" then
+			giro.soltarEm = giro.soltarEm or os.clock() + 0.15
 			return
 		end
+		foraDesde = nil
 		pcall(function()
 			if giro.modo == "controle" and giro.id then
 				MANDAR.controle(0, 0)
@@ -6313,6 +6520,53 @@ do
 		end)
 		miraDoJogo.girouEm, miraDoJogo.girouModo = os.clock(), giro.modo
 		giro = nil
+	end
+
+	-- A cada quadro: não veio outro alvo, então levanta o dedo
+	function miraDoJogo.vigiarGiro()
+		if giro and giro.soltarEm and os.clock() > giro.soltarEm then
+			miraDoJogo.soltarGiro()
+		end
+	end
+
+	---------- Registro dos últimos segundos da trava, para o botão de diagnóstico. Sem nome de ninguém.
+	local registro = {}
+	miraDoJogo.dedosSeus = {} -- [toque] = true, só os seus
+	function miraDoJogo.anotar(frase)
+		table.insert(registro, { em = os.clock(), frase = frase })
+		if #registro > 140 then
+			table.remove(registro, 1)
+		end
+	end
+	local function quantosDedos()
+		local total = 0
+		for _ in pairs(miraDoJogo.dedosSeus) do
+			total = total + 1
+		end
+		return total
+	end
+	function miraDoJogo.diagnostico()
+		local linhas = { "CÍRCULO HUD v" .. VERSAO .. " - MIRA", "jogo " .. tostring(game.GameId) .. ", lugar " .. game.PlaceId,
+			"última entrada " .. UserInputService:GetLastInputType().Name .. ", controles " .. #UserInputService:GetConnectedGamepads()
+				.. ", dedos seus " .. quantosDedos() .. ", dedo já funcionou " .. tostring(miraDoJogo.dedoFunciona) }
+		for modo, sabe in pairs(aprendido) do
+			table.insert(linhas, string.format("aprendido %s: %.5f, %.5f", modo, sabe.ganhoX, sabe.ganhoY))
+		end
+		for modo in pairs(falhou) do
+			table.insert(linhas, "falhou: " .. modo)
+		end
+		local agora = os.clock()
+		for _, item in ipairs(registro) do
+			table.insert(linhas, string.format("%.2f %s", item.em - agora, item.frase))
+		end
+		local copiar = setclipboard or toclipboard
+		local relatorio = table.concat(linhas, "\n"):sub(1, 12000)
+		if type(copiar) ~= "function" then
+			print(relatorio)
+			return "Não deixa copiar. Está no console (F9)."
+		end
+		copiar(relatorio)
+		return "Copiado. Cole no chat do Claude."
 	end
 
 	-- O jeito de girar que combina com o que você está usando
@@ -6433,6 +6687,9 @@ do
 					return
 				end
 			end
+			miraDoJogo.anotar(string.format("pediu %.1f,%.1f girou %.1f,%.1f coice %.0f,%.0f%s%s", passada.querX / GRAU, passada.querY / GRAU,
+				virouX / GRAU, virouY / GRAU, giro.coiceX / GRAU, giro.coiceY / GRAU, parado and " SEM EFEITO" or "",
+				quantosDedos() > 0 and ", dedos seus " .. quantosDedos() or ""))
 			if parado then
 				-- Não girou: o jogo não viu o dedo, ou o seu está ocupando a tela
 				giro.semEfeito, giro.provas = giro.semEfeito + 1, 0
@@ -6600,6 +6857,15 @@ do
 		dt = math.max(dt, 1 / 240)
 		local agora = os.clock()
 		local fora = math.acos(math.max(-1, math.min(1, doJogo:Dot(querendo)))) / GRAU
+		if giro and giro.soltarEm then
+			-- veio outro alvo: o mesmo dedo e o que já sabe do coice continuam valendo
+			giro.soltarEm, giro.desde, giro.querLado, giro.querCima, giro.paradoEm = nil, agora, nil, nil, nil
+			giro.alvoX, giro.alvoY = 0, 0
+			if giro.passada then
+				giro.passada.medida, giro.passada.falta = true, 0
+			end
+			miraDoJogo.anotar(string.format("alvo novo, arma a %.1f graus", fora))
+		end
 		if not giro then
 			-- neste jogo a arma já precisou de ajuda? Então começa na hora
 			local sabe = next(aprendido) ~= nil
@@ -6607,6 +6873,7 @@ do
 			if not foraDesde or not sabe and agora - foraDesde < 0.1 or not comecar() then
 				return fora
 			end
+			miraDoJogo.anotar(string.format("começou a virar pelo %s, arma a %.1f graus", giro.modo, fora))
 		end
 
 		if giro.modo == "controle" and not giro.id then
@@ -6715,7 +6982,7 @@ do
 		if giro and fora then
 			local por = giro.modo == "controle" and "controle" or giro.modo == "dedo" and "toque" or "mouse"
 			if giro.semEfeito >= 3 then
-				return " (a arma não responde ao " .. por .. ")"
+				return " (a arma não responde ao " .. por .. (quantosDedos() > 0 and ", você com " .. quantosDedos() .. " na tela)" or ")")
 			end
 			return (fora < 2.5 and " (arma junto, pelo " or " (virando a arma, pelo ") .. por .. ")"
 		elseif not fora or fora < 2.5 then
@@ -6730,7 +6997,9 @@ end
 local function mexeuNaCamera()
 	ultimoManual = os.clock()
 	if seguindo then
-		pararDeSeguir()
+		pararDeSeguir("você mexeu na câmera")
+	elseif miraDoJogo.soltarGiro then
+		miraDoJogo.soltarGiro()
 	end
 end
 
@@ -6752,7 +7021,11 @@ local function noAnalogico(posicao)
 end
 
 table.insert(conexoes, UserInputService.InputBegan:Connect(function(input, usadoPorBotao)
-	if usadoPorBotao or miraDoJogo.foiMeuGiro(input) then
+	local meu = miraDoJogo.foiMeuGiro(input)
+	if input.UserInputType == Enum.UserInputType.Touch and not meu then
+		miraDoJogo.dedosSeus[input] = true
+	end
+	if usadoPorBotao or meu then
 		return
 	end
 	if input.UserInputType == Enum.UserInputType.Touch then
@@ -6797,7 +7070,7 @@ table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 end))
 
 table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
-	toquesCamera[input] = nil
+	toquesCamera[input], miraDoJogo.dedosSeus[input] = nil, nil
 end))
 
 -- Analógico ou seta segurados parados não avisam nada, então pergunta direto
@@ -6863,6 +7136,49 @@ local function assumirCamera(camera)
 	return visao
 end
 
+-- Em alguns jogos quem morre não some: o corpo fica invisível, ou é guardado longe até ele renascer.
+do
+	local vistos = setmetatable({}, { __mode = "k" }) -- [modelo] = { em, pecas, sumido }
+
+	function alvos.invisivel(modelo)
+		local agora, info = os.clock(), vistos[modelo]
+		if not info or agora > info.refazerEm then
+			info = { refazerEm = agora + 3, em = 0, pecas = {}, sumido = false }
+			for _, item in ipairs(modelo:GetDescendants()) do
+				if item:IsA("BasePart") and #info.pecas < 150 then
+					table.insert(info.pecas, item)
+				end
+			end
+			vistos[modelo] = info
+		end
+		if agora >= info.em then
+			info.em, info.sumido = agora + 0.05, #info.pecas > 0
+			for _, item in ipairs(info.pecas) do
+				if item.Parent and item.Transparency < 0.95 then
+					info.sumido = false
+					break
+				end
+			end
+		end
+		return info.sumido
+	end
+
+	-- A cada quadro, antes de a trava mexer na câmera. Player com o corpo normal do Roblox não entra aqui.
+	function alvos.conferirCorpo()
+		if not seguindo or seguindo.player or not seguindo.raiz:IsDescendantOf(workspace) then
+			return
+		end
+		local onde, antes = seguindo.raiz.Position, seguindo.ondeEstava
+		seguindo.ondeEstava = onde
+		seguindo.apareceu = seguindo.apareceu or not alvos.invisivel(seguindo.modelo)
+		if antes and (onde - antes).Magnitude > 25 then
+			pararDeSeguir("alvo") -- pulou para outro canto do mapa em um quadro
+		elseif seguindo.apareceu and alvos.invisivel(seguindo.modelo) then
+			pararDeSeguir("alvo")
+		end
+	end
+end
+
 -- Continua valendo? Travado, só solta se você mexer na câmera, se um dos dois morrer ou se o NPC
 -- sair do jogo. Parede e distância só contam na hora de travar.
 local function aindaSegue()
@@ -6897,7 +7213,10 @@ local function aindaSegue()
 	if not raiz or not raiz:IsDescendantOf(workspace) then
 		-- o Roblox pode ter descarregado ele por um instante: espera um pouco antes de desistir
 		seguindo.sumiuEm = seguindo.sumiuEm or os.clock()
-		return os.clock() - seguindo.sumiuEm < 1.5
+		-- perto de você o Roblox não descarrega nada: sumiu, morreu
+		local onde = seguindo.visao.ponto
+		local perto = onde and (onde - workspace.CurrentCamera.CFrame.Position).Magnitude < 60
+		return os.clock() - seguindo.sumiuEm < ((seguindo.gente or perto) and 0.1 or 1.5)
 	end
 	seguindo.sumiuEm = nil
 
@@ -8482,6 +8801,7 @@ function alvos.travar(camera, origem)
 		mira = acharMira(player.Character, raiz),
 		nome = player.DisplayName,
 		visao = assumirCamera(camera),
+		travouEm = miraDoJogo.anotar("TRAVOU em player"),
 		info = {},
 		sumiuEm = nil,
 	}
@@ -8521,7 +8841,7 @@ local function atualizarAlvoDaCamera()
 		return porque
 	end
 	if seguindo and not aindaSegue() then
-		pararDeSeguir()
+		pararDeSeguir("alvo")
 	end
 	if seguindo and (seguindo.info.comigo or 0) >= 3 and seguindo.visao.tempo < 3 then
 		pararDeSeguir() -- era o seu próprio corpo, colado na câmera
@@ -8583,6 +8903,8 @@ local function atualizarAlvoDaCamera()
 			motivo, conferindo = "conferindo se " .. alvo.nome .. " é player", true
 		elseif noCirculo and (alvo.raiz.Position - origem).Magnitude > alcance then
 			motivo = alvo.nome .. " está longe demais"
+		elseif noCirculo and alvos.invisivel(alvo.personagem) then
+			motivo = alvo.nome .. " está invisível"
 		elseif noCirculo and cfg.soltarZero and alvos.zerou(alvo.personagem) then
 			motivo = alvo.nome .. " está morto"
 		elseif noCirculo then
@@ -8636,6 +8958,7 @@ local function atualizarAlvoDaCamera()
 		mira = melhor.mira,
 		nome = melhor.nome,
 		visao = assumirCamera(camera),
+		travouEm = miraDoJogo.anotar(melhor.gente and "TRAVOU em player com outro corpo" or "TRAVOU em NPC"),
 		info = npcs[melhor.personagem] or {},
 		gente = melhor.gente and cfg.olharPlayer or nil, -- player que o jogo mostra com outro corpo
 		dono = melhor.player,
@@ -8662,6 +8985,8 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	alvos.antesDaCamera(camera)
 	pessoa.atualizarMira(camera, dt)
 	alvos.conferirVida()
+	alvos.conferirCorpo()
+	miraDoJogo.vigiarGiro()
 	conduzirCamera(camera, dt)
 	miraDoJogo.conferirPasso(camera)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
@@ -10229,7 +10554,7 @@ do
 		atualizar()
 		local linhas = { "CÍRCULO HUD v" .. VERSAO .. " - TIMES", "jogo " .. jogo .. ", lugar " .. game.PlaceId
 			.. ", modo " .. cfg.ladosModo .. ", usando " .. tostring(usada) }
-		local function curto(valor)
+		local function curto(valor, limite)
 			local lido = typeof(valor) == "Instance" and valor.Name or tostring(valor)
 			for player in pairs(dados) do
 				for _, nome in ipairs({ player.Name, player.DisplayName }) do
@@ -10238,7 +10563,7 @@ do
 					end
 				end
 			end
-			return lido:gsub("%s+", " "):sub(1, 50)
+			return lido:gsub("%s+", " "):sub(1, limite or 50)
 		end
 		for _, pista in ipairs(pistas) do
 			table.insert(linhas, "serve: " .. pista.nome .. " nota " .. tostring(pista.nota))
@@ -10285,6 +10610,11 @@ do
 			end
 		end
 		-- jogo que troca os corpos: o que tem em cada um, e onde estão os textos com nome de player
+		local leu, vistosNaTela = pcall(alvos.verCorpos, workspace.CurrentCamera, curto)
+		table.insert(linhas, "\n== JOGO ==")
+		for _, linha in ipairs(leu and vistosNaTela or { tostring(vistosNaTela) }) do
+			table.insert(linhas, linha)
+		end
 		local textos, vistos = alvos.verNomes()
 		local contagem = 0
 		for modelo, info in pairs(vistos) do
