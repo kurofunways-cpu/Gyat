@@ -1,5 +1,5 @@
--- CÍRCULO HUD v6.1
-local VERSAO = "6.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v6.2
+local VERSAO = "6.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -65,6 +65,7 @@ local PADRAO = {
 	negraPorNome = true,        -- aba Mira
 	listaNegra = {},            -- aba Mira: [jogo] = { nomes que a trava ignora }
 	listaBranca = {},           -- aba Mira: [jogo] = { nomes que você marcou como NPC }
+	corpos = {},                -- aba ESP: [jogo] = { caminhos, formas }: corpos de player que você ensinou
 }
 
 -- Valores iniciais da aba ESP
@@ -2402,6 +2403,8 @@ alvos = {
 	euMorri = nil, -- idem: diz se você está morto, e o texto para o status
 	zerou = nil, -- idem: a vida dele chegou a zero em algum lugar? Só usar com cfg.soltarZero
 	recado = nil, -- { texto, ate }: por que soltou, para o status
+	trocados = {}, -- [player] = { personagem, raiz, ... }: corpo que o jogo usa no lugar do normal
+	semDono = {}, -- [modelo] = idem, quando dá para ver que é gente, mas não de quem
 	inimigo = nil, -- a seção ALIADOS E INIMIGOS coloca aqui: recusa aliado no noCirculo
 }
 
@@ -2750,6 +2753,40 @@ adicionarOpcao(abaEsp, "Mostrar NPCs também", "espNpc")
 adicionarOpcao(abaEsp, "Aliado verde, inimigo vermelho", "espCorLado", 40)
 adicionarOpcao(abaEsp, "Ignorar meu time", "espIgnorarTime")
 adicionarSlider(abaEsp, "Distância máxima", "espAlcance", 50, 5000, 50, "m")
+
+do
+	adicionarSecao(abaEsp, "NÃO MARCOU ALGUÉM?", true)
+	local dica = "Ponha o player no círculo e toque no botão. Ele aprende esse tipo de corpo e copia um diagnóstico para mandar no chat do Claude."
+	local resposta = nil
+	adicionarBotao(abaEsp, "Ensinar o corpo que está no círculo", function()
+		if resposta ~= "Olhando o que se mexe por 1 segundo..." then
+			resposta = "Olhando o que se mexe por 1 segundo..."
+			alvos.textoDosCorpos()
+			local certo, frase = pcall(alvos.ensinarCorpo)
+			resposta = certo and frase or "Deu erro: " .. tostring(frase)
+			alvos.textoDosCorpos()
+		end
+	end)
+	adicionarBotao(abaEsp, "Esquecer o que ensinei neste jogo", function()
+		cfg.corpos[tostring(game.GameId)] = nil
+		salvarEm = os.clock() + 1
+		alvos.esquecerCorpos()
+		resposta = "Esqueci. Voltou ao jeito automático."
+		alvos.textoDosCorpos()
+	end)
+	local linhaDosCorpos = texto(novaLinha(abaEsp, 96), dica, { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+	function alvos.textoDosCorpos()
+		local ligados, soltos = 0, 0
+		for player in pairs(alvos.trocados) do
+			ligados = ligados + (alvos.trocado(player) and 1 or 0)
+		end
+		for _, dados in pairs(alvos.semDono) do
+			soltos = soltos + (os.clock() - dados.em < 1 and 1 or 0)
+		end
+		linhaDosCorpos.Text = (resposta or dica) .. (ligados + soltos > 0
+			and string.format("\nCorpos separados agora: %d com nome, %d sem nome.", ligados, soltos) or "")
+	end
+end
 
 adicionarSecao(abaEsp, "O QUE MOSTRAR")
 adicionarOpcao(abaEsp, "Contorno do corpo", "espCorpo")
@@ -3416,7 +3453,7 @@ local function atualizarMarcador(alvo, marcador, camera, sobra)
 		return false
 	end
 
-	if alvo.npc then
+	if alvo.npc or alvo.trocado then
 		medirCorpo(marcador, personagem, raiz)
 	end
 	atualizarMira(marcador, personagem, raiz)
@@ -3704,7 +3741,7 @@ local PALAVRAS_OSSO = {
 	perna = { "leg", "foot", "thigh", "calf", "knee", "shin" },
 }
 local NOMES_PARTE = {
-	head = "cabeca", torso = "tronco", uppertorso = "tronco", lowertorso = "tronco", humanoidrootpart = "tronco",
+	head = "cabeca", body = "tronco", chest = "tronco", torso = "tronco", uppertorso = "tronco", lowertorso = "tronco", humanoidrootpart = "tronco",
 }
 for _, lado in ipairs({ "left", "right" }) do
 	for _, nome in ipairs({ "arm", "upperarm", "lowerarm", "hand" }) do
@@ -3952,11 +3989,72 @@ function modeloAcima(item)
 	return nil
 end
 
--- Devolve se é NPC e o Humanoid dele (se tiver)
+-- Corpo de player que você ensinou: está na mesma pasta, ou tem as mesmas peças
+do
+	local jogo = tostring(game.GameId)
+	local function formaDe(modelo)
+		local nomes, vistos = {}, {}
+		for _, item in ipairs(modelo:GetChildren()) do
+			if item:IsA("BasePart") and not vistos[item.Name] then
+				vistos[item.Name] = true
+				table.insert(nomes, item.Name)
+			end
+		end
+		table.sort(nomes)
+		return #nomes >= 3 and table.concat(nomes, ",", 1, math.min(#nomes, 12)) or nil
+	end
+
+	function alvos.aprendido(modelo)
+		local sabe = cfg.corpos[jogo]
+		if type(sabe) ~= "table" or not modelo.Parent then
+			return false
+		end
+		for _, caminho in ipairs(type(sabe.caminhos) == "table" and sabe.caminhos or {}) do
+			if modelo.Parent.Name == caminho:match("[^/]*$") and modelo.Parent:GetFullName():gsub("%.", "/") == caminho then
+				return true
+			end
+		end
+		local formas = type(sabe.formas) == "table" and sabe.formas or {}
+		return #formas > 0 and table.find(formas, formaDe(modelo) or "") ~= nil
+	end
+
+	-- Devolve a frase do que aprendeu, ou nil
+	function alvos.aprenderCorpo(modelo)
+		local sabe = type(cfg.corpos[jogo]) == "table" and cfg.corpos[jogo] or {}
+		sabe.caminhos = type(sabe.caminhos) == "table" and sabe.caminhos or {}
+		sabe.formas = type(sabe.formas) == "table" and sabe.formas or {}
+		local pasta, frase = modelo.Parent, nil
+		if pasta and pasta ~= workspace and #pasta:GetChildren() <= 150 then
+			local caminho = pasta:GetFullName():gsub("%.", "/")
+			if not table.find(sabe.caminhos, caminho) then
+				table.insert(sabe.caminhos, caminho)
+			end
+			frase = "Aprendi: os corpos ficam em " .. pasta.Name .. "."
+		else
+			local forma = formaDe(modelo)
+			if forma then
+				if not table.find(sabe.formas, forma) then
+					table.insert(sabe.formas, forma)
+				end
+				frase = "Aprendi pelas peças do corpo."
+			end
+		end
+		if frase then
+			cfg.corpos[jogo] = sabe
+			salvarEm = os.clock() + 1
+		end
+		return frase
+	end
+end
+
+-- Devolve se é NPC, o Humanoid dele (se tiver), quantas partes de gente ele tem e se ainda precisa se mexer
+-- para valer (boneco parado do mapa também tem cabeça e braço)
 function reconhecerNpc(modelo)
 	local humanoide = modelo:FindFirstChildOfClass("Humanoid")
 	if humanoide then
-		return true, humanoide
+		return true, humanoide, 5
+	elseif alvos.aprendido(modelo) then
+		return true, modelo:FindFirstChildWhichIsA("Humanoid", true), 4, true
 	elseif listaBranca.tem(modelo.Name) then
 		return true, modelo:FindFirstChildWhichIsA("Humanoid", true)
 	end
@@ -4033,7 +4131,10 @@ function reconhecerNpc(modelo)
 		or (temVida and (corpo >= 1 or animado))
 		or direto
 		or ((corpo >= 1 or animado or temVida) and temPista(modelo))
-	return sim and true or false, nil
+	if not sim and corpo >= 3 then
+		return true, nil, corpo, true -- montado sem junta nenhuma: o jogo move peça por peça
+	end
+	return sim and true or false, nil, corpo
 end
 
 ---------- NPCs: procurar no mapa
@@ -4042,6 +4143,7 @@ local GATILHOS = {
 	Humanoid = true, AnimationController = true, Bone = true, Motor6D = true, Highlight = true, BillboardGui = true,
 }
 candidatos = {} -- [modelo] = { quando, tentativa }, para avaliar aos poucos
+local placas = {} -- [modelo] = BillboardGui que fica fora dele e aponta para ele
 npcs = {} -- [modelo] = { humanoide, raiz }
 
 -- O corpo pode estar em um modelo dentro do NPC; aqui acha o modelo de fora
@@ -4051,7 +4153,7 @@ function donoDoCorpo(modelo)
 	end
 	local dono, acima = modelo, modelo.Parent
 	while acima and acima ~= workspace do
-		if acima:IsA("Model") and (acima:FindFirstChildOfClass("Humanoid")
+		if acima:IsA("Model") and (acima:FindFirstChildOfClass("Humanoid") or alvos.aprendido(acima)
 			or acima:FindFirstChildOfClass("AnimationController")
 			or lerNumero(acima, NOMES_VIDA)
 			or Players:GetPlayerFromCharacter(acima)) then
@@ -4066,10 +4168,10 @@ local function anotarCandidato(item)
 	local classe = item.ClassName
 	if classe == "Model" then
 		local pai = item.Parent
-		if not listaBranca.tem(item.Name) and (not pai or pai == workspace or not ehPista(pai.Name)) then
+		if not listaBranca.tem(item.Name) and (not pai or pai == workspace or not ehPista(pai.Name)) and not alvos.aprendido(item) then
 			return
 		end
-	elseif not GATILHOS[classe] then
+	elseif not GATILHOS[classe] and not (item.Name == "Head" and item:IsA("BasePart")) then
 		return
 	end
 	local modelo = modeloAcima(item)
@@ -4083,6 +4185,9 @@ local function anotarCandidato(item)
 		end
 	elseif classe == "BillboardGui" and item.Adornee then
 		modelo = modeloAcima(item.Adornee) or modelo
+		if modelo then
+			placas[modelo] = item
+		end
 	end
 	if modelo and not candidatos[modelo] then
 		candidatos[modelo] = { quando = os.clock() + 0.5, tentativa = 1 } -- espera o corpo carregar
@@ -4092,7 +4197,7 @@ table.insert(conexoes, workspace.DescendantAdded:Connect(anotarCandidato))
 table.insert(conexoes, workspace.DescendantRemoving:Connect(function(item)
 	candidatos[item] = nil
 	npcs[item] = nil
-	destacados[item] = nil
+	destacados[item], placas[item] = nil, nil
 end))
 -- contornos e placas de vida também podem ficar guardados na tela do player
 table.insert(conexoes, playerGui.DescendantAdded:Connect(function(item)
@@ -4100,7 +4205,7 @@ table.insert(conexoes, playerGui.DescendantAdded:Connect(function(item)
 		anotarCandidato(item)
 	end
 end))
-task.spawn(function()
+local function olharTudo()
 	for i, item in ipairs(workspace:GetDescendants()) do
 		if i % 1500 == 0 then
 			task.wait() -- mapa grande: um pedaço por quadro
@@ -4112,7 +4217,19 @@ task.spawn(function()
 			anotarCandidato(item)
 		end
 	end
-end)
+end
+task.spawn(olharTudo)
+
+-- Mudou o que foi ensinado: avalia de novo tudo o que não é NPC comum
+function alvos.esquecerCorpos()
+	for modelo, info in pairs(npcs) do
+		if info.aprendido or info.mexer then
+			npcs[modelo] = nil
+		end
+	end
+	alvos.trocados, alvos.semDono = {}, {}
+	task.spawn(olharTudo)
+end
 
 -- Avalia no máximo 2 milésimos de segundo por vez, para não travar
 function avaliarCandidatos()
@@ -4125,12 +4242,13 @@ function avaliarCandidatos()
 			local depois = nil
 			if modelo:IsDescendantOf(workspace) then
 				local dono = donoDoCorpo(modelo)
-				local sim, humanoide = reconhecerNpc(dono)
+				local sim, humanoide, corpo, mexer = reconhecerNpc(dono)
 				if npcs[dono] and npcs[dono].soEste then
 					depois = nil -- marcado na mão: não precisa avaliar
 				elseif sim then
-					npcs[dono] = npcs[dono] or {}
-					npcs[dono].humanoide = humanoide
+					npcs[dono] = npcs[dono] or { mexer = mexer }
+					npcs[dono].humanoide, npcs[dono].corpo = humanoide, corpo or 1
+					npcs[dono].aprendido = alvos.aprendido(dono)
 					npcs[dono].manual = listaBranca.tem(dono.Name)
 				else
 					npcs[dono] = nil -- antes parecia um NPC, agora virou um grupo
@@ -4161,7 +4279,7 @@ end
 
 -- Alguns jogos escondem o personagem normal do player e usam outro corpo no lugar.
 -- Esse corpo (e bicho ou objeto que pertence a um player) não é NPC.
-do
+corpoDePlayer = (function() -- função só para ter o seu próprio limite de variáveis locais
 	-- dizem quem o corpo é
 	local CAMPOS_DE_IDENTIDADE = {
 		"UserId", "PlayerId", "PlayerUserId", "CharacterOwnerUserId", "PlayerName", "Username",
@@ -4174,6 +4292,60 @@ do
 	-- Dados dos players do servidor, refeitos 1 vez por segundo e usados por todos os NPCs
 	local lista, corpos, refazerEm = {}, {}, 0
 
+	-- Alguma parte do corpo normal aparece? O seu fica invisível só para você em 1ª pessoa, e isso não conta.
+	local function aparece(corpo, meu)
+		if not corpo or not corpo:IsDescendantOf(workspace) then
+			return false
+		end
+		local vistas = 0
+		for _, item in ipairs(corpo:GetChildren()) do
+			if item:IsA("BasePart") and item.Transparency < 0.9 and (meu or item.LocalTransparencyModifier < 0.9) then
+				vistas = vistas + 1
+			end
+		end
+		return vistas >= 2
+	end
+
+	-- O jogo usa corpo próprio para todo mundo? Vale quando o seu também está escondido, por 3 segundos.
+	local trocaDesde, trocaGeral = nil, false
+	local function conferirTroca()
+		local outros, faltam, eu = 0, 0, nil
+		for _, dados in ipairs(lista) do
+			if dados.player == jogador then
+				eu = dados
+			else
+				outros = outros + 1
+				faltam = faltam + (dados.escondido and 1 or 0)
+				-- guardados todos no mesmo canto: ali não tem ninguém de verdade
+				dados.guardado = false
+				for _, outro in ipairs(dados.sumido and dados.posicao and lista or {}) do
+					if outro ~= dados and outro.sumido and outro.posicao and (outro.posicao - dados.posicao).Magnitude < 6 then
+						dados.guardado = true
+						break
+					end
+				end
+			end
+		end
+		local camera = workspace.CurrentCamera
+		local meuLonge = eu and camera and (eu.sumido or not eu.posicao
+			or math.min((eu.posicao - camera.CFrame.Position).Magnitude, (eu.posicao - camera.Focus.Position).Magnitude) > 60)
+		if meuLonge and outros > 0 and faltam * 2 >= outros then
+			trocaDesde = trocaDesde or os.clock()
+			trocaGeral = trocaGeral or os.clock() - trocaDesde >= 3
+		elseif eu and not meuLonge then
+			trocaDesde, trocaGeral = nil, false
+		end
+	end
+
+	local function dadosDe(player)
+		for _, dados in ipairs(lista) do
+			if dados.player == player then
+				return dados
+			end
+		end
+		return nil
+	end
+
 	local function atualizarPlayers()
 		if os.clock() < refazerEm then
 			return
@@ -4184,9 +4356,12 @@ do
 			local corpo = outro.Character
 			local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
 			local cabeca = corpo and corpo:FindFirstChild("Head")
+			local sumido = not aparece(corpo, outro == jogador)
 			table.insert(lista, {
+				player = outro,
+				sumido = sumido, -- não tem corpo normal, ou ele está todo invisível
 				-- personagem normal escondido: o player deve estar usando outro corpo
-				escondido = not raiz or raiz.Anchored
+				escondido = sumido or not raiz or raiz.Anchored
 					or (outro ~= jogador and cabeca ~= nil and cabeca:IsA("BasePart") and cabeca.Transparency >= 0.9),
 				nome = outro.Name,
 				id = outro.UserId,
@@ -4202,7 +4377,7 @@ do
 						if nome:find(palavra, 1, true) then
 							local parte = item.Value
 							while parte and parte ~= workspace and parte ~= game do
-								corpos[parte] = true
+								corpos[parte] = lista[#lista]
 								parte = parte.Parent
 							end
 							break
@@ -4211,6 +4386,7 @@ do
 				end
 			end
 		end
+		conferirTroca()
 	end
 
 	-- Se o valor aponta para um player do servidor, devolve os dados dele
@@ -4241,16 +4417,44 @@ do
 		return nil
 	end
 
-	local function temVinculo(modelo, humanoide)
-		if corpos[modelo] or Players:GetPlayerFromCharacter(modelo) then
+	-- O nome que o jogo escreve em cima do corpo. Devolve de quem é, e se tem alguma placa aparecendo.
+	local function pelaPlaca(modelo)
+		local guis, achou, aparecendo = { placas[modelo] }, nil, false
+		for _, item in ipairs(modelo:GetDescendants()) do
+			if item:IsA("BillboardGui") then
+				table.insert(guis, item)
+			end
+		end
+		for _, gui in ipairs(guis) do
+			for _, item in ipairs(gui:GetDescendants()) do
+				if item:IsA("TextLabel") or item:IsA("TextButton") then
+					local escrito = item.Text:gsub("<[^>]->", ""):match("^%s*(.-)%s*$"):lower()
+					if #escrito >= 2 then
+						aparecendo = aparecendo or gui.Enabled and item.Visible and item.TextTransparency < 0.95
+						for _, outro in ipairs(lista) do
+							if escrito == outro.nome:lower() or outro.apelido and escrito == outro.apelido:lower() then
+								achou = achou or outro
+							end
+						end
+					end
+				end
+			end
+		end
+		return achou, aparecendo
+	end
+
+	-- Devolve se é de um player e, quando dá para saber, os dados de quem
+	local function temVinculo(modelo, humanoide, placaDe)
+		if Players:GetPlayerFromCharacter(modelo) then
 			return true
 		end
-		if lerCampos(modelo, CAMPOS_DE_IDENTIDADE) then
-			return true
+		local dono = corpos[modelo] or lerCampos(modelo, CAMPOS_DE_IDENTIDADE)
+		if dono then
+			return true, dono
 		end
-		local dono = lerCampos(modelo, CAMPOS_DE_DONO)
+		dono = lerCampos(modelo, CAMPOS_DE_DONO)
 		if dono and dono.escondido then
-			return true
+			return true, dono
 		end
 
 		-- nome do player no modelo ("kylo", "kylo_Body") ou no nome que aparece em cima dele
@@ -4259,15 +4463,19 @@ do
 			if nome == outro.nome or nome == outro.idTexto
 				or (#outro.nome >= 5 and nome:find(outro.nome, 1, true))
 				or (outro.apelido and (nome == outro.apelido or exibido == outro.apelido)) then
-				return true
+				return true, outro
 			end
+		end
+		if placaDe and placaDe.escondido then
+			return true, placaDe
 		end
 
 		-- pasta com o nome do player ou pasta só de players
 		local acima = modelo.Parent
 		while acima and acima ~= workspace do
-			if PASTAS_DE_PLAYER[soLetras(acima.Name)] or Players:FindFirstChild(acima.Name) then
-				return true
+			local daPasta = qualPlayer(acima.Name)
+			if daPasta or PASTAS_DE_PLAYER[soLetras(acima.Name)] then
+				return true, daPasta
 			end
 			acima = acima.Parent
 		end
@@ -4278,31 +4486,108 @@ do
 	local function grudadoEmPlayer(posicao)
 		for _, outro in ipairs(lista) do
 			if outro.posicao and (outro.posicao - posicao).Magnitude < 1.5 then
-				return true
+				return outro
 			end
 		end
-		return false
+		return nil
+	end
+
+	-- Guarda o corpo que é de player mas não é o Character dele. Devolve true se é gente, e não NPC.
+	local function guardarCorpo(modelo, info, dePlayer, camera)
+		local dono = info.de or (info.grudado or 0) >= 3 and info.colado or nil
+		if info.normal then
+			return false -- é o Character mesmo
+		elseif dono and dono.player == jogador then
+			return true
+		end
+		local quem = dono and dono.player
+		if not quem and not dePlayer and not info.aprendido and not trocaGeral then
+			return false
+		elseif (info.corpo or 1) < 2 and not info.aprendido then
+			return false -- arma ou enfeite
+		end
+		local agora = os.clock()
+		local dados = info.dados or { personagem = modelo }
+		info.dados = dados
+		dados.raiz, dados.humanoide, dados.placa, dados.corpo = info.raiz, info.humanoide, info.placa, info.corpo or 1
+		if quem then
+			local antes = alvos.trocados[quem]
+			if not antes or antes.personagem == modelo or agora - antes.em > 1 or antes.corpo < dados.corpo then
+				dados.em = agora
+				alvos.trocados[quem] = dados
+			end
+			return true
+		end
+		-- sem dono: o que fica junto da sua câmera é você
+		if agora >= (info.comigoEm or 0) then
+			info.comigoEm = agora + 0.5
+			local onde = info.raiz.Position
+			local perto = math.min((onde - camera.CFrame.Position).Magnitude, (onde - camera.Focus.Position).Magnitude)
+			info.comigo = perto < 4 and (info.comigo or 0) + 1 or perto < 9 and info.comigo or 0
+		end
+		if (info.comigo or 0) < 3 then
+			dados.em = agora
+			alvos.semDono[modelo] = dados
+		end
+		return true
+	end
+	alvos.guardarCorpo = guardarCorpo
+
+	-- O corpo que está no lugar do normal, se o normal estiver escondido ou em outro canto
+	function alvos.trocado(player)
+		local troca = alvos.trocados[player]
+		if not troca or os.clock() - troca.em > 1 or not troca.raiz.Parent or troca.personagem == player.Character then
+			return nil
+		end
+		local corpo = player.Character
+		local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+		local dados = dadosDe(player)
+		if not raiz or dados and dados.sumido or (raiz.Position - troca.raiz.Position).Magnitude > 8 then
+			return troca
+		end
+		return nil
+	end
+
+	-- Corpo normal invisível, empilhado com os outros em um canto do mapa: não tem ninguém ali
+	function alvos.guardado(player)
+		atualizarPlayers()
+		local dados = dadosDe(player)
+		return dados ~= nil and dados.guardado == true
+	end
+
+	-- O que o diagnóstico mostra de cada player, sem o nome
+	function alvos.estadoDoPlayer(player)
+		local dados, corpo = dadosDe(player), player.Character
+		local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+		return string.format("corpo normal: %s%s%s | corpo separado: %s", corpo and corpo.Parent and corpo.Parent:GetFullName() or "não tem",
+			raiz and string.format(" em %d, %d, %d", raiz.Position.X, raiz.Position.Y, raiz.Position.Z) or " sem raiz",
+			dados and (dados.sumido and ", invisível" or ", aparece") .. (dados.guardado and ", guardado" or "") or "",
+			alvos.trocados[player] and alvos.trocados[player].personagem:GetFullName() or "não achei")
 	end
 
 	-- Devolve se é de player e se ainda está em dúvida
-	corpoDePlayer = function(modelo, info)
+	return function(modelo, info)
 		local agora = os.clock()
 		atualizarPlayers()
 		if agora >= (info.vinculoEm or 0) then
 			info.vinculoEm = agora + 4 + math.random() * 2 -- cada NPC em um momento diferente
-			info.vinculo = temVinculo(modelo, info.humanoide)
+			local placaDe, aparecendo = pelaPlaca(modelo)
+			info.placa = aparecendo
+			info.normal = Players:GetPlayerFromCharacter(modelo) ~= nil
+			info.vinculo, info.de = temVinculo(modelo, info.humanoide, placaDe)
 		end
 		if agora >= (info.grudadoEm or 0) then
 			info.grudadoEm = agora + 1
 			-- visto longe de todos 3 vezes seguidas, é um NPC de verdade: pode colar em você à vontade
 			local colado = info.raiz ~= nil and not info.livre and grudadoEmPlayer(info.raiz.Position)
+			info.colado = colado or nil
 			info.grudado = colado and (info.grudado or 0) + 1 or 0
 			info.longe = colado and 0 or (info.longe or 0) + 1
 			info.livre = info.livre or (info.raiz ~= nil and info.longe >= 3)
 		end
 		return info.vinculo or info.grudado >= 3, info.grudado > 0
 	end
-end
+end)()
 
 -- Todos os NPCs vivos. A parte pesada roda 4 vezes por segundo; o ESP e a câmera usam a mesma lista.
 local vivos = {}
@@ -4617,6 +4902,22 @@ local nomeDoNpc = (function() -- função só para ter o seu próprio limite de 
 	end
 end)()
 
+-- Corpo sem junta só vale depois de sair do lugar
+local function mexeu(info, modelo)
+	if info.mexer then
+		if not info.raiz or not info.raiz.Parent then
+			info.raiz, info.comecou = acharRaiz(modelo), nil
+		end
+		if info.raiz then
+			info.comecou = info.comecou or info.raiz.Position
+			if (info.raiz.Position - info.comecou).Magnitude > 2 then
+				info.mexer = nil
+			end
+		end
+	end
+	return not info.mexer
+end
+
 function npcsVivos(camera)
 	local agora = os.clock()
 	if agora < vivosEm then
@@ -4626,7 +4927,7 @@ function npcsVivos(camera)
 	vivos = {}
 	for modelo, info in pairs(npcs) do
 		local humanoide = info.humanoide
-		if not info.recipiente and (humanoide or info.manual or cfg.espNpcExtra) then
+		if not info.recipiente and mexeu(info, modelo) then
 			if agora >= (info.foraEm or 0) then
 				info.foraEm = agora + 3 + math.random()
 				-- braços de 1ª pessoa ficam guardados na câmera, bem perto dela; NPC guardado lá fica longe
@@ -4641,9 +4942,15 @@ function npcsVivos(camera)
 				if info.raiz then
 					local vida, vidaMax = vidaDoNpc(modelo, humanoide, info)
 					local dePlayer, duvida = corpoDePlayer(modelo, info)
-					if not dePlayer and (not vida or vida > 0) and not morte.sinal(modelo, info) then
+					local vivo = (not vida or vida > 0) and not morte.sinal(modelo, info)
+					local gente = vivo and alvos.guardarCorpo(modelo, info, dePlayer, camera)
+					if gente and info.dados then
+						info.dados.vida, info.dados.vidaMax = vida, vidaMax
+					end
+					if vivo and not dePlayer and (humanoide or info.manual or cfg.espNpcExtra) then
 						local alvo = info.alvo or { personagem = modelo, npc = true }
 						info.alvo = alvo
+						alvo.gente = gente -- o ESP já marca como player
 						alvo.nome = nomeDoNpc(modelo, humanoide, info)
 						alvo.duvida = duvida -- a câmera não trava enquanto não tiver certeza
 						alvo.humanoide, alvo.raiz = humanoide, info.raiz
@@ -4702,17 +5009,46 @@ function atualizarEsp()
 	local personagem = jogador.Character
 	local minhaRaiz = personagem and personagem:FindFirstChild("HumanoidRootPart")
 	local origem = minhaRaiz and minhaRaiz.Position or camera.CFrame.Position
+	if (origem - camera.CFrame.Position).Magnitude > 80 and (origem - camera.Focus.Position).Magnitude > 80 then
+		origem = camera.CFrame.Position -- o seu corpo normal também está guardado longe daqui
+	end
 
-	-- Junta quem vai ser marcado
+	-- Junta quem vai ser marcado. Esta busca também acha o corpo que o jogo usa no lugar do normal.
+	local vivosAgora = npcsVivos(camera)
+	local corposDoJogo = alvos
 	local alvos = {}
 	local sabeLado = lados.sabe()
+
+	-- Sem times para ler: se só alguns corpos têm o nome em cima, esses são os aliados
+	local comPlaca, semPlaca = false, false
+	for _, grupo in ipairs({ corposDoJogo.trocados, corposDoJogo.semDono }) do
+		for _, dados in pairs(grupo) do
+			if os.clock() - dados.em < 1 then
+				comPlaca, semPlaca = comPlaca or dados.placa == true, semPlaca or not dados.placa
+			end
+		end
+	end
+	local pelaPlaca = not sabeLado and comPlaca and semPlaca
 	for _, outro in ipairs(Players:GetPlayers()) do
 		local corpo = outro ~= jogador and outro.Character
 		local raiz = corpo and acharRaiz(corpo)
+		local troca = outro ~= jogador and corposDoJogo.trocado(outro) or nil
+		if troca then
+			corpo, raiz = troca.personagem, troca.raiz
+		elseif raiz and corposDoJogo.guardado(outro) then
+			raiz = nil
+		end
 		local aliado = raiz and lados.aliado(outro)
+		if troca and pelaPlaca then
+			aliado = troca.placa == true
+		end
 		if raiz and not (cfg.espIgnorarTime and aliado) then
 			local humanoide = corpo:FindFirstChildOfClass("Humanoid")
 			local distancia = (raiz.Position - origem).Magnitude
+			local vida, vidaMax = humanoide and humanoide.Health, humanoide and humanoide.MaxHealth
+			if troca then
+				vida, vidaMax = troca.vida or lerNumero(outro, NOMES_VIDA), troca.vidaMax or lerNumero(outro, NOMES_VIDA_MAX)
+			end
 			if distancia <= cfg.espAlcance and not (humanoide and humanoide.Health <= 0) then
 				table.insert(alvos, {
 					chave = outro,
@@ -4720,12 +5056,37 @@ function atualizarEsp()
 					nome = outro.DisplayName,
 					time = outro.Team,
 					aliado = aliado,
-					sabeLado = sabeLado, -- sem times no jogo, fica a cor normal
+					sabeLado = sabeLado or troca ~= nil and pelaPlaca, -- sem times no jogo, fica a cor normal
 					npc = false,
+					trocado = troca ~= nil,
 					humanoide = humanoide,
 					raiz = raiz,
-					vida = humanoide and humanoide.Health,
-					vidaMax = humanoide and humanoide.MaxHealth,
+					vida = vida,
+					vidaMax = vidaMax,
+					distancia = distancia,
+				})
+			end
+		end
+	end
+	-- é gente, mas o jogo não diz de quem é o corpo
+	for modelo, dados in pairs(corposDoJogo.semDono) do
+		if os.clock() - dados.em > 1 or not dados.raiz.Parent then
+			corposDoJogo.semDono[modelo] = nil
+		elseif not (cfg.espIgnorarTime and pelaPlaca and dados.placa) then
+			local distancia = (dados.raiz.Position - origem).Magnitude
+			if distancia <= cfg.espAlcance then
+				table.insert(alvos, {
+					chave = modelo,
+					personagem = modelo,
+					nome = pelaPlaca and (dados.placa and "Aliado" or "Inimigo") or "Jogador",
+					aliado = dados.placa == true,
+					sabeLado = pelaPlaca,
+					npc = false,
+					trocado = true,
+					humanoide = dados.humanoide,
+					raiz = dados.raiz,
+					vida = dados.vida,
+					vidaMax = dados.vidaMax,
 					distancia = distancia,
 				})
 			end
@@ -4733,8 +5094,8 @@ function atualizarEsp()
 	end
 	if cfg.espNpc then
 		local proximos = {}
-		for _, alvo in ipairs(npcsVivos(camera)) do
-			if alvo.raiz.Parent then
+		for _, alvo in ipairs(vivosAgora) do
+			if alvo.raiz.Parent and not alvo.gente then
 				alvo.chave = alvo.personagem
 				alvo.distancia = (alvo.raiz.Position - origem).Magnitude
 				if alvo.distancia <= cfg.espAlcance then
@@ -6297,6 +6658,101 @@ do
 		end
 		dados.filhos = table.concat(filhos, ", ")
 		return dados
+	end
+
+	-- Botão da aba ESP: aprende o corpo do círculo e copia como este jogo monta os players
+	function alvos.ensinarCorpo()
+		local modelo, batida = listaBranca.acharNoCirculo()
+		while modelo and modelo.Parent ~= workspace and modelo.Parent:IsA("Model") and modelo.Parent:GetExtentsSize().Magnitude < 25 do
+			modelo = modelo.Parent -- pegou só uma peça: sobe até o corpo inteiro
+		end
+
+		-- o que se mexe sozinho em 1 segundo: acha os corpos mesmo sem nenhum nome conhecido
+		local antes, quantas = {}, 0
+		for _, item in ipairs(workspace:GetDescendants()) do
+			if item:IsA("BasePart") and item.Size.Magnitude < 15 and quantas < 15000 then
+				antes[item], quantas = item.Position, quantas + 1
+			end
+		end
+		task.wait(1)
+		local grupos, ordem = {}, {}
+		for item, onde in pairs(antes) do
+			if item.Parent and (item.Position - onde).Magnitude > 0.5 then
+				local dono = item.Parent
+				while dono.Parent and dono.Parent ~= workspace and dono.Parent:IsA("Model") do
+					dono = dono.Parent
+				end
+				if not grupos[dono] then
+					grupos[dono] = 0
+					table.insert(ordem, dono)
+				end
+				grupos[dono] = grupos[dono] + 1
+			end
+		end
+		table.sort(ordem, function(a, b)
+			return grupos[a] > grupos[b]
+		end)
+
+		local linhas = { "CORPOS Círculo HUD v" .. VERSAO .. " | jogo " .. game.GameId .. " | lugar " .. game.PlaceId, "\n== PLAYERS ==",
+			"eu: " .. alvos.estadoDoPlayer(jogador) }
+		for i, outro in ipairs(Players:GetPlayers()) do
+			if outro ~= jogador and i <= 13 then
+				table.insert(linhas, i .. ": " .. alvos.estadoDoPlayer(outro))
+			end
+		end
+		table.insert(linhas, "\n== SE MEXEU ==")
+		for i = 1, math.min(15, #ordem) do
+			local dono = ordem[i]
+			table.insert(linhas, string.format("%s (%s, %d peças, %s)", dono:GetFullName(), dono.ClassName, grupos[dono],
+				npcs[dono] and "reconhecido" or "não reconhecido"))
+		end
+		if batida then
+			table.insert(linhas, "\na mira tocou: " .. curto(batida.Instance) .. " (" .. batida.Instance.ClassName .. ")")
+		end
+		local frase = "Não achei um corpo no círculo."
+		if modelo then
+			table.insert(linhas, "\n== NO CÍRCULO ==")
+			local dados = descrever(modelo)
+			for _, par in ipairs(dados) do
+				table.insert(linhas, par[1] .. ": " .. par[2])
+			end
+			table.insert(linhas, "peças: " .. dados.classes)
+			table.insert(linhas, "filhos: " .. dados.filhos)
+			if Players:GetPlayerFromCharacter(modelo) then
+				frase = "Esse já é o corpo normal de um player."
+			elseif modelo:IsDescendantOf(pastaEsp) or modelo:GetExtentsSize().Magnitude > 25 then
+				frase = "O que está no círculo é grande demais para ser um player."
+			else
+				frase = alvos.aprenderCorpo(modelo)
+				if frase then
+					alvos.esquecerCorpos()
+				else
+					frase = "Esse não deu para aprender."
+				end
+			end
+		end
+		table.insert(linhas, "\n== MAPA ==")
+		for i, item in ipairs(workspace:GetChildren()) do
+			if i <= 40 then
+				table.insert(linhas, item.Name .. " (" .. item.ClassName .. ", " .. #item:GetChildren() .. ")")
+			end
+		end
+
+		local relatorio = table.concat(linhas, "\n")
+		for i, outro in ipairs(Players:GetPlayers()) do -- sem o nome de ninguém
+			for _, nome in ipairs({ outro.Name, outro.DisplayName, tostring(outro.UserId) }) do
+				if #nome > 2 then
+					relatorio = relatorio:gsub(nome:gsub("%p", "%%%0"), "<player" .. i .. ">")
+				end
+			end
+		end
+		relatorio = relatorio:sub(1, 9000)
+		local copiar = setclipboard or toclipboard
+		local copiou = type(copiar) == "function" and pcall(copiar, relatorio)
+		if not copiou then
+			print(relatorio)
+		end
+		return frase .. (copiou and " Copiei o diagnóstico: cole no chat do Claude." or " O diagnóstico está no console (F9).")
 	end
 
 	function listaBranca.diagnosticar()
@@ -10039,7 +10495,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 
 	if agora >= relogio.esp then
 		relogio.esp = agora + (cfg.modoLeve and 0.25 or 0.15)
-		if cfg.cameraSegue or (cfg.espAtivo and cfg.espNpc) or (tiro.ligado() and cfg.atirarNpc)
+		if cfg.cameraSegue or cfg.espAtivo or (tiro.ligado() and cfg.atirarNpc)
 			or (cfg.setaAtras and cfg.setaNpc) then
 			avaliarCandidatos()
 		end
