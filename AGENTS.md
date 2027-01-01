@@ -150,7 +150,14 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 7.6, 01/01/2027. O usuário colou o diagnóstico "Ensinar o corpo" de um jogo novo (jogo 10775238060, lugar 124079485347539): os 12 outros players estão sem personagem no aparelho dele, só o dele aparece.
+- Versão atual: 7.7, 01/01/2027. O usuário mandou o diagnóstico feito dentro da partida do jogo 10775238060 (v7.6 ainda não marcava ninguém). Agora se sabe como são os corpos: `Workspace.Model`, um por player, com Humanoid vivo e o apelido do player em `Humanoid.DisplayName`; mortos ficam em `Workspace.Corpses` com vida 0.
+  - Causa: todos tinham `hud.sinal: true`. A etiqueta `RagdollCharacter` está em quem está vivo, e `procurarSinal` lia como morto. Agora etiqueta com "ragdoll" não conta em quem tem vida, está de pé e já tinha a etiqueta quando foi visto. "Dead", "corpse" e vida 0 continuam valendo.
+  - A cabeça tem nome trocado (`aqjxxfpqc`): `cabecaSemNome` acha pela junta do pescoço, pela posição em cima do tronco e pelos encaixes de chapéu e rosto.
+  - Times: braçadeira (`TeamArmband`) igual à dele = aliado, diferente = inimigo (`pelaFaixa`, motivo "braçadeira do time"). Ignorada se mais da metade dos players tiver a mesma. Suposição: a cor ou a textura da peça muda por time e ele também tem a peça; se não tiver, usa os jeitos de antes.
+  - Diagnóstico: mostra a braçadeira dele e de cada corpo, o time do Roblox e "sinal de morte"; tirei valores repetidos, porque o texto passava de 9000 letras e cortava o MAPA.
+  - Testes: compilou nas 30 combinações; globais iguais; `semcorpo.sh` com a cópia desse jogo: v7.6 "nenhum player no círculo", v7.7 trava, mira na cabeça, solta quando morre, não trava em aliado nem em morto; corpos.sh e a bateria geral iguais à v7.6.
+  - Falta ele confirmar nesse jogo: marcar, mirar na cabeça e separar os times.
+- v7.6, 01/01/2027. O usuário colou o diagnóstico "Ensinar o corpo" de um jogo novo (jogo 10775238060, lugar 124079485347539): os 12 outros players estão sem personagem no aparelho dele, só o dele aparece.
   - O diagnóstico foi feito com a câmera no menu: no círculo estava `ShowcaseRoom.Dancer1`, um boneco de vitrine com o UserId de um player. O script aprendeu essa pasta como corpo de player e ligou o boneco ao player 6.
   - Vitrine (`alvos.nomeDeVitrine`, `ehVitrine`): boneco ancorado, parado e com nome de menu, pódio ou ranking não é player nem NPC. O botão de ensinar recusa, e a pasta já aprendida é ignorada.
   - `semCorpo`: se metade ou mais dos players está sem personagem por 3 s, corpo de avatar solto no mapa vale como player, mesmo com o dele normal. Fora: pastas de NPC, zumbi, cadáver etc., e quando há bem mais corpos do que players faltando.

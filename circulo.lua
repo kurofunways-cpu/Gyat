@@ -1,5 +1,5 @@
--- CÍRCULO HUD v7.6
-local VERSAO = "7.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.7
+local VERSAO = "7.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -3400,6 +3400,42 @@ local NOMES_MEMBRO = {
 	"LeftHand", "RightHand", "LeftFoot", "RightFoot", "Left Arm", "Right Arm", "Left Leg", "Right Leg",
 }
 
+-- Jogo que troca o nome da cabeça por letras sem sentido. A cabeça continua presa no pescoço, em cima do tronco
+-- e com os encaixes de chapéu e de rosto.
+local function cabecaSemNome(modelo)
+	local tronco = modelo:FindFirstChild("Torso") or modelo:FindFirstChild("UpperTorso")
+	if not tronco or not tronco:IsA("BasePart") then
+		return nil
+	end
+	local presas = {}
+	for _, item in ipairs(modelo:GetDescendants()) do
+		if item:IsA("Motor6D") and (item.Part0 == tronco and item.Part1 or item.Part1 == tronco and item.Part0) then
+			presas[item.Part0 == tronco and item.Part1 or item.Part0] = soLetras(item.Name):find("neck", 1, true) and 3 or 1
+		end
+	end
+	local melhor, nota = nil, 2
+	for _, item in ipairs(modelo:GetChildren()) do
+		if item:IsA("BasePart") and item ~= tronco and item.Name ~= "HumanoidRootPart" and not table.find(NOMES_MEMBRO, item.Name) then
+			local onde, pontos = tronco.CFrame:PointToObjectSpace(item.Position), presas[item] or 0
+			if onde.Y > 0.6 and onde.Y < 3 and math.abs(onde.X) < 1.2 and math.abs(onde.Z) < 1.5 then
+				pontos = pontos + 1
+				for _, filho in ipairs(item:GetChildren()) do
+					local nome = soLetras(filho.Name)
+					if filho:IsA("Attachment") and (nome:find("^hat") or nome:find("^hair") or nome:find("^face")) then
+						pontos = pontos + 2
+						break
+					end
+				end
+				pontos = pontos + ((item:FindFirstChildOfClass("SpecialMesh") or item:FindFirstChildOfClass("Decal")) and 1 or 0)
+				if pontos > nota then
+					melhor, nota = item, pontos
+				end
+			end
+		end
+	end
+	return melhor
+end
+
 -- Acha a cabeça: a parte "Head", o osso da cabeça ou, se não tiver, perto do alto do corpo.
 -- Também guarda mãos e pés, para saber quando o corpo se mexe.
 function acharMira(modelo, raiz)
@@ -3435,6 +3471,7 @@ function acharMira(modelo, raiz)
 				end
 			end
 		end
+		cabeca = cabeca or not osso and cabecaSemNome(modelo) or nil
 		mira.osso = osso
 	end
 	if cabeca then
@@ -3905,6 +3942,21 @@ do
 		return nome:find("corpse", 1, true) ~= nil or nome:find("ragdoll", 1, true) ~= nil or nome:find("cadaver", 1, true) ~= nil
 	end
 
+	-- "RagdollCharacter" pode ser só o jogo marcando quem um dia pode cair. Em quem está vivo, de pé e com a etiqueta
+	-- desde o começo, não quer dizer que morreu.
+	local CAIDO = { Dead = true, Physics = true, Ragdoll = true, FallingDown = true, PlatformStanding = true }
+	local function dePeComEtiqueta(info, tag, primeira)
+		info.etiquetas = info.etiquetas or {}
+		if primeira then
+			info.etiquetas[tag] = true
+		end
+		local humanoide = info.humanoide
+		if not info.etiquetas[tag] or not humanoide or humanoide.Health <= 0 or humanoide.PlatformStand then
+			return false
+		end
+		return not CAIDO[humanoide:GetState().Name]
+	end
+
 	local function procurarSinal(modelo, info)
 		for nome, valor in pairs(modelo:GetAttributes()) do
 			if valorDizMorto(nome, valor) then
@@ -3918,11 +3970,15 @@ do
 				return true -- "CorpseLoot": o corpo já pode ser saqueado
 			end
 		end
+		local primeira = info.etiquetas == nil
 		for _, tag in ipairs(CollectionService:GetTags(modelo)) do
-			if MORTO[soLetras(tag)] or falaDeCorpo(tag) then
+			if MORTO[soLetras(tag)] then
+				return true
+			elseif falaDeCorpo(tag) and not (soLetras(tag):find("ragdoll", 1, true) and dePeComEtiqueta(info, tag, primeira)) then
 				return true
 			end
 		end
+		info.etiquetas = info.etiquetas or {}
 
 		-- "Dead Soldier" pode ser só o nome do inimigo: o nome só conta se mudou depois de visto
 		local pai = modelo.Parent
@@ -8598,7 +8654,7 @@ do
 		for _, item in ipairs(modelo:GetDescendants()) do
 			local classe = item.ClassName
 			quantos[classe] = (quantos[classe] or 0) + 1
-			if item:IsA("ValueBase") and valores < 40 then
+			if item:IsA("ValueBase") and valores < 15 and item.Name ~= "Particles" and item.Name ~= "OriginalSize" and item.Name ~= "OriginalPosition" then
 				valores = valores + 1
 				por("valor " .. item.Name .. " em " .. item.Parent.Name, item.Value)
 			elseif item:IsA("Animator") then
@@ -8683,6 +8739,7 @@ do
 		table.insert(linhas, string.format("câmera a %s studs do meu corpo, %s", minhaRaiz and math.floor((camera.CFrame.Position - minhaRaiz.Position).Magnitude) or "?",
 			camera.CameraType.Name))
 		table.insert(linhas, alvos.comoEstao())
+		table.insert(linhas, "minha braçadeira: " .. (jogador.Character and lados.verFaixa(jogador.Character) or "?") .. ", time " .. (jogador.Team and jogador.Team.Name or "nenhum"))
 
 		-- o que o script acha que é gente ou bicho, do mais perto para o mais longe
 		table.insert(linhas, "\n== CORPOS ==")
@@ -8707,8 +8764,9 @@ do
 			table.insert(linhas, string.format("%s, %d studs, %s, %s%s%s%s, votos %s, %d filhos%s", item:GetFullName(), corpos[i].longe,
 				naTela and string.format("tela %d,%d", ponto.X, ponto.Y) or "fora da tela", info.dados and "player" or "npc",
 				info.humanoide and string.format(", vida %.0f/%.0f", info.humanoide.Health, info.humanoide.MaxHealth) or ", sem Humanoid",
-				info.avatar and ", avatar" or "", info.raiz.Anchored and ", ancorado" or "", tostring(info.votos), #item:GetChildren(),
-				#atributos > 0 and ", atributos " .. table.concat(atributos, " "):sub(1, 120) or ""))
+				info.avatar and ", avatar" or "", (info.raiz.Anchored and ", ancorado" or "") .. (info.sinal and ", sinal de morte" or ""), tostring(info.votos), #item:GetChildren(),
+				(#atributos > 0 and i <= 2 and ", atributos " .. table.concat(atributos, " "):sub(1, 120) or "")
+					.. (lados.verFaixa(item) ~= "não tem" and ", braçadeira " .. lados.verFaixa(item) or "")))
 		end
 		table.insert(linhas, "\n== SE MEXEU ==")
 		for i = 1, math.min(15, #ordem) do
@@ -11157,17 +11215,91 @@ do
 		end
 	end
 
+	---------- Braçadeira: peça do corpo que o próprio jogo pinta com a cor do time ("TeamArmband")
+	local pelaFaixa
+	do
+		local faixas = setmetatable({}, { __mode = "k" }) -- [modelo] = { em, cor, textura }
+		local function faixaDe(modelo)
+			local lida = faixas[modelo]
+			if not lida or os.clock() > lida.em then
+				lida = { em = os.clock() + 2 }
+				faixas[modelo] = lida
+				for _, item in ipairs(modelo:GetChildren()) do
+					local nome = soLetras(item.Name)
+					if nome:find("armband", 1, true) or nome:find("teamband", 1, true) or nome:find("teampatch", 1, true)
+						or nome:find("teammarker", 1, true) or nome:find("teamindicator", 1, true) then
+						local peca = item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart", true)
+						if peca then
+							pcall(function() -- propriedade que o executor não lê não pode parar a lista de corpos
+								local malha = peca:FindFirstChildOfClass("SpecialMesh")
+								local tinta = malha and malha.VertexColor
+								lida.cor = tinta and (tinta - Vector3.new(1, 1, 1)).Magnitude > 0.05 and Color3.new(tinta.X, tinta.Y, tinta.Z) or peca.Color
+								lida.textura = malha and malha.TextureId or peca:IsA("MeshPart") and peca.TextureID or ""
+								local pele = peca:FindFirstChildOfClass("SurfaceAppearance")
+								lida.textura = lida.textura .. (pele and pele.ColorMap or "")
+							end)
+							break
+						end
+					end
+				end
+			end
+			return lida.cor and lida or nil
+		end
+
+		local function mesmaFaixa(a, b)
+			return a.textura == b.textura and math.abs(a.cor.R - b.cor.R) + math.abs(a.cor.G - b.cor.G) + math.abs(a.cor.B - b.cor.B) < 0.25
+		end
+
+		-- true = mesma braçadeira que a sua, false = outra, nil = não dá para saber
+		local faixaServe, faixaEm = true, 0
+		function pelaFaixa(modelo)
+			local corpo = jogador.Character and faixaDe(jogador.Character) and jogador.Character or alvos.meuCorpo
+			local minha = corpo and corpo.Parent and faixaDe(corpo)
+			local dele = minha and faixaDe(modelo)
+			if not dele then
+				return nil
+			end
+			if os.clock() > faixaEm then
+				-- a sua em bem mais da metade dos players: o jogo dá a mesma para todo mundo
+				faixaEm = os.clock() + 1
+				local iguais = 1
+				for _, lote in ipairs({ alvos.trocados, alvos.semDono }) do
+					for _, item in pairs(lote) do
+						local faixa = os.clock() - item.em < 1 and item.personagem.Parent and faixaDe(item.personagem)
+						iguais = iguais + (faixa and mesmaFaixa(faixa, minha) and 1 or 0)
+					end
+				end
+				faixaServe = iguais <= math.ceil(#Players:GetPlayers() / 2) + (#Players:GetPlayers() >= 8 and 1 or 0)
+			end
+			if not faixaServe then
+				return nil
+			end
+			return mesmaFaixa(dele, minha)
+		end
+
+		function lados.verFaixa(modelo)
+			local faixa = faixaDe(modelo)
+			return faixa and string.format("%d,%d,%d %s", faixa.cor.R * 255, faixa.cor.G * 255, faixa.cor.B * 255, faixa.textura) or "não tem"
+		end
+	end
+
 	-- O lado de um corpo que não é o normal. Devolve: é aliado, dá para saber, por onde soube
 	function lados.doCorpo(item, player)
 		atualizar()
 		local marca = player and marcados[player] and marcados[player].lado or marcadosCorpo[item.personagem]
 		local fixa = lados.corFixa()
 		local pela = nil
-		if not marca and lados.temRegra() then
+		local faixa = nil
+		if not marca and cfg.ladosModo == 1 then
+			faixa = pelaFaixa(item.personagem)
+		end
+		if not marca and faixa == nil and lados.temRegra() then
 			pela = lados.pelasProvas(item.personagem)
 		end
 		if marca then
 			return marca == "aliado", true, "marca"
+		elseif faixa ~= nil then
+			return faixa, true, "faixa"
 		elseif pela ~= nil then
 			return pela, true, "provas"
 		elseif fixa then
@@ -11206,7 +11338,7 @@ do
 		return cfg.ladosModo ~= 2 and (usada ~= nil or cfg.ladosModo == 3 or next(marcados) ~= nil)
 	end
 
-	local PELO = { marca = "você marcou", escrita = "cor do time", provas = "aprendi jogando", todos = "todo mundo", corpo = "time escrito no corpo" }
+	local PELO = { marca = "você marcou", faixa = "braçadeira do time", escrita = "cor do time", provas = "aprendi jogando", todos = "todo mundo", corpo = "time escrito no corpo" }
 	local function textoDoCorpo(alvo)
 		local aliado, sabe, pelo = lados.doCorpo(alvo.dados, alvo.player)
 		local explicacao = pelo == "cor" and (alvo.dados.cor and "nome " .. alvo.dados.cor or "sem nome em cima") .. (sabe and "" or ", não sei a sua cor")
