@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.4
-local VERSAO = "5.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.5
+local VERSAO = "5.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -53,7 +53,8 @@ local PADRAO = {
 	ombroMira = true,           -- ao mirar, aproxima a câmera e vira o corpo
 	cameraSegue = false,        -- aba Início: trava no NPC
 	olharPlayer = false,        -- aba Início: trava no player
-	soltarZero = false,         -- aba Início: solta no quadro em que a vida do alvo chega a zero
+	soltarZero = false,         -- aba Início: solta assim que a vida do alvo zera ou ele mostra que morreu
+	sinaisMorte = {},           -- [jogo] = { [chave] = valor }: sinais de morte que você ensinou
 	cameraVelocidade = 8,       -- aba Mira
 	cameraParede = true,        -- aba Mira
 	cameraSemLimite = true,     -- aba Mira
@@ -795,12 +796,28 @@ end
 
 local abaInicio = criarAba("Início", 1)
 
+local tiro = { estado = "desligado" } -- preenchido na seção ATIRAR SOZINHO
 adicionarSecao(abaInicio, "OLHAR PARA O ALVO")
 adicionarOpcao(abaInicio, "Olhar para players", "olharPlayer")
 adicionarOpcao(abaInicio, "Olhar para NPCs", "cameraSegue")
 soCom(function()
 	return cfg.olharPlayer or cfg.cameraSegue
-end, abaInicio, adicionarOpcao(abaInicio, "Soltar quando a vida zerar", "soltarZero", 40))
+end, abaInicio, adicionarOpcao(abaInicio, "Soltar assim que ele morrer", "soltarZero", 40))
+do
+	local avisar
+	avisar = adicionarBotao(abaInicio, "Morreu e não soltou? Toque aqui", function()
+		avisar.Text = tiro.ensinarMorte()
+		task.delay(5, function()
+			if gui.Parent then
+				avisar.Text = "Morreu e não soltou? Toque aqui"
+			end
+		end)
+	end)
+	avisar.TextTruncate = Enum.TextTruncate.AtEnd
+	soCom(function()
+		return cfg.soltarZero and (cfg.olharPlayer or cfg.cameraSegue)
+	end, abaInicio, avisar.Parent)
+end
 local statusCamera = texto(novaLinha(abaInicio, 28), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
 
 adicionarSecao(abaInicio, "PULAR SOZINHO QUANDO")
@@ -809,7 +826,6 @@ soCom("pularPerto", abaInicio, adicionarSlider(abaInicio, "Pular a partir de", "
 adicionarOpcao(abaInicio, "Player entrar no círculo", "pularNoCirculo")
 local statusTexto = texto(novaLinha(abaInicio, 28), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
 
-local tiro = { estado = "desligado" } -- preenchido na seção ATIRAR SOZINHO
 function tiro.ligado()
 	return cfg.atirarCirculo or cfg.atirar
 end
@@ -4225,13 +4241,14 @@ do
 	end
 end
 
--- Opção "Soltar quando a vida zerar": olha todos os lugares em que o jogo mostra a vida do alvo (corpo,
+-- Opção "Soltar assim que ele morrer": olha todos os lugares em que o jogo mostra a vida do alvo (corpo,
 -- player, pastas, texto e barra em cima da cabeça). Basta um deles cair a zero. Um lugar que já estava em
 -- zero quando o alvo foi visto não conta, porque é campo que o jogo não usa.
 do
 	local VIDA = { health = true, hp = true, currenthealth = true, currenthp = true, playerhealth = true, playerhp = true,
 		humanoidhealth = true, hitpoints = true, healthvalue = true, vida = true, vidaatual = true }
-	local fichas = {} -- [modelo] = { em, lugares = { [chave] = { ler, teve } }, correu, visto }
+	-- [modelo] = { em, lugares = { [chave] = { ler, teve } }, correu, visto, e os sinais de morte }
+	local fichas = {}
 	local mentem = {} -- [chave] = true: zera com o alvo vivo neste jogo
 	local limparEm = 0
 
@@ -4313,6 +4330,332 @@ do
 		ficha.lugares = achados
 	end
 
+	---------- Sinais de morte, para jogo que não mostra a vida
+	-- Cada um só vale se o alvo foi visto vivo antes, sem esse sinal.
+	local CORPO = { Head = true, Torso = true, ["Left Arm"] = true, ["Right Arm"] = true, ["Left Leg"] = true, ["Right Leg"] = true,
+		UpperTorso = true, LowerTorso = true, LeftUpperArm = true, LeftLowerArm = true, RightUpperArm = true, RightLowerArm = true,
+		LeftUpperLeg = true, LeftLowerLeg = true, RightUpperLeg = true, RightLowerLeg = true }
+	local MORTES = { deaths = true, death = true, mortes = true, died = true, timesdied = true, totaldeaths = true, wipeouts = true }
+	local KILLS = { kills = true, kill = true, kos = true, ko = true, eliminations = true, elims = true, abates = true, totalkills = true }
+	-- Avisos do próprio jogo, também dentro de pastas: muitos deixam a vida em 5 ou 10 e só ligam um destes
+	local AVISA = { dead = true, isdead = true, died = true, morto = true, sdeath = true, ko = true, isko = true, knocked = true,
+		isknocked = true, knockedout = true, knockeddown = true, downed = true, isdowned = true, down = true, isdown = true,
+		ragdolled = true, isragdolled = true, ragdoll = true, unconscious = true, incapacitated = true, derrubado = true }
+	local AVISA_VIVO = { alive = true, isalive = true, vivo = true }
+	local ESTADO = { state = true, status = true, currentstate = true, estado = true, condition = true, playerstate = true }
+	local jogo = tostring(game.GameId)
+	local caixa = nil -- o que mudou no alvo travado: { nome, modelo, player, antes, agora, linhas, contas, em }
+
+	-- Atributos e valores, de qualquer nome: [chave] = valor em texto
+	local function copiarCampos(item, caminho, fundo, destino)
+		for nome, valor in pairs(item:GetAttributes()) do
+			destino[caminho .. "@" .. nome] = tostring(valor)
+		end
+		for _, filho in ipairs(item:GetChildren()) do
+			if filho:IsA("ValueBase") then
+				destino[caminho .. filho.Name] = tostring(filho.Value)
+			elseif fundo > 0 and (filho:IsA("Folder") or filho:IsA("Configuration")) then
+				copiarCampos(filho, caminho .. filho.Name .. ".", fundo - 1, destino)
+			end
+		end
+	end
+
+	-- Algum aviso de morte ligado? Devolve a chave dele
+	local function avisoLigado(campos)
+		for chave, valor in pairs(campos) do
+			local nome = soLetras(chave:match("[^@]+$"):match("([^%.]+%.?[^%.]?)$") or chave)
+			local curto = soLetras(chave:match("[^%.@]+$") or chave)
+			if not mentem[chave] and (((AVISA[curto] or AVISA[nome]) and valor == "true") or (AVISA_VIVO[curto] and valor == "false")
+				or (ESTADO[curto] and AVISA[soLetras(valor)])) then
+				return chave
+			end
+		end
+		return nil
+	end
+
+	local function contador(player, nomes)
+		local total, achou = 0, false
+		local campos = {}
+		if player then
+			copiarCampos(player, "", 2, campos)
+		end
+		for chave, valor in pairs(campos) do
+			if nomes[soLetras(chave:match("[^%.@]+$") or chave)] and tonumber(valor) then
+				total, achou = total + tonumber(valor), true
+			end
+		end
+		return achou and total or nil
+	end
+
+	local function animacoes(modelo, humanoide)
+		local dono = humanoide or modelo:FindFirstChildOfClass("AnimationController")
+		local animador = dono and dono:FindFirstChildOfClass("Animator")
+		local nomes, deMorte = {}, false
+		for _, faixa in ipairs(animador and animador:GetPlayingAnimationTracks() or {}) do
+			local nome = (faixa.Name .. " " .. (faixa.Animation and faixa.Animation.Name or "")):lower()
+			table.insert(nomes, faixa.Name)
+			if nome:find("death", 1, true) or nome:find("dying", 1, true) or nome:find("morte", 1, true)
+				or nome:find("%f[%a]die%f[%A]") or nome:find("%f[%a]dead%f[%A]") then
+				deMorte = true
+			end
+		end
+		return nomes, deMorte
+	end
+
+	local function corpoAgora(modelo, humanoide, raiz)
+		local nomes, deMorte = animacoes(modelo, humanoide)
+		local retrato = { animacoes = #nomes, nomes = table.concat(nomes, ","), deMorte = deMorte, juntas = 0, soltas = 0, visivel = 0 }
+		for _, item in ipairs(modelo:GetDescendants()) do
+			if item:IsA("Motor6D") then
+				local ponta = item.Enabled and item.Part1
+				if ponta and CORPO[ponta.Name] and ponta.Parent == modelo then
+					retrato.juntas = retrato.juntas + 1
+				end
+			elseif item:IsA("BallSocketConstraint") then
+				retrato.soltas = retrato.soltas + (item.Enabled and 1 or 0)
+			elseif item:IsA("BasePart") and CORPO[item.Name] and item.Parent == modelo and item.Transparency < 0.9 then
+				retrato.visivel = retrato.visivel + 1
+			end
+		end
+		retrato.caido = humanoide ~= nil and (humanoide.PlatformStand or humanoide:GetState() == Enum.HumanoidStateType.Physics
+			or humanoide:GetState() == Enum.HumanoidStateType.PlatformStanding)
+		retrato.parado = raiz ~= nil and raiz.AssemblyLinearVelocity.Magnitude < 1
+		return retrato
+	end
+
+	-- Devolve por que ele parece morto, ou nil. "travado" confere mais vezes.
+	local function sinalDeMorte(modelo, player, ficha, travado)
+		local agora = os.clock()
+		if agora < (ficha.sinalEm or 0) then
+			return ficha.sinal
+		end
+		local humanoide = modelo:FindFirstChildOfClass("Humanoid")
+		local raiz = modelo:FindFirstChild("HumanoidRootPart") or modelo.PrimaryPart
+		-- conferir o corpo custa FPS: rápido só no travado, e devagar em quem está longe da mira
+		local camera = workspace.CurrentCamera
+		local caminho = raiz and camera and raiz.Position - camera.CFrame.Position
+		local naFrente = caminho and caminho.Magnitude > 0.1 and caminho.Unit:Dot(camera.CFrame.LookVector) > 0.9
+		ficha.sinalEm = agora + (travado and 0.1 or naFrente and 0.4 or 2 + math.random())
+		local antes, corpo = ficha.vivo, corpoAgora(modelo, humanoide, raiz)
+		local campos = {}
+		copiarCampos(modelo, "corpo.", 2, campos)
+		if player then
+			copiarCampos(player, "player.", 2, campos)
+		end
+		local aviso = avisoLigado(campos)
+		if not antes then
+			antes = { juntas = 0, soltas = corpo.soltas, visivel = 0, animacoes = 0, caido = corpo.caido, aviso = aviso }
+			ficha.vivo = antes
+			-- já apareceu mole no chão: é o corpo que o jogo deixa depois da morte
+			ficha.cadaver = corpo.visivel >= 3 and corpo.animacoes == 0 and corpo.juntas == 0 and (corpo.soltas >= 3 or corpo.caido)
+		end
+
+		local motivo, espera = nil, 0
+		if ficha.cadaver and corpo.juntas == 0 and corpo.animacoes == 0 then
+			motivo = "é um corpo no chão"
+		elseif aviso and not antes.aviso then
+			motivo = "o jogo marcou a morte"
+			ficha.chave = aviso
+		elseif corpo.deMorte then
+			motivo = "animação de morte"
+		elseif corpo.caido and not antes.caido then
+			motivo, espera = "corpo mole", 0.3
+		elseif antes.juntas >= 4 and corpo.juntas <= antes.juntas - 3 then
+			motivo, espera = "corpo mole", 0.1
+		elseif corpo.soltas >= antes.soltas + 3 then
+			motivo, espera = "corpo mole", 0.1
+		elseif antes.visivel >= 3 and corpo.visivel == 0 then
+			motivo, espera = "corpo sumiu", 0.1
+		elseif antes.animacoes > 0 and corpo.animacoes == 0 and corpo.parado then
+			motivo, espera = "parou de se mexer", 0.5
+		end
+		for chave, valor in pairs(type(cfg.sinaisMorte[jogo]) == "table" and cfg.sinaisMorte[jogo] or {}) do
+			if not motivo and not mentem[chave] and campos[chave] == valor then
+				motivo, espera = "sinal do jogo", 0
+				ficha.chave = chave
+			end
+		end
+
+		if not motivo then
+			ficha.sinalDesde, ficha.sinal = nil, nil
+			antes.juntas, antes.visivel = math.max(antes.juntas, corpo.juntas), math.max(antes.visivel, corpo.visivel)
+			antes.soltas = math.min(antes.soltas, corpo.soltas)
+			antes.animacoes = math.max(antes.animacoes, corpo.animacoes)
+			antes.caido = antes.caido and corpo.caido
+			antes.aviso = aviso and antes.aviso
+			return nil
+		end
+		ficha.sinalDesde = ficha.sinalDesde or agora
+		ficha.sinal = agora - ficha.sinalDesde >= espera and motivo or nil
+		return ficha.sinal
+	end
+
+	-- Acontecimentos, que só dá para ver enquanto ele está travado. Valem até ele correr de novo.
+	local function acontecimento(ficha, player, raiz)
+		local agora = os.clock()
+		if raiz then
+			local antes, passou = ficha.onde, agora - (ficha.ondeEm or agora)
+			ficha.onde, ficha.ondeEm = raiz.Position, agora
+			if antes and passou < 0.3 and (raiz.Position - antes).Magnitude > 50 then
+				return "foi para longe"
+			end
+		end
+		if agora >= (ficha.contarEm or 0) then
+			ficha.contarEm = agora + 0.1
+			local mortes, kills = contador(player, MORTES), contador(jogador, KILLS)
+			local morreu = mortes and ficha.mortes and mortes > ficha.mortes
+			local matei = kills and ficha.kills and kills > ficha.kills
+			ficha.mortes, ficha.kills = mortes, kills
+			return morreu and "contou uma morte" or matei and "você matou" or nil
+		end
+		return nil
+	end
+
+	local function registrar(alvo)
+		local agora = os.clock()
+		if not caixa or caixa.modelo ~= alvo.modelo then
+			caixa = { nome = alvo.nome, modelo = alvo.modelo, player = alvo.player, linhas = {}, contas = {}, desde = agora, em = 0 }
+		end
+		if agora < caixa.em or not caixa.modelo.Parent then
+			return
+		end
+		caixa.em = agora + 0.1
+		local campos, humanoide = {}, caixa.modelo:FindFirstChildOfClass("Humanoid")
+		copiarCampos(caixa.modelo, "corpo.", 2, campos)
+		if caixa.player then
+			copiarCampos(caixa.player, "player.", 2, campos)
+		end
+		if humanoide then
+			campos["humanoide.Health"], campos["humanoide.MaxHealth"] = tostring(humanoide.Health), tostring(humanoide.MaxHealth)
+			campos["humanoide.estado"], campos["humanoide.PlatformStand"] = humanoide:GetState().Name, tostring(humanoide.PlatformStand)
+			campos["humanoide.WalkSpeed"] = tostring(humanoide.WalkSpeed)
+		end
+		local raiz = caixa.modelo:FindFirstChild("HumanoidRootPart") or caixa.modelo.PrimaryPart
+		local corpo = corpoAgora(caixa.modelo, humanoide, raiz)
+		campos["visto.juntas"], campos["visto.soltas"], campos["visto.visivel"] = tostring(corpo.juntas), tostring(corpo.soltas), tostring(corpo.visivel)
+		campos["visto.animacoes"], campos["visto.parado"] = corpo.nomes, tostring(corpo.parado)
+		campos["visto.preso"], campos["visto.pasta"] = tostring(raiz and raiz.Anchored), caixa.modelo.Parent.Name
+		local arma = caixa.modelo:FindFirstChildOfClass("Tool")
+		campos["visto.arma"] = arma and arma.Name or "nenhuma"
+		copiarCampos(jogador, "eu.", 2, campos)
+		if caixa.agora then
+			for chave, valor in pairs(campos) do
+				if caixa.agora[chave] ~= valor then
+					caixa.contas[chave] = (caixa.contas[chave] or 0) + 1
+					if caixa.contas[chave] <= 12 then -- o que muda sem parar não ajuda
+						table.insert(caixa.linhas, { em = agora, chave = chave, antes = tostring(caixa.agora[chave]), depois = valor })
+					end
+				end
+			end
+			while #caixa.linhas > 120 do
+				table.remove(caixa.linhas, 1)
+			end
+		else
+			caixa.antes = campos
+		end
+		caixa.agora = campos
+	end
+
+	-- Escolhe o que mudou nele agora há pouco e que os outros players vivos não têm
+	local function aprender()
+		local agora, achados = os.clock(), {}
+		for _, linha in ipairs(caixa.linhas) do
+			local chave, valor = linha.chave, caixa.agora[linha.chave]
+			if agora - linha.em < 15 and caixa.contas[chave] <= 3 and (chave:find("^corpo%.") or chave:find("^player%."))
+				and valor ~= nil and valor ~= caixa.antes[chave] and #valor <= 40 then
+				local outros, iguais = 0, 0
+				for _, outro in ipairs(Players:GetPlayers()) do
+					if outro ~= caixa.player and outro.Character then
+						local campos = {}
+						copiarCampos(outro.Character, "corpo.", 2, campos)
+						copiarCampos(outro, "player.", 2, campos)
+						outros, iguais = outros + 1, iguais + (campos[chave] == valor and 1 or 0)
+					end
+				end
+				local nome = soLetras(chave:match("[^%.@]+$") or chave)
+				local pontos = linha.em - agora -- o mais recente ganha
+				for _, palavra in ipairs({ "dead", "died", "alive", "down", "knock", "ragdoll", "state", "status", "morto", "vivo", "kill", "health" }) do
+					pontos = pontos + (nome:find(palavra, 1, true) and 100 or 0)
+				end
+				-- contador, ou texto com o nome de alguém: não repete igual na próxima morte
+				local unico = tonumber(valor) ~= nil and tonumber(valor) ~= 0
+				for _, quem in ipairs(Players:GetPlayers()) do
+					unico = unico or (#quem.Name > 2 and valor:find(quem.Name, 1, true) ~= nil)
+						or (#quem.DisplayName > 2 and valor:find(quem.DisplayName, 1, true) ~= nil)
+				end
+				if not unico and (outros == 0 or iguais / outros <= 0.3) then
+					table.insert(achados, { chave = chave, valor = valor, pontos = pontos })
+				end
+			end
+		end
+		table.sort(achados, function(a, b)
+			return a.pontos > b.pontos
+		end)
+		return achados[1]
+	end
+
+	-- Botão "Morreu e não soltou?": solta, aprende o sinal deste jogo e copia o que mudou no alvo
+	function tiro.ensinarMorte()
+		if not caixa or not caixa.agora or os.clock() - caixa.em > 20 then
+			return "Trave em alguém primeiro"
+		end
+		local ficha = fichas[caixa.modelo]
+		if ficha then
+			ficha.evento = { porque = "você avisou", em = os.clock() }
+		end
+		if seguindo and seguindo.modelo == caixa.modelo then
+			pararDeSeguir()
+		end
+		local novo = aprender()
+		if novo then
+			local todos, meus = {}, {}
+			for nome, valor in pairs(cfg.sinaisMorte) do
+				todos[nome] = valor
+			end
+			for chave, valor in pairs(type(todos[jogo]) == "table" and todos[jogo] or {}) do
+				meus[chave] = valor
+			end
+			meus[novo.chave], mentem[novo.chave] = novo.valor, nil
+			todos[jogo] = meus
+			cfg.sinaisMorte = todos
+			salvarEm = os.clock() + 1
+		end
+
+		local function semNome(valor)
+			for _, quem in ipairs(Players:GetPlayers()) do
+				if #quem.Name > 2 then
+					valor = valor:gsub(quem.Name:gsub("%p", "%%%0"), "<player>")
+				end
+			end
+			return (valor:gsub("%s+", " "):sub(1, 60))
+		end
+		local linhas = { "CÍRCULO HUD v" .. VERSAO .. " - MORREU E NÃO SOLTOU", "jogo " .. jogo .. ", lugar " .. game.PlaceId
+			.. ", " .. (caixa.player and "player" or "NPC") .. ", travado há " .. math.floor(os.clock() - caixa.desde) .. " s",
+			"aprendi: " .. (novo and novo.chave .. " = " .. semNome(novo.valor) or "nada"), "", "MUDOU (segundos atrás):" }
+		for i = #caixa.linhas, math.max(1, #caixa.linhas - 60), -1 do
+			local linha = caixa.linhas[i]
+			table.insert(linhas, string.format("%.1f %s: %s -> %s", os.clock() - linha.em, linha.chave, semNome(linha.antes), semNome(linha.depois)))
+		end
+		table.insert(linhas, "")
+		table.insert(linhas, "AGORA:")
+		local nomes = {}
+		for chave in pairs(caixa.agora) do
+			if not chave:find("^eu%.") then
+				table.insert(nomes, chave)
+			end
+		end
+		table.sort(nomes)
+		for _, chave in ipairs(nomes) do
+			table.insert(linhas, chave .. " = " .. semNome(caixa.agora[chave]))
+		end
+		local copiar = setclipboard or toclipboard
+		local copiou = type(copiar) == "function" and pcall(copiar, table.concat(linhas, "\n"):sub(1, 9000))
+		if not copiou then
+			print(table.concat(linhas, "\n"))
+		end
+		return (novo and "Aprendi. " or "Soltei. ") .. (copiou and "Copiado: cole no chat do Claude" or "Texto no console (F9)")
+	end
+
 	function alvos.zerou(modelo, player)
 		local agora = os.clock()
 		if agora >= limparEm then
@@ -4339,8 +4682,9 @@ do
 		if humanoide and humanoide.MaxHealth > 0 then
 			if humanoide.Health >= 1 then
 				ficha.teve = true
-			elseif ficha.teve and humanoide.Health < 0.5 then
-				return true -- 0,3 aparece como 0 na tela
+			elseif ficha.teve then
+				ficha.porque = "ficou com 0 de vida"
+				return true -- menos de 1 de vida
 			end
 		end
 		local zerado = nil
@@ -4349,18 +4693,45 @@ do
 			if type(valor) == "number" then
 				if valor >= 1 then
 					lugar.teve = true
-				elseif lugar.teve and valor < 0.5 then
+				elseif lugar.teve then
 					zerado = chave
 				end
 			end
 		end
-		if not zerado then
-			ficha.correu = 0
-			return false
-		end
-		-- Zerou, mas ele continua correndo por aí: esse campo não é a vida dele
 		local raiz = modelo:FindFirstChild("HumanoidRootPart") or modelo.PrimaryPart
 		local velocidade = raiz and raiz.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+		local correndo = velocidade ~= nil and velocidade.Magnitude > 8
+
+		local travado = seguindo ~= nil and seguindo.modelo == modelo
+		local porque = travado and acontecimento(ficha, player, raiz)
+		if porque then
+			ficha.evento = { porque = porque, em = agora }
+		elseif ficha.evento then
+			ficha.correuDesde = correndo and (ficha.correuDesde or agora) or nil
+			if (ficha.correuDesde and agora - ficha.correuDesde > 1) or agora - ficha.evento.em > 12 then
+				ficha.evento, ficha.correuDesde = nil, nil -- está vivo
+			end
+		end
+		if not travado then
+			ficha.onde, ficha.mortes, ficha.kills = nil, nil, nil
+		end
+		ficha.porque = ficha.evento and ficha.evento.porque or sinalDeMorte(modelo, player, ficha, travado)
+		if ficha.chave and (ficha.porque == "sinal do jogo" or ficha.porque == "o jogo marcou a morte") and correndo then
+			-- "morto" que corre: esse campo quer dizer outra coisa
+			ficha.correuSinal = (ficha.correuSinal or 0) + math.min(passou, 0.3)
+			if ficha.correuSinal > 2 then
+				mentem[ficha.chave] = true
+			end
+		else
+			ficha.correuSinal = 0
+		end
+
+		if not zerado then
+			ficha.correu = 0
+			return ficha.porque ~= nil
+		end
+		-- Zerou, mas ele continua correndo por aí: esse campo não é a vida dele
+		ficha.porque = ficha.porque or "ficou com 0 de vida"
 		if humanoide and humanoide.Health >= 1 and velocidade and velocidade.Magnitude > 10 then
 			ficha.correu = ficha.correu + math.min(passou, 0.3)
 			if ficha.correu > 2 then
@@ -4373,8 +4744,25 @@ do
 
 	-- A cada quadro, antes de a trava mexer na câmera
 	function alvos.conferirVida()
-		if seguindo and cfg.soltarZero and seguindo.modelo.Parent and alvos.zerou(seguindo.modelo, seguindo.player) then
-			alvos.recado = { texto = seguindo.nome .. " ficou com 0 de vida", ate = os.clock() + 2 }
+		if not cfg.soltarZero then
+			caixa = nil
+			return
+		elseif not seguindo then
+			if caixa and caixa.modelo.Parent and os.clock() - caixa.solto < 10 then
+				registrar(caixa) -- continua anotando: você pode ter soltado a trava com o dedo
+			end
+			return
+		end
+		registrar(seguindo)
+		caixa.solto = os.clock()
+		local sumiu = not seguindo.modelo:IsDescendantOf(workspace) or not seguindo.raiz:IsDescendantOf(seguindo.modelo)
+		seguindo.semCorpo = sumiu and (seguindo.semCorpo or os.clock()) or nil
+		if sumiu and os.clock() - seguindo.semCorpo > 0.1 then
+			alvos.recado = { texto = seguindo.nome .. ": o corpo sumiu", ate = os.clock() + 2 }
+			pararDeSeguir()
+		elseif not sumiu and alvos.zerou(seguindo.modelo, seguindo.player) then
+			local ficha = fichas[seguindo.modelo]
+			alvos.recado = { texto = seguindo.nome .. ": " .. (ficha and ficha.porque or "morreu"), ate = os.clock() + 2 }
 			pararDeSeguir()
 		end
 	end
@@ -6092,7 +6480,7 @@ local function atualizarAlvoDaCamera()
 		elseif noCirculo and (alvo.raiz.Position - origem).Magnitude > alcance then
 			motivo = alvo.nome .. " está longe demais"
 		elseif noCirculo and cfg.soltarZero and alvos.zerou(alvo.personagem) then
-			motivo = alvo.nome .. " está com 0 de vida"
+			motivo = alvo.nome .. " está morto"
 		elseif noCirculo then
 			local mira = acharMira(alvo.personagem, alvo.raiz)
 			local cabeca = pontoDaMira(mira)
@@ -7704,7 +8092,7 @@ do
 	-- Por que este alvo não pode levar tiro agora, ou nil se pode
 	local function bloqueio(nome, modelo)
 		if cfg.soltarZero and alvos.zerou(modelo, Players:GetPlayerFromCharacter(modelo)) then
-			return nome .. " está com 0 de vida"
+			return nome .. " está morto"
 		end
 		if not cfg.atirarDuplo then
 			return nil
