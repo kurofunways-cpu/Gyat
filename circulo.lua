@@ -1,5 +1,5 @@
--- CÍRCULO HUD v7.1
-local VERSAO = "7.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.2
+local VERSAO = "7.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -27,6 +27,7 @@ local PADRAO = {
 	atirarDuplo = false,        -- 2 tiros juntos, só em quem está com 100% da vida
 	ladosModo = 1,              -- quem é inimigo: 1 = automático, 2 = todos, 3 = só outro time
 	ladosNotas = {},            -- [jogo] = { [pista] = nota }: pistas de time que você confirmou (+) ou corrigiu (-)
+	ladosRegra = {},            -- [jogo] = { chave, aliado, inimigo }: o que você ensinou que separa os times
 	meuTime = {},               -- [jogo] = "vermelho" ou "azul": você disse de que time é
 	ladosPorNome = {},          -- [jogo] = true: nele só o aliado tem o nome em cima
 	atirarParede = false,       -- atira mesmo com algo na frente
@@ -63,6 +64,7 @@ local PADRAO = {
 	soltarZero = false,         -- aba Início: solta assim que a vida do alvo zera ou ele mostra que morreu
 	sinaisMorte = {},           -- [jogo] = { [chave] = valor }: sinais de morte que você ensinou
 	cameraVelocidade = 8,       -- aba Mira
+	travarMexendo = true,       -- aba Mira: trava em quem entra no círculo mesmo com você girando a câmera
 	miraAltura = 0,             -- aba Mira: 0 = meio da cabeça, 100 = topo, -100 = queixo, em %
 	giros = {},                 -- [jogo] = { modo, ganhoX, ganhoY, semControle, em, versao }: como a arma acompanha a trava nele
 	cameraParede = true,        -- aba Mira
@@ -975,6 +977,7 @@ local abaMira = criarAba("Mira", 2)
 adicionarSecao(abaMira, "TRAVA")
 adicionarOpcao(abaMira, "Travar atrás da parede", "cameraParede")
 adicionarOpcao(abaMira, "Sem limite de distância", "cameraSemLimite")
+adicionarOpcao(abaMira, "Travar mesmo mexendo na câmera", "travarMexendo", 40)
 adicionarSlider(abaMira, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
 adicionarSlider(abaMira, "Altura na cabeça", "miraAltura", -300, 100, 25, "%")
 do
@@ -4548,6 +4551,19 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		return nil
 	end
 
+	function alvos.contarComigo(info, camera)
+		local agora = os.clock()
+		if agora >= (info.comigoEm or 0) then
+			info.comigoEm = agora + 0.5
+			local onde = info.raiz.Position
+			local perto = math.min((onde - camera.CFrame.Position).Magnitude, (onde - camera.Focus.Position).Magnitude)
+			info.comigo = perto < 4 and (info.comigo or 0) + 1 or perto < 9 and info.comigo or 0
+		end
+	end
+	function alvos.longeDoMeu()
+		return euLonge
+	end
+
 	-- Guarda o corpo que é de player mas não é o Character dele. Devolve true se é gente, e não NPC.
 	local function guardarCorpo(modelo, info, dePlayer, camera)
 		local dono = info.de or info.peloNome and dadosDe(info.peloNome) or (info.grudado or 0) >= 3 and info.colado or nil
@@ -4583,12 +4599,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			return true
 		end
 		-- sem dono: o que fica junto da sua câmera é você
-		if agora >= (info.comigoEm or 0) then
-			info.comigoEm = agora + 0.5
-			local onde = info.raiz.Position
-			local perto = math.min((onde - camera.CFrame.Position).Magnitude, (onde - camera.Focus.Position).Magnitude)
-			info.comigo = perto < 4 and (info.comigo or 0) + 1 or perto < 9 and info.comigo or 0
-		end
+		alvos.contarComigo(info, camera)
 		dados.talvezEu = (info.comigo or 0) > 0
 		if (info.comigo or 0) >= 3 then
 			alvos.meuCorpo = modelo
@@ -4679,6 +4690,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		return ancora:IsA("Model") and ancora:GetPivot().Position or nil
 	end
 
+	local corDaEtiqueta, aVista
 	-- "azul" ou "vermelho", que são as cores de time mais comuns
 	local function corDe(cor)
 		if cor.R > 0.3 and cor.R > 1.7 * math.max(cor.G, cor.B) then
@@ -4688,9 +4700,15 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 	end
 
 	alvos.corDe = corDe
+	function alvos.corDaEtiqueta(item)
+		return corDaEtiqueta(item)
+	end
+	function alvos.aVista(camera, modelo, ponto)
+		return aVista(camera, { modelo = modelo }, ponto)
+	end
 
 	-- A cor do time em um texto: a dele, ou a da linha do placar em que está
-	local function corDaEtiqueta(item)
+	function corDaEtiqueta(item)
 		local cor, acima = corDe(item.TextColor3), item
 		for _ = 1, 6 do
 			if cor or not acima or acima == playerGui then
@@ -4723,7 +4741,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 				elseif miraDoJogo.visivel(item) then
 					local x, y = miraDoJogo.centroDe(item)
 					if x > 0 and y > 0 and x < tela.X and y < tela.Y then
-						table.insert(nomes, { player = dono.player, cor = corDe(item.TextColor3), x = x, y = y })
+						table.insert(nomes, { player = dono.player, cor = corDe(item.TextColor3), x = x, y = y, item = item })
 					end
 				end
 			end
@@ -4763,7 +4781,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 				if item:IsA("TextLabel") and (#item.Text < 2 or tonumber((item.Text:gsub("[%s%%/%+%-]", "")))) then
 					tamanho = Vector2.new(0, 0) -- vida ou dano, que o inimigo também mostra
 				end
-				if tamanho.Y > 2 and tamanho.Y < tela.Y * 0.08 and tamanho.X < tela.X * 0.3 and not item:IsDescendantOf(gui) and not item:IsDescendantOf(guiEsp)
+				if tamanho.Y > 2 and tamanho.Y < tela.Y * 0.2 and tamanho.X < tela.X * 0.5 and not item:IsDescendantOf(gui) and not item:IsDescendantOf(guiEsp)
 					and not item:FindFirstAncestorWhichIsA("BillboardGui") then
 					local canto = item.AbsolutePosition
 					local antes = antesEm[item]
@@ -4836,7 +4854,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 	end
 
 	-- Dá para ver este ponto? Parede invisível e peça sem colisão do mapa não contam.
-	local function aVista(camera, corpo, ponto)
+	function aVista(camera, corpo, ponto)
 		local olho, ignorar = camera.CFrame.Position, { corpo.modelo, camera, jogador.Character or camera, alvos.meuCorpo or camera }
 		for _ = 1, 6 do
 			filtroRaio.FilterDescendantsInstances = ignorar
@@ -4849,6 +4867,29 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			table.insert(ignorar, toque.Instance)
 		end
 		return false
+	end
+
+	-- Aviso de morte e texto parado na tela também passam por cima de alguém. O nome de verdade anda junto com
+	-- a cabeça. Devolve true (anda junto), false (não anda) ou nil (ninguém se mexeu ainda).
+	local acompanha = setmetatable({}, { __mode = "k" }) -- [peça] = { x, y, modelo, altoX, altoY, junto }
+	local function andaJunto(nome, corpo)
+		local antes = acompanha[nome.item]
+		local agora = { x = nome.x, y = nome.y, modelo = corpo.modelo, altoX = corpo.alto.X, altoY = corpo.alto.Y, junto = antes and antes.junto or 0 }
+		if antes and antes.modelo == corpo.modelo then
+			local corpoX, corpoY = corpo.alto.X - antes.altoX, corpo.alto.Y - antes.altoY
+			local andou = math.sqrt(corpoX * corpoX + corpoY * corpoY)
+			if andou > 3 then
+				local fora = math.sqrt((nome.x - antes.x - corpoX) ^ 2 + (nome.y - antes.y - corpoY) ^ 2)
+				agora.junto = fora <= math.max(3, andou * 0.5) and math.min(6, agora.junto + 1) or math.max(-3, agora.junto - 2)
+			else
+				agora.x, agora.y, agora.altoX, agora.altoY = antes.x, antes.y, antes.altoX, antes.altoY -- soma os passinhos
+			end
+		end
+		acompanha[nome.item] = agora
+		if agora.junto >= 2 then
+			return true
+		end
+		return agora.junto < 0 and false or nil
 	end
 
 	-- 10 vezes por segundo, só em jogo que troca os corpos
@@ -4895,8 +4936,8 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		end
 		alvos.nomesNaTela = #nomes
 		for modelo, info in pairs(npcs) do
-			if info.raiz and info.raiz.Parent and not info.normal and not info.recipiente and ((info.corpo or 1) >= 2 or info.humanoide)
-				and (info.comigo or 0) < 3 and modelo ~= alvos.meuCorpo then
+			if info.raiz and info.raiz.Parent and not info.normal and not info.recipiente
+				and ((info.corpo or 1) >= 2 or info.humanoide or lados.corFixa()) and (info.comigo or 0) < 3 and modelo ~= alvos.meuCorpo then
 				if agora >= (info.topoEm or 0) then
 					info.topoEm = agora + 3
 					local centro, tamanho = modelo:GetBoundingBox()
@@ -4920,13 +4961,20 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 					custo = lado < 3 and para.Y > -2 and para.Y < corpo.info.topo + 6 and lado or nil
 				elseif corpo.alto.Z > 0 then
 					local lado, sobe = math.abs(nome.x - corpo.alto.X), corpo.alto.Y - nome.y
-					if lado < math.max(tela.Y * 0.03, corpo.altura * 0.6) and sobe < tela.Y * 0.14
+					if lado < math.max(tela.Y * 0.03, corpo.altura * 0.6) and sobe < math.max(tela.Y * 0.14, corpo.altura * 1.3)
 						and sobe > (nome.desenho and 0 or -math.max(tela.Y * 0.02, corpo.altura * 0.5)) then
 						custo = lado + math.abs(sobe) * 0.5
 					end
 				end
 				if custo and custo < menor and (not corpo.comNome or custo < corpo.custo) then
 					melhor, menor = corpo, custo
+				end
+			end
+			if melhor and nome.item and not ehMolde(nome.item) then
+				local junto = andaJunto(nome, melhor)
+				if not junto then
+					melhor.duvida = junto == nil -- pode ser nome ou não: não conta nem a favor nem contra
+					melhor = nil
 				end
 			end
 			if melhor then
@@ -4994,7 +5042,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 				info.semNomeDesde = info.semNomeDesde or agora
 				perto = corpo.longe <= math.max(maisLonge, info.longeComNome or 0) * 1.1 and (maisLonge > 0 or agora - info.semNomeDesde > 4)
 			end
-			if not corpo.comNome and naTela and perto and raios < 8 then
+			if not corpo.comNome and not corpo.duvida and naTela and perto and raios < 8 then
 				raios = raios + 1
 				if aVista(camera, corpo, corpo.lugar + Vector3.new(0, info.topo * 0.6, 0)) then
 					info.votos = math.max(-8, (info.votos or 0) - 1)
@@ -5026,7 +5074,8 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 	local gentes, gentesDe = {}, nil
 	function alvos.gentes(camera)
 		atualizarPlayers()
-		local precisa = trocaGeral or euLonge or lados.corFixa() ~= nil or cfg.corpos[tostring(game.GameId)] ~= nil
+		-- jogo em que a arma já precisou do toque do script é um FPS com regras próprias: liga sozinho
+		local precisa = trocaGeral or euLonge or lados.corFixa() ~= nil or cfg.giros[tostring(game.GameId)] ~= nil or cfg.corpos[tostring(game.GameId)] ~= nil
 		for _, dados in ipairs(precisa and {} or lista) do
 			precisa = precisa or dados.escondido and dados.player ~= jogador
 		end
@@ -5053,7 +5102,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			alvo.aliado, sabe, pelo = lados.doCorpo(dados, player)
 			-- acabou de aparecer: espera um instante para ver se vem um nome em cima
 			dados.vistoEm = dados.vistoEm or os.clock()
-			alvo.conferir = pelo == "nome" and not alvo.aliado and not dados.avaliado and os.clock() - dados.vistoEm < 0.6
+			alvo.conferir = pelo == "nome" and not alvo.aliado and not dados.avaliado and os.clock() - dados.vistoEm < 0.3
 			alvo.nome = player and player.DisplayName or sabe and (alvo.aliado and "Aliado" or "Inimigo") or "Jogador"
 			table.insert(gentes, alvo)
 		end
@@ -5544,6 +5593,12 @@ function npcsVivos(camera)
 					local dePlayer, duvida = corpoDePlayer(modelo, info)
 					local vivo = (not vida or vida > 0) and not morte.sinal(modelo, info)
 					local gente = vivo and alvos.guardarCorpo(modelo, info, dePlayer, camera)
+					if vivo and not gente and alvos.lendoNomes and alvos.longeDoMeu() then
+						alvos.contarComigo(info, camera)
+						if (info.comigo or 0) >= 3 then
+							alvos.meuCorpo, vivo = modelo, false -- é você
+						end
+					end
 					if gente and info.dados then
 						info.dados.vida, info.dados.vidaMax = vida, vidaMax
 					end
@@ -5556,12 +5611,12 @@ function npcsVivos(camera)
 						alvo.humanoide, alvo.raiz = humanoide, info.raiz
 						alvo.vida, alvo.vidaMax = vida, vidaMax
 						alvo.aliado, alvo.sabeLado, alvo.conferir = nil, nil, nil
-						if lados.corFixa() then
+						if lados.corFixa() or lados.temRegra() then
 							info.vistoEm = info.vistoEm or agora
 							alvo.dados = alvo.dados or { personagem = modelo }
 							alvo.dados.placa, alvo.dados.cor = (info.votos or 0) > 0 or (info.votos or 0) == 0 and info.placa == true, info.cor
 							alvo.aliado, alvo.sabeLado = lados.doCorpo(alvo.dados, nil)
-							alvo.conferir = not alvo.aliado and info.votos == nil and agora - info.vistoEm < 0.6
+							alvo.conferir = not alvo.aliado and info.votos == nil and agora - info.vistoEm < 0.3 and not lados.temRegra()
 						end
 						table.insert(vivos, alvo)
 					end
@@ -5751,12 +5806,18 @@ end -- ABA ESP
 local seguindo = nil -- { player (se for player), modelo, humanoide, raiz, mira, nome, visao, info, sumiuEm }
 local ultimoManual = 0 -- última vez que você mexeu na câmera
 local toquesCamera = {} -- [toque] = { inicio, base, baseEm, atual }
+local soltoPorVoce = false -- você soltou a trava de propósito: não trava de novo até parar de mexer
+local mouseEm = 0 -- última vez que mexeu com o mouse
 local PAUSA_PARA_TRAVAR = 0.2 -- segundos sem mexer até poder travar de novo
 -- Travado, precisa mexer com vontade: esbarrão no analógico ou dedo tremendo não solta
-local TREMIDA = { solto = 4, travado = 10 } -- pixels em 0,15 s
-local ZONA_MORTA = { solto = 0.3, travado = 0.45 } -- força do analógico direito
+-- "deAntes" = travou com você ainda girando a câmera: precisa de um puxão forte para soltar
+local TREMIDA = { solto = 4, travado = 10, deAntes = 45 } -- pixels em 0,15 s
+local ZONA_MORTA = { solto = 0.3, travado = 0.45, deAntes = 0.92 } -- força do analógico direito
 
 local function pararDeSeguir(porque)
+	if seguindo and porque == "alvo" and alvos.lendoNomes then
+		lados.morreuNaMira(seguindo)
+	end
 	if seguindo and miraDoJogo.anotar then
 		miraDoJogo.anotar("SOLTOU: " .. (porque or "outro motivo"))
 	end
@@ -6670,6 +6731,11 @@ do
 		return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or tiro.clicouEm ~= nil and os.clock() - tiro.clicouEm < 0.3
 	end
 
+	-- Contando também o coice: você pode estar atirando pelo botão da tela
+	function miraDoJogo.atirando()
+		return atirando() or giro ~= nil and math.abs(giro.coiceX) + math.abs(giro.coiceY) > 2 * GRAU
+	end
+
 	-- Girar com o dedo: encosta em um quadro, arrasta nos seguintes e só levanta depois de ver o jogo girar.
 	-- Não dá para encostar e levantar no mesmo quadro: muitos jogos olham onde o dedo está uma vez por quadro e
 	-- não veem nada. Na tela o dedo pode ficar encostado. No controle, com ele encostado o jogo ignora o
@@ -7112,10 +7178,24 @@ end
 local function mexeuNaCamera()
 	ultimoManual = os.clock()
 	if seguindo then
+		soltoPorVoce = true
 		pararDeSeguir("você mexeu na câmera")
 	elseif miraDoJogo.soltarGiro then
 		miraDoJogo.soltarGiro()
 	end
+end
+
+-- Quanto o analógico direito precisa inclinar para contar como você girando
+local function folgaDoAnalogico(forca)
+	if not seguindo then
+		return ZONA_MORTA.solto
+	elseif seguindo.pauDeAntes then
+		if forca < ZONA_MORTA.solto then
+			seguindo.pauDeAntes = nil -- soltou o analógico: daqui em diante vale o normal
+		end
+		return os.clock() - seguindo.desde < 0.35 and 9 or ZONA_MORTA.deAntes
+	end
+	return ZONA_MORTA.travado
 end
 
 -- O dedo que anda com o personagem não conta como mexer na câmera
@@ -7149,7 +7229,7 @@ table.insert(conexoes, UserInputService.InputBegan:Connect(function(input, usado
 		local ladoDaCamera = not camera or input.Position.X > camera.ViewportSize.X * 0.35
 		if ladoDaCamera and not noAnalogico(input.Position) then
 			toquesCamera[input] = {
-				inicio = input.Position, base = input.Position, baseEm = os.clock(), atual = input.Position,
+				inicio = input.Position, base = input.Position, baseEm = os.clock(), atual = input.Position, inicioEm = os.clock(),
 			}
 		end
 	elseif input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
@@ -7168,7 +7248,8 @@ table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 				toque.base, toque.baseEm = toque.atual, os.clock()
 			end
 			toque.atual = input.Position
-			if (toque.atual - toque.base).Magnitude > (seguindo and TREMIDA.travado or TREMIDA.solto) then
+			local deAntes = seguindo and toque.inicioEm < (seguindo.desde or 0) and seguindo.mexendo
+			if (toque.atual - toque.base).Magnitude > (deAntes and TREMIDA.deAntes or seguindo and TREMIDA.travado or TREMIDA.solto) then
 				mexeuNaCamera()
 			end
 		end
@@ -7176,10 +7257,10 @@ table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 		-- o mouse só gira a câmera quando está preso (botão direito ou 1ª pessoa)
 		if UserInputService.MouseEnabled and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default
 			and input.Delta.Magnitude > (seguindo and 5 or 2) then
+			mouseEm = os.clock()
 			mexeuNaCamera()
 		end
-	elseif input.KeyCode == Enum.KeyCode.Thumbstick2
-		and input.Position.Magnitude > (seguindo and ZONA_MORTA.travado or ZONA_MORTA.solto) then
+	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > folgaDoAnalogico(input.Position.Magnitude) then
 		mexeuNaCamera()
 	end
 end))
@@ -7193,10 +7274,9 @@ local function segurandoCamera()
 	if UserInputService:IsKeyDown(Enum.KeyCode.Left) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
 		return true
 	end
-	local folga = seguindo and ZONA_MORTA.travado or ZONA_MORTA.solto
 	for _, controle in ipairs(UserInputService:GetConnectedGamepads()) do
 		for _, botao in ipairs(UserInputService:GetGamepadState(controle)) do
-			if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > folga and not miraDoJogo.foiMeuGiro(botao) then
+			if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > folgaDoAnalogico(botao.Position.Magnitude) and not miraDoJogo.foiMeuGiro(botao) then
 				return true
 			end
 		end
@@ -7850,7 +7930,7 @@ local function conduzirCamera(camera, dt)
 		if visao.firme then
 			visao.giro = certo
 		else
-			visao.giro = visao.giro:Lerp(certo, 1 - math.exp(-cfg.cameraVelocidade * (1 + 6 * visao.tempo) * dt))
+			visao.giro = visao.giro:Lerp(certo, 1 - math.exp(-cfg.cameraVelocidade * (2.5 + 15 * visao.tempo) * dt))
 		end
 	end
 
@@ -8920,6 +9000,10 @@ function alvos.travar(camera, origem)
 		info = {},
 		sumiuEm = nil,
 	}
+	seguindo.desde = os.clock()
+	if os.clock() - ultimoManual < PAUSA_PARA_TRAVAR then
+		seguindo.mexendo, seguindo.pauDeAntes = true, true
+	end
 	return "seguindo " .. seguindo.nome
 end
 
@@ -8936,8 +9020,11 @@ local function atualizarAlvoDaCamera()
 	if segurandoCamera() then
 		mexeuNaCamera()
 	end
-	if os.clock() - ultimoManual < PAUSA_PARA_TRAVAR then
+	local mexendo = os.clock() - ultimoManual < PAUSA_PARA_TRAVAR
+	if mexendo and (soltoPorVoce or not cfg.travarMexendo or os.clock() - mouseEm < PAUSA_PARA_TRAVAR) then
 		return "solta enquanto você mexe"
+	elseif not mexendo then
+		soltoPorVoce = false
 	end
 
 	local corpo = jogador.Character
@@ -8965,6 +9052,7 @@ local function atualizarAlvoDaCamera()
 		pararDeSeguir() -- você marcou como aliado, ou ele trocou de time
 	end
 	if seguindo and not seguindo.player and not seguindo.gente and seguindo.info.alvo and seguindo.info.alvo.aliado then
+		seguindo.naoConta = true
 		pararDeSeguir("alvo") -- deu para ver agora que é do seu time
 	end
 	if seguindo and not seguindo.player and cfg.olharPlayer then
@@ -9034,7 +9122,7 @@ local function atualizarAlvoDaCamera()
 				motivo = alvo.nome .. " está morto"
 			elseif duvida then
 				motivo, conferindo = "conferindo se " .. alvo.nome .. " está vivo", true
-			elseif escondido and not cfg.cameraParede then
+			elseif escondido and (mexendo or not cfg.cameraParede) then
 				motivo = alvo.nome .. " está atrás de algo"
 			else
 				-- quem está à vista vem antes de quem está atrás da parede; depois, o mais perto do centro
@@ -9076,6 +9164,7 @@ local function atualizarAlvoDaCamera()
 		mira = melhor.mira,
 		nome = melhor.nome,
 		visao = assumirCamera(camera),
+		desde = os.clock(), mexendo = mexendo, pauDeAntes = mexendo or nil,
 		travouEm = miraDoJogo.anotar(melhor.gente and "TRAVOU em player com outro corpo" or "TRAVOU em NPC"),
 		info = npcs[melhor.personagem] or {},
 		gente = melhor.gente and cfg.olharPlayer or nil, -- player que o jogo mostra com outro corpo
@@ -9097,6 +9186,9 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 		return
 	end
 	miraDoJogo.atualizar(camera, tiro.clicouEm)
+	if alvos.lendoNomes then
+		lados.verNascer(camera)
+	end
 	pessoa.desenhando = false
 	pessoa.manterPrimeira(camera)
 	pessoa.desenhando = true -- daqui até o fim, quem mexe na câmera é este script
@@ -10495,6 +10587,8 @@ do
 		atualizar()
 		if marcados[player] then
 			return marcados[player].lado, "você marcou"
+		elseif lados.temRegra() and player.Character and lados.pelasProvas(player.Character) ~= nil then
+			return lados.pelasProvas(player.Character) and "aliado" or "inimigo", "aprendi jogando"
 		elseif lados.corFixa() and corDoPlayer(player) then
 			local cor = corDoPlayer(player)
 			return cor == lados.corFixa() and "aliado" or "inimigo", "time " .. cor
@@ -10536,6 +10630,11 @@ do
 		return not lados.aliado(player)
 	end
 
+	-- Jogo que esconde os times: vale o que o script aprendeu sozinho
+	function lados.temRegra()
+		return alvos.lendoNomes == true and cfg.ladosModo == 1
+	end
+
 	-- Neste jogo só o aliado tem o nome em cima?
 	function lados.porNome()
 		return cfg.ladosModo == 1 and (notas.nome or 0) > -2 and cfg.ladosPorNome[jogo] == true
@@ -10553,8 +10652,14 @@ do
 		atualizar()
 		local marca = player and marcados[player] and marcados[player].lado or marcadosCorpo[item.personagem]
 		local fixa = lados.corFixa()
+		local pela = nil
+		if not marca and lados.temRegra() then
+			pela = lados.pelasProvas(item.personagem)
+		end
 		if marca then
 			return marca == "aliado", true, "marca"
+		elseif pela ~= nil then
+			return pela, true, "provas"
 		elseif fixa then
 			local cor = player and corDoPlayer(player) or corDoCorpo(item.personagem)
 			if cor then
@@ -10590,7 +10695,7 @@ do
 		return cfg.ladosModo ~= 2 and (usada ~= nil or cfg.ladosModo == 3 or next(marcados) ~= nil)
 	end
 
-	local PELO = { marca = "você marcou", escrita = "cor do time", todos = "todo mundo", corpo = "time escrito no corpo" }
+	local PELO = { marca = "você marcou", escrita = "cor do time", provas = "aprendi jogando", todos = "todo mundo", corpo = "time escrito no corpo" }
 	local function textoDoCorpo(alvo)
 		local aliado, sabe, pelo = lados.doCorpo(alvo.dados, alvo.player)
 		local explicacao = pelo == "cor" and (alvo.dados.cor and "nome " .. alvo.dados.cor or "sem nome em cima") .. (sabe and "" or ", não sei a sua cor")
@@ -10622,7 +10727,7 @@ do
 			-- números para o print: nomes vistos, corpos vistos, quantos já tiveram nome, e se já viu alguém sem
 			codigo = string.format(" [n%d c%d t%d s%s]", alvos.nomesNaTela or 0, alvos.corposNaTela or 0, alvos.quantosComNome or 0, alvos.temSemNome and "1" or "0")
 		end
-		if lados.corFixa() and camera then
+		if (lados.corFixa() or lados.temRegra()) and camera then
 			gentes = table.clone(gentes)
 			for _, npc in ipairs(npcsVivos(camera)) do
 				if not npc.gente and npc.dados then
@@ -10641,7 +10746,7 @@ do
 			return conta .. " à vista. " .. (usando == "nome" and "Usando: nome em cima do aliado." or usando == "corpo" and "Usando: time escrito no corpo."
 				or usando == "cor" and "Usando: cor do nome."
 				or usando == "player" and "Usando: " .. (COMO[usada] or tostring(usada)) .. "." or usando == "todos" and "Todo mundo é inimigo."
-				or usando == "escrita" and "Usando: cor do time." or "Ainda não achei os times. Olhe para um aliado.") .. codigo
+				or usando == "escrita" and "Usando: cor do time." or usando == "provas" and "Usando: o que aprendi jogando." or "Ainda não achei os times. Olhe para um aliado.") .. codigo
 		end
 		for player in pairs(dados) do
 			if player ~= jogador and player.Parent then
@@ -10739,7 +10844,7 @@ do
 	end
 
 	function lados.corrigiu()
-		if next(marcados) or next(marcadosCorpo) then
+		if next(marcados) or next(marcadosCorpo) or cfg.ladosRegra[jogo] then
 			return true
 		end
 		for _, nota in pairs(notas) do
@@ -10754,7 +10859,8 @@ do
 	function lados.recomecar()
 		marcadosCorpo = setmetatable({}, { __mode = "k" })
 		lados.minhaCor = nil
-		cfg.ladosPorNome[jogo] = nil
+		cfg.ladosPorNome[jogo], cfg.ladosRegra[jogo] = nil, nil
+		lados.limparProvas()
 		marcados, atacou, notas, atualizarEm = {}, {}, {}, 0
 		salvar()
 	end
@@ -10822,6 +10928,11 @@ do
 		end
 		-- jogo que troca os corpos: o que tem em cada um, e onde estão os textos com nome de player
 		local leu, vistosNaTela = pcall(alvos.verCorpos, workspace.CurrentCamera, curto)
+		local viu, ensinado = pcall(lados.verProvas)
+		table.insert(linhas, "\n== PROVAS ==")
+		for _, linha in ipairs(viu and ensinado or { tostring(ensinado) }) do
+			table.insert(linhas, curto(linha, 150))
+		end
 		table.insert(linhas, "\n== JOGO ==")
 		for _, linha in ipairs(leu and vistosNaTela or { tostring(vistosNaTela) }) do
 			table.insert(linhas, linha)
@@ -10870,6 +10981,409 @@ do
 		end
 	end))
 end
+
+---------------------------------------------------------------- TIMES SOZINHO
+
+-- Para jogo que esconde os times: junta provas enquanto você joga e vê o que os corpos de cada lado têm em
+-- comum. Prova de inimigo: morreu, ou perdeu vida, com a sua arma em cima. Prova de aliado: levou tiro por
+-- segundos e nada aconteceu, nasceu do seu lado, tem nome em cima, ou é da sua cor no placar. Depois procura
+-- o atributo, valor, pasta, etiqueta, grupo de colisão ou contorno que separa os dois, e vale para todos.
+;(function() -- função só para ter o seu próprio limite de variáveis locais
+	local jogo = tostring(game.GameId)
+	local NADA = "(não tem)"
+	-- muda de pessoa para pessoa, ou o tempo todo
+	local PESSOAL = { "health", "vida", "ammo", "kill", "death", "score", "ping", "position", "name", "level", "streak", "damage", "armor",
+		"speed", "shield", "last", "userid", "playerid", "uuid", "guid", "money", "xp", "points", "clock", "tick", "angle", "pitch", "yaw" }
+	local DE_TIME = { "team", "side", "faction", "ally", "allies", "friend", "enemy", "enemies", "hostile", "red", "blue", "vermelho", "azul", "aliado", "inimigo", "equipe" }
+
+	local function fala(texto, lista)
+		local letras = soLetras(texto)
+		for _, palavra in ipairs(lista) do
+			if letras:find(palavra, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function emTexto(valor)
+		local tipo = typeof(valor)
+		if tipo == "Instance" then
+			return valor.Name
+		elseif tipo == "Color3" then
+			return string.format("cor %d,%d,%d", math.floor(valor.R * 8 + 0.5), math.floor(valor.G * 8 + 0.5), math.floor(valor.B * 8 + 0.5))
+		elseif tipo == "string" and #valor <= 80 or tipo == "boolean" or tipo == "BrickColor" then
+			return tostring(valor)
+		elseif tipo == "number" and valor == math.floor(valor) and math.abs(valor) < 1000 then
+			return tostring(valor)
+		end
+		return nil
+	end
+
+	local function tracos(modelo)
+		local achados = {}
+		local function por(chave, valor)
+			if valor ~= nil and achados[chave] == nil then
+				achados[chave] = valor
+			end
+		end
+		local function campos(item, caminho)
+			for nome, valor in pairs(item:GetAttributes()) do
+				if not fala(nome, PESSOAL) then
+					por("atributo " .. caminho .. nome, emTexto(valor))
+				end
+			end
+		end
+		campos(modelo, "")
+		local humanoide = modelo:FindFirstChildOfClass("Humanoid")
+		por("nome mostrado", humanoide and humanoide.DisplayName ~= "" and humanoide.DisplayName or nil)
+		por("pasta", modelo.Parent and modelo.Parent ~= workspace and modelo.Parent.Name or nil)
+		por("pasta de cima", modelo.Parent and modelo.Parent ~= workspace and modelo.Parent.Parent and modelo.Parent.Parent.Name or nil)
+		for _, etiqueta in ipairs(CollectionService:GetTags(modelo)) do
+			por("etiqueta " .. etiqueta, "sim")
+		end
+		for i, item in ipairs(modelo:GetDescendants()) do
+			if i > 250 then
+				break
+			end
+			local nome = item.Name
+			if item:IsA("ValueBase") then
+				if not fala(nome, PESSOAL) then
+					por("valor " .. nome, emTexto(item.Value))
+				end
+			elseif item:IsA("Folder") or item:IsA("Configuration") then
+				campos(item, nome .. ".")
+			elseif item:IsA("Highlight") then
+				if not item:IsDescendantOf(pastaEsp) then
+					por("contorno", item.Enabled and emTexto(item.OutlineColor) or nil)
+				end
+			elseif item:IsA("BasePart") then
+				pcall(function()
+					por("colisão " .. nome, item.CollisionGroup)
+				end)
+				pcall(function()
+					por("toque " .. nome, tostring(item.CanQuery) .. " " .. tostring(item.CanTouch))
+				end)
+				por("cor " .. nome, item.Color and emTexto(item.Color) or nil)
+				pcall(function()
+					por("textura " .. nome, item:IsA("MeshPart") and item.TextureID ~= "" and item.TextureID or nil)
+				end)
+				campos(item, nome .. ".")
+				for _, etiqueta in ipairs(CollectionService:GetTags(item)) do
+					por("etiqueta " .. nome .. "." .. etiqueta, "sim")
+				end
+			end
+			if item.Parent == modelo and not item:IsA("BasePart") then
+				por("tem " .. item.ClassName .. " " .. nome, "sim")
+			end
+		end
+		local info = npcs[modelo]
+		if info and info.votos and info.votos ~= 0 then
+			por("nome em cima", info.votos > 0 and "sim" or nil)
+		end
+		return achados
+	end
+
+	local guardados = setmetatable({}, { __mode = "k" }) -- [modelo] = { em, tracos }
+	function lados.tracosDe(modelo)
+		local guardado = guardados[modelo]
+		if not guardado or os.clock() > guardado.em then
+			guardado = { em = os.clock() + 0.7 + math.random() * 0.3, tracos = tracos(modelo) }
+			guardados[modelo] = guardado
+		end
+		return guardado.tracos
+	end
+
+	function lados.tracosGuardados(modelo)
+		return guardados[modelo] and guardados[modelo].tracos
+	end
+	function lados.falaDeTime(texto)
+		return fala(texto, DE_TIME)
+	end
+
+	local provas = setmetatable({}, { __mode = "k" }) -- [modelo] = { soma, tempo, vida, cor }
+	local antigos = {} -- { tracos, soma }: quem já morreu também ensina
+	local function provaDe(modelo)
+		provas[modelo] = provas[modelo] or { soma = 0, tempo = 0 }
+		return provas[modelo]
+	end
+	local function somar(modelo, valor)
+		local prova = provaDe(modelo)
+		prova.soma = math.max(-9, math.min(9, prova.soma + valor))
+	end
+
+	local function corposDoMapa()
+		local lista, normais = {}, {}
+		for modelo, info in pairs(npcs) do
+			if info.raiz and info.raiz.Parent and modelo ~= alvos.meuCorpo and (info.comigo or 0) < 3 and not info.recipiente and #lista < 30 then
+				table.insert(info.normal and normais or lista, modelo)
+			end
+		end
+		return #lista >= 2 and lista or normais -- com corpos separados, os normais estão só guardados
+	end
+
+	---------- Placar: nome de cada um -> cor do time
+	local noPlacar, placarEm, minhaCor = {}, 0, nil
+	local function lerPlacar()
+		if os.clock() < placarEm then
+			return
+		end
+		placarEm = os.clock() + 2
+		noPlacar = {}
+		for _, item in ipairs(playerGui:GetDescendants()) do
+			if item:IsA("TextLabel") and #item.Text >= 3 and #item.Text <= 30 and not item:IsDescendantOf(gui) and not item:IsDescendantOf(guiEsp) then
+				local nome = item.Text:gsub("<[^>]->", ""):match("^%s*(.-)%s*$"):lower()
+				if noPlacar[nome] == nil and not tonumber(nome) then
+					noPlacar[nome] = alvos.corDaEtiqueta(item) or false
+				end
+			end
+		end
+		minhaCor = noPlacar[jogador.Name:lower()] or noPlacar[jogador.DisplayName:lower()] or minhaCor
+	end
+	-- Algum texto do corpo (nome dele, atributo ou valor) está no placar com cor?
+	local function corPeloPlacar(modelo, tem)
+		local cor = noPlacar[modelo.Name:lower()]
+		if cor then
+			return cor
+		end
+		for chave, valor in pairs(tem) do
+			if chave:find("^atributo") or chave:find("^valor") or chave:find("^nome ") then
+				cor = noPlacar[valor:lower()]
+				if cor then
+					return cor
+				end
+			end
+		end
+		return nil
+	end
+
+	---------- Provas
+	local mortesNaMira, paraMatar = 0, nil -- quantos já morreram com a arma em cima, e quantos segundos isso leva
+	-- A trava soltou porque o alvo morreu, com a arma em cima dele
+	function lados.morreuNaMira(alvo)
+		if alvo.naoConta or alvo.player or not alvo.desde or os.clock() - alvo.desde < 0.25 or (alvo.visao.fora or 0) > 4 then
+			return
+		end
+		somar(alvo.modelo, -4)
+		mortesNaMira = mortesNaMira + 1
+		local levou = math.max(0.3, provaDe(alvo.modelo).tempo)
+		paraMatar = paraMatar and paraMatar + (levou - paraMatar) * 0.3 or levou
+		local guardado = lados.tracosGuardados(alvo.modelo)
+		if guardado then
+			table.insert(antigos, 1, { tracos = guardado, soma = -4 })
+			antigos[41] = nil
+		end
+	end
+
+	local nasciEm, lugarAntes, jaContou = -99, nil, {}
+	-- A cada quadro, barato: você nasceu de novo quando a câmera pula para longe sem ninguém travado
+	function lados.verNascer(camera)
+		local onde = camera.CFrame.Position
+		if lugarAntes and (onde - lugarAntes).Magnitude > 50 then
+			nasciEm, jaContou = os.clock(), {}
+		end
+		lugarAntes = onde
+	end
+
+	local function juntar(camera, lista)
+		local agora = os.clock()
+		if agora - nasciEm > 0.3 and agora - nasciEm < 2 then
+			for _, modelo in ipairs(lista) do
+				if not jaContou[modelo] and (npcs[modelo].raiz.Position - camera.CFrame.Position).Magnitude < 25 then
+					jaContou[modelo] = true
+					somar(modelo, 1.5)
+				end
+			end
+		end
+		local alvo = alvos.travado()
+		if not alvo or alvo.player or not npcs[alvo.modelo] then
+			return
+		end
+		local prova, info = provaDe(alvo.modelo), npcs[alvo.modelo]
+		local vida = vidaDoNpc(alvo.modelo, info.humanoide, info)
+		local atirando = miraDoJogo.atirando()
+		if atirando and vida and prova.vida and vida < prova.vida then
+			somar(alvo.modelo, -3)
+			prova.tempo = 0
+		end
+		prova.vida = vida
+		if atirando and (alvo.visao.fora or 0) < 2 and alvos.aVista(camera, alvo.modelo, alvo.visao.ponto or alvo.raiz.Position) then
+			prova.tempo = prova.tempo + 0.5
+			-- levou bem mais tiro do que os outros aguentam, e nada. Só vale se os seus tiros matam alguém: boneco
+			-- de treino e arma sem bala também não matam
+			if mortesNaMira >= 2 and prova.tempo >= math.max(3, paraMatar * 4) then
+				prova.tempo = 0
+				somar(alvo.modelo, 2)
+			end
+		end
+	end
+
+	---------- O que separa os lados
+	local PESO = { etiqueta = 9, atributo = 7, valor = 7, pasta = 7, colisao = 6, toque = 6, contorno = 7, tem = 4 }
+	local porque = "ainda sem provas"
+	local function decidir(lista)
+		local todos, minha = {}, minhaCor or lados.corFixa()
+		local vermelhos, azuis = 0, 0
+		for _, modelo in ipairs(lista) do
+			local tem, info = lados.tracosDe(modelo), npcs[modelo]
+			local cor = corPeloPlacar(modelo, tem)
+			provaDe(modelo).cor = cor
+			vermelhos, azuis = vermelhos + (cor == "vermelho" and 1 or 0), azuis + (cor == "azul" and 1 or 0)
+			table.insert(todos, { tracos = tem, soma = provaDe(modelo).soma + ((info.votos or 0) >= 3 and lados.nomeSepara() and 4 or 0), agora = true, modelo = modelo })
+		end
+		if not minha and vermelhos > 0 and azuis > 0 then
+			minha = "vermelho" -- o time que você disse que sempre escolhe
+		end
+		lados.corNasProvas = minha
+		for _, item in ipairs(todos) do
+			local cor = provas[item.modelo].cor
+			if cor and minha then
+				item.soma = item.soma + (cor == minha and 5 or -5)
+			end
+		end
+		for _, item in ipairs(antigos) do
+			table.insert(todos, item)
+		end
+		local meu = alvos.meuCorpo and alvos.meuCorpo.Parent and lados.tracosDe(alvos.meuCorpo) or nil
+
+		local chaves = {}
+		for _, item in ipairs(todos) do
+			for chave in pairs(item.tracos) do
+				local tipo = chave:match("^(%S+)"):gsub("ã", "a")
+				if PESO[tipo] then
+					chaves[chave] = PESO[tipo]
+				end
+			end
+		end
+		local melhor = nil
+		for chave, peso in pairs(chaves) do
+			local grupos, quantos = {}, 0
+			for _, item in ipairs(todos) do
+				local valor = item.tracos[chave] or NADA
+				local grupo = grupos[valor]
+				if not grupo then
+					grupo = { valor = valor, n = 0, soma = 0, contra = 0, favor = 0 }
+					grupos[valor], quantos = grupo, quantos + 1
+				end
+				grupo.n = grupo.n + (item.agora and 1 or 0)
+				grupo.favor, grupo.contra = grupo.favor + math.max(0, item.soma), grupo.contra + math.max(0, -item.soma)
+			end
+			if quantos == 2 or quantos == 3 then
+				local deTime = lados.falaDeTime(chave)
+				for valor in pairs(grupos) do
+					deTime = deTime or lados.falaDeTime(valor)
+				end
+				-- o seu corpo está em um dos grupos? Só diz algo se a pista fala de time
+				if deTime and meu and meu[chave] and grupos[meu[chave]] then
+					grupos[meu[chave]].favor = grupos[meu[chave]].favor + 5
+				end
+				local aliado, inimigo = nil, nil
+				for _, grupo in pairs(grupos) do
+					grupo.saldo = grupo.favor - grupo.contra
+					aliado = (not aliado or grupo.saldo > aliado.saldo) and grupo or aliado
+					inimigo = (not inimigo or grupo.saldo < inimigo.saldo) and grupo or inimigo
+				end
+				local diferenca = aliado.saldo - inimigo.saldo
+				local erradas = aliado.contra + inimigo.favor
+				local certas = aliado.favor + inimigo.contra
+				-- precisa de prova dos dois lados, ou de uma pista que fale de time
+				local provado = aliado.favor >= 2 and inimigo.contra >= 3 or deTime and (aliado.favor >= 4 or inimigo.contra >= 4)
+				if provado and aliado ~= inimigo and aliado.saldo > -2 and inimigo.saldo < 2 and diferenca >= 4 and erradas <= certas * 0.3 then
+					local nota = peso + (deTime and 6 or 0) + math.min(12, diferenca) + (quantos == 2 and 3 or 0) - erradas * 2
+						- (#lista >= 4 and (aliado.n == 0 or inimigo.n == 0) and 4 or 0)
+					if not melhor or nota > melhor.nota or nota == melhor.nota and chave < melhor.chave then
+						melhor = { chave = chave, aliado = aliado.valor, inimigo = inimigo.valor, nota = nota }
+					end
+				end
+			end
+		end
+		if melhor and melhor.nota >= 13 then
+			local antes = cfg.ladosRegra[jogo]
+			if not antes or antes.chave ~= melhor.chave or antes.aliado ~= melhor.aliado then
+				cfg.ladosRegra[jogo] = { chave = melhor.chave, aliado = melhor.aliado, inimigo = melhor.inimigo }
+				salvarEm = os.clock() + 1
+			end
+			porque = melhor.chave
+		end
+	end
+
+	-- Devolve true (aliado), false (inimigo) ou nil (não sabe)
+	function lados.pelasProvas(modelo)
+		if not modelo or not modelo.Parent then
+			return nil
+		end
+		local prova, regra = provas[modelo], cfg.ladosRegra[jogo]
+		local cor = prova and prova.cor
+		if cor and lados.corNasProvas then
+			return cor == lados.corNasProvas
+		elseif regra then
+			local valor = lados.tracosDe(modelo)[regra.chave] or NADA
+			return valor == regra.aliado
+		elseif prova and prova.soma >= 4 then
+			return true
+		elseif prova and prova.soma <= -3 then
+			return false
+		end
+		return nil
+	end
+
+	local proximo = 0
+	function lados.aprenderSozinho(camera)
+		if os.clock() < proximo then
+			return
+		end
+		proximo = os.clock() + 0.5
+		lerPlacar()
+		local lista = corposDoMapa()
+		juntar(camera, lista)
+		if #lista >= 2 then
+			decidir(lista)
+		end
+	end
+
+	function lados.limparProvas()
+		provas, antigos = setmetatable({}, { __mode = "k" }), {}
+	end
+
+	-- Ter nome em cima só prova algo se já apareceu alguém sem nome
+	function lados.nomeSepara()
+		return alvos.temSemNome == true
+	end
+
+	function lados.verProvas()
+		local linhas = { "minha cor " .. tostring(lados.corNasProvas) .. ", aprendi por " .. porque .. ", mortos guardados " .. #antigos }
+		local regra = cfg.ladosRegra[jogo]
+		if regra then
+			table.insert(linhas, "regra: " .. regra.chave .. " = " .. regra.aliado .. " (inimigo " .. tostring(regra.inimigo) .. ")")
+		end
+		-- o que divide os corpos do mapa em poucos grupos, mesmo sem prova
+		local quantos = {}
+		local lista = corposDoMapa()
+		for i, modelo in ipairs(lista) do
+			if i <= 10 then
+				local prova = provaDe(modelo)
+				table.insert(linhas, "corpo " .. i .. ": provas " .. prova.soma .. ", cor " .. tostring(prova.cor))
+			end
+			for chave, valor in pairs(lados.tracosDe(modelo)) do
+				quantos[chave] = quantos[chave] or {}
+				quantos[chave][valor] = (quantos[chave][valor] or 0) + 1
+			end
+		end
+		local escritas = 0
+		for chave, valores in pairs(quantos) do
+			local partes, total, grupos = {}, 0, 0
+			for valor, n in pairs(valores) do
+				grupos, total = grupos + 1, total + n
+				table.insert(partes, valor:sub(1, 24) .. " x" .. n)
+			end
+			if (grupos > 1 and grupos <= 3 or grupos == 1 and total < #lista) and escritas < 30 then
+				escritas = escritas + 1
+				table.insert(linhas, chave .. ": " .. table.concat(partes, ", ") .. (total < #lista and ", sem x" .. #lista - total or ""))
+			end
+		end
+		return linhas
+	end
+end)()
 
 ---------------------------------------------------------------- MINERAR SOZINHO
 
@@ -12271,8 +12785,11 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 		atualizarEsp()
 	end
 	if agora >= relogio.camera then
-		relogio.camera = agora + (seguindo and 0.1 or 0.05)
+		relogio.camera = agora + (seguindo and 0.1 or 0.03)
 		pessoa.aplicar()
+		if alvos.lendoNomes and workspace.CurrentCamera then
+			lados.aprenderSozinho(workspace.CurrentCamera)
+		end
 		local estado = atualizarAlvoDaCamera()
 		listaNegra.atualizarBotao()
 		if abaAberta(abaInicio) then
