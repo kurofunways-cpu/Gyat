@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.9
-local VERSAO = "5.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v6.0
+local VERSAO = "6.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -42,6 +42,7 @@ local PADRAO = {
 	abrirSozinho = true,        -- aba Extra: abre de novo ao mudar de servidor ou de lugar
 	fechado = false,            -- você fechou no X: não abre sozinho até você executar de novo
 	servidorOrdem = 1,          -- aba Extra: 1 = mais cheios, 2 = mais vazios, 3 = menor ping
+	servidores = {},            -- [servidor] = { em, mortes, lugar, perto }: o que você viu em cada um, por 3 dias
 	servidoresVistos = {},      -- [servidor] = hora em que você esteve nele, por 3 horas
 	modoLeve = false,           -- aba Extra
 	velocidades = {},           -- aba Extra: [jogo] = velocidade de andar escolhida nele
@@ -1163,6 +1164,42 @@ if leu and type(salvo) == "table" and (salvo.abrirSozinho == false or salvo.fech
 	end
 	lembrar(game.JobId)
 
+	-- Este servidor: região e quantas vezes você morreu nele. Fica salvo 3 dias, no máximo 200 servidores.
+	local aqui = type(cfg.servidores[game.JobId]) == "table" and cfg.servidores[game.JobId] or { mortes = 0 }
+	do
+		local agora, guardados = os.time(), {}
+		for id, dados in pairs(cfg.servidores) do
+			if type(dados) == "table" and type(dados.em) == "number" and agora - dados.em < 3 * 24 * 60 * 60 then
+				table.insert(guardados, { id = id, dados = dados })
+			end
+		end
+		table.sort(guardados, function(a, b)
+			return a.dados.em > b.dados.em
+		end)
+		cfg.servidores = {}
+		for i = 1, math.min(200, #guardados) do
+			cfg.servidores[guardados[i].id] = guardados[i].dados
+		end
+		aqui.em, aqui.mortes = agora, tonumber(aqui.mortes) or 0
+		if game.JobId ~= "" then
+			cfg.servidores[game.JobId] = aqui
+		end
+	end
+
+	local linhaAqui, semRegiao = nil, "procurando a região"
+	local function mostrarAqui()
+		linhaAqui.Text = "Este servidor: " .. (aqui.lugar or aqui.perto and aqui.perto .. " de você" or semRegiao)
+			.. string.format(". Você morreu %d %s aqui.", aqui.mortes, aqui.mortes == 1 and "vez" or "vezes")
+	end
+
+	-- O que aparece na lista sobre um servidor: região se souber, senão o ping que o Roblox manda
+	local function resumo(servidor)
+		local dados = cfg.servidores[servidor.id]
+		local onde = dados and (dados.lugar or dados.perto) or servidor.ping and string.format("%d ms", servidor.ping)
+		return string.format("%d/%d jog.%s%s", servidor.jogadores, servidor.vagas, onde and "  " .. onde or "",
+			dados and string.format("  morreu %dx", dados.mortes or 0) or cfg.servidoresVistos[servidor.id] and "  (já foi)" or "")
+	end
+
 	local function buscar()
 		local ordem = cfg.servidorOrdem == 2 and "Asc" or "Desc"
 		local resposta = HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games/" .. game.PlaceId
@@ -1258,6 +1295,174 @@ if leu and type(salvo) == "table" and (salvo.abrirSozinho == false or salvo.fech
 		avisar(cheio and "Esse servidor encheu ou fechou. Escolha outro." or "O jogo não deixou trocar. Tente outro servidor.")
 	end))
 
+	linhaAqui = texto(novaLinha(abaExtra, 32), "", { TextSize = 12 })
+	mostrarAqui()
+
+	-- Mortes: conta uma vez por morte. Cair, assistir outro player ou se transformar não conta.
+	do
+		local morto = nil -- nil = ainda não olhou: se você abriu o script já morto, essa não conta
+		local avisoEm, vivoEm, olharEm = nil, nil, 0
+		local corpoVisto, aoMorrer
+		local function morreu()
+			if morto == false then
+				morto, vivoEm = true, nil
+				aqui.mortes = aqui.mortes + 1
+				aqui.em = os.time()
+				salvarEm = os.clock() -- logo, porque o jogo pode trocar de lugar depois da morte
+				mostrarAqui()
+			end
+		end
+		table.insert(conexoes, RunService.PostSimulation:Connect(function()
+			local agora = os.clock()
+			if agora < olharEm then
+				return
+			end
+			olharEm = agora + 0.15
+			local corpo = jogador.Character
+			local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+			if humanoide and humanoide ~= corpoVisto then
+				corpoVisto = humanoide
+				if aoMorrer then
+					aoMorrer:Disconnect()
+				end
+				aoMorrer = humanoide.Died:Connect(morreu) -- renascer pode ser rápido demais para ver a vida em zero
+			end
+			local parado, _, certeza = alvos.euMorri()
+			if certeza then
+				avisoEm, vivoEm = avisoEm or agora, nil
+				if morto == nil then
+					morto = true
+				elseif certeza == "vida" or agora - avisoEm > 1.5 then
+					morreu()
+				end
+			elseif not parado then
+				avisoEm, vivoEm = nil, vivoEm or agora
+				if morto == nil or agora - vivoEm > 0.5 then
+					morto = false
+				end
+			end
+		end))
+		table.insert(conexoes, { Disconnect = function()
+			if aoMorrer then
+				aoMorrer:Disconnect()
+			end
+		end })
+	end
+
+	-- Região deste servidor. O Roblox só conta para o servidor do jogo, então procura três pistas no aparelho:
+	-- o que o próprio jogo mostra, o endereço no registro do Roblox e, sem nada disso, se você está perto.
+	do
+		-- siglas de aeroporto, como o Roblox chama cada região
+		local SIGLAS = {
+			AMS = "Holanda", ASH = "EUA leste", ATH = "Grécia", ATL = "EUA leste", BOM = "Índia", BUE = "Argentina",
+			CDG = "França", CGK = "Indonésia", CHI = "EUA centro", CMH = "EUA centro", CPT = "África do Sul",
+			DFW = "EUA centro", DUB = "Irlanda", EWR = "EUA leste", EZE = "Argentina", FRA = "Alemanha", GRU = "Brasil",
+			HKG = "Hong Kong", HND = "Japão", IAD = "EUA leste", IST = "Turquia", JFK = "EUA leste", JNB = "África do Sul",
+			KIX = "Japão", KUL = "Malásia", LAX = "EUA oeste", LGA = "EUA leste", LHR = "Inglaterra", LIM = "Peru",
+			MIA = "EUA leste", MXP = "Itália", NRT = "Japão", ORD = "EUA centro", PDX = "EUA oeste", QRO = "México",
+			SCL = "Chile", SEA = "EUA oeste", SFO = "EUA oeste", SIN = "Singapura", SJC = "EUA oeste", SYD = "Austrália",
+			TLV = "Israel", WAW = "Polônia", ZRH = "Suíça",
+		}
+		-- 128.116.X: lista pública da comunidade (devforum 3094401, de 2024); endereço novo fica de fora
+		local FAIXAS = {}
+		for sigla, numeros in pairs({
+			SEA = { 115 }, LAX = { 116, 1, 63 }, DFW = { 95 }, ORD = { 101, 48 }, ATL = { 22, 99 }, MIA = { 45, 127 },
+			IAD = { 102, 53 }, LGA = { 32 }, LHR = { 33, 119 }, AMS = { 21 }, CDG = { 4, 122 }, FRA = { 5, 44, 123 },
+			WAW = { 31, 124 }, BOM = { 104 }, NRT = { 55, 120 }, SIN = { 50, 97 }, SYD = { 51 }, SJC = { 117 },
+		}) do
+			for _, numero in ipairs(numeros) do
+				FAIXAS[numero] = sigla
+			end
+		end
+		local NOMES = { serverregion = true, serverlocation = true, servercountry = true, regiaodoservidor = true }
+
+		local function limpar(valor)
+			if type(valor) ~= "string" then
+				return nil
+			end
+			valor = valor:gsub("<[^>]->", ""):gsub("%s+", " "):match("^[%s:%-]*(.-)[%s%.]*$")
+			if SIGLAS[valor] then
+				return SIGLAS[valor]
+			end
+			local baixo = valor:lower()
+			if #valor < 2 or #valor > 30 or baixo:find("unknown", 1, true) or baixo:find("loading", 1, true)
+				or baixo:find("%.%.%.") or baixo:find("n/a", 1, true) then
+				return nil
+			end
+			return valor
+		end
+
+		local function peloJogo()
+			local certo, sigla = pcall(function()
+				return game.ServerRegion
+			end)
+			local achou = certo and limpar(sigla)
+			if achou then
+				return achou
+			end
+			for _, pasta in ipairs({ workspace, game:GetService("ReplicatedStorage") }) do
+				for nome, valor in pairs(pasta:GetAttributes()) do
+					achou = achou or NOMES[nome:lower():gsub("[^%a]", "")] and limpar(valor)
+				end
+				for _, item in ipairs(pasta:GetChildren()) do
+					achou = achou or item:IsA("StringValue") and NOMES[item.Name:lower():gsub("[^%a]", "")] and limpar(item.Value)
+				end
+			end
+			for _, item in ipairs(achou and {} or playerGui:GetDescendants()) do
+				if item:IsA("TextLabel") and #item.Text < 80 and not item:IsDescendantOf(gui) then
+					local frase = item.Text:lower()
+					for _, comeco in ipairs({ "server region", "server location", "região do servidor" }) do
+						local _, fim = frase:find(comeco, 1, true)
+						if fim and frase:sub(fim + 1, fim + 3):find(":", 1, true) then
+							achou = achou or limpar(item.Text:sub(fim + 1))
+						end
+					end
+				end
+			end
+			return achou
+		end
+
+		local function peloRegistro()
+			local certo, achou = pcall(function()
+				for _, linha in ipairs(game:GetService("LogService"):GetLogHistory()) do
+					local numero = tostring(linha.message):match("128%.116%.(%d+)%.%d+")
+					local sigla = numero and FAIXAS[tonumber(numero)]
+					if sigla then
+						return SIGLAS[sigla]
+					end
+				end
+				return nil
+			end)
+			return certo and achou or nil
+		end
+
+		local function peloPing()
+			local certo, ping = pcall(function()
+				return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+			end)
+			if not certo or type(ping) ~= "number" or ping <= 0 then
+				return nil
+			end
+			return ping < 90 and "perto" or ping < 170 and "meio longe" or "longe"
+		end
+
+		local function procurar(ultima)
+			if gui.Parent and not aqui.lugar then
+				aqui.lugar = peloJogo() or peloRegistro()
+				aqui.perto = aqui.lugar and nil or peloPing() or aqui.perto
+				salvarEm = os.clock() + 1
+				semRegiao = ultima and "região desconhecida" or semRegiao
+				mostrarAqui()
+			end
+		end
+		-- o jogo pode demorar para mostrar, e o ping começa alto
+		for _, espera in ipairs({ 3, 20, 60 }) do
+			task.delay(espera, function()
+				procurar(espera == 60)
+			end)
+		end
+	end
+
 	adicionarBotao(abaExtra, "Trocar de servidor", function()
 		comLista(function(lista)
 			local novos = {}
@@ -1291,9 +1496,7 @@ if leu and type(salvo) == "table" and (salvo.abrirSozinho == false or salvo.fech
 		local ate = math.min(#servidores, mostrados + MAXIMO)
 		for i = mostrados + 1, ate do
 			local servidor = servidores[i]
-			local nome = string.format("%d/%d jogadores%s%s", servidor.jogadores, servidor.vagas,
-				servidor.ping and string.format("  %d ms", servidor.ping) or "",
-				cfg.servidoresVistos[servidor.id] and "  (já foi)" or "")
+			local nome = resumo(servidor)
 			local confirmarAte = 0
 			local botao
 			botao = adicionarBotao(secao, nome, function()
@@ -6319,7 +6522,8 @@ do
 	end
 
 	-- Você está morto? Além da vida do Roblox: sem corpo, sem Humanoid, vida ou aviso do próprio jogo,
-	-- corpo caído, ou a câmera assistindo outro player.
+	-- corpo caído, ou a câmera assistindo outro player. O terceiro valor só vem quando foi morte mesmo:
+	-- "vida" (zerou) ou "aviso" (o jogo diz que você morreu).
 	function alvos.euMorri()
 		local agora, camera = os.clock(), workspace.CurrentCamera
 		local corpo = jogador.Character
@@ -6332,7 +6536,7 @@ do
 		if not humanoide then
 			return corpoComHumanoide == corpo, "esperando você renascer" -- este corpo tinha e perdeu
 		elseif humanoide.Health <= 0 then
-			return true, "esperando você renascer"
+			return true, "esperando você renascer", "vida"
 		end
 
 		local dono = camera and camera.CameraSubject and modeloAcima(camera.CameraSubject)
@@ -6367,7 +6571,7 @@ do
 			avisoDesde, avisoOnde, ignorarAviso = nil, nil, corpo
 			return false
 		end
-		return true, "esperando você renascer"
+		return true, "esperando você renascer", "aviso"
 	end
 end
 
