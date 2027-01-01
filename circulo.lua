@@ -1,5 +1,5 @@
--- CÍRCULO HUD v6.8
-local VERSAO = "6.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v6.9
+local VERSAO = "6.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -27,6 +27,7 @@ local PADRAO = {
 	atirarDuplo = false,        -- 2 tiros juntos, só em quem está com 100% da vida
 	ladosModo = 1,              -- quem é inimigo: 1 = automático, 2 = todos, 3 = só outro time
 	ladosNotas = {},            -- [jogo] = { [pista] = nota }: pistas de time que você confirmou (+) ou corrigiu (-)
+	ladosPorNome = {},          -- [jogo] = true: nele só o aliado tem o nome em cima
 	atirarParede = false,       -- atira mesmo com algo na frente
 	tiroIntervalo = 150,        -- em milésimos de segundo
 	antiFling = false,          -- aba Início
@@ -238,6 +239,8 @@ do
 		local canto, tamanho = item.AbsolutePosition, item.AbsoluteSize
 		return canto.X + tamanho.X / 2 + margem.X, canto.Y + tamanho.Y / 2 + margem.Y
 	end
+
+	miraDoJogo.centroDe, miraDoJogo.visivel = centroDe, visivel
 
 	local function serveDeMira(item, tela)
 		if not item.Parent or item:IsDescendantOf(gui) or item.AbsoluteSize.Y > tela.Y * 0.3 or not visivel(item) then
@@ -4153,6 +4156,7 @@ local GATILHOS = {
 }
 candidatos = {} -- [modelo] = { quando, tentativa }, para avaliar aos poucos
 local placas = {} -- [modelo] = BillboardGui que fica fora dele e aponta para ele
+alvos.letreiros, alvos.textosNovos = {}, {} -- [BillboardGui] e [texto] = true: podem ter o nome de um player
 npcs = {} -- [modelo] = { humanoide, raiz }
 
 -- O corpo pode estar em um modelo dentro do NPC; aqui acha o modelo de fora
@@ -4192,7 +4196,12 @@ local function anotarCandidato(item)
 		if modelo then
 			destacados[modelo] = item
 		end
-	elseif classe == "BillboardGui" and item.Adornee then
+	elseif classe == "BillboardGui" then
+		alvos.letreiros[item] = true
+	elseif classe == "TextLabel" and alvos.lendoNomes then
+		alvos.textosNovos[item] = true
+	end
+	if classe == "BillboardGui" and item.Adornee then
 		modelo = modeloAcima(item.Adornee) or modelo
 		if modelo then
 			placas[modelo] = item
@@ -4206,11 +4215,13 @@ table.insert(conexoes, workspace.DescendantAdded:Connect(anotarCandidato))
 table.insert(conexoes, workspace.DescendantRemoving:Connect(function(item)
 	candidatos[item] = nil
 	npcs[item] = nil
-	destacados[item], placas[item] = nil, nil
+	destacados[item], placas[item], alvos.letreiros[item] = nil, nil, nil
 end))
 -- contornos e placas de vida também podem ficar guardados na tela do player
 table.insert(conexoes, playerGui.DescendantAdded:Connect(function(item)
-	if (item.ClassName == "Highlight" or item.ClassName == "BillboardGui") and item.Adornee then
+	if item.ClassName == "TextLabel" and alvos.lendoNomes then
+		alvos.textosNovos[item] = true
+	elseif (item.ClassName == "Highlight" or item.ClassName == "BillboardGui") and item.Adornee then
 		anotarCandidato(item)
 	end
 end))
@@ -4503,10 +4514,11 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 
 	-- Guarda o corpo que é de player mas não é o Character dele. Devolve true se é gente, e não NPC.
 	local function guardarCorpo(modelo, info, dePlayer, camera)
-		local dono = info.de or (info.grudado or 0) >= 3 and info.colado or nil
+		local dono = info.de or info.peloNome and dadosDe(info.peloNome) or (info.grudado or 0) >= 3 and info.colado or nil
 		if info.normal then
 			return false -- é o Character mesmo
 		elseif dono and dono.player == jogador then
+			alvos.meuCorpo = modelo
 			return true
 		end
 		local quem = dono and dono.player
@@ -4518,12 +4530,19 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		local agora = os.clock()
 		local dados = info.dados or { personagem = modelo }
 		info.dados = dados
-		dados.raiz, dados.humanoide, dados.placa, dados.corpo = info.raiz, info.humanoide, info.placa, info.corpo or 1
+		dados.raiz, dados.humanoide, dados.placa, dados.corpo = info.raiz, info.humanoide, info.placa == true, info.corpo or 1
+		dados.avaliado, dados.cor = info.votos ~= nil, info.cor
+		if (info.votos or 0) ~= 0 then
+			dados.placa = info.votos > 0
+		end
 		if quem then
 			local antes = alvos.trocados[quem]
 			if not antes or antes.personagem == modelo or agora - antes.em > 1 or antes.corpo < dados.corpo then
 				dados.em = agora
 				alvos.trocados[quem] = dados
+			end
+			if alvos.trocados[quem] == dados then
+				alvos.semDono[modelo] = nil -- agora tem dono
 			end
 			return true
 		end
@@ -4535,7 +4554,9 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			info.comigo = perto < 4 and (info.comigo or 0) + 1 or perto < 9 and info.comigo or 0
 		end
 		dados.talvezEu = (info.comigo or 0) > 0
-		if (info.comigo or 0) < 3 then
+		if (info.comigo or 0) >= 3 then
+			alvos.meuCorpo = modelo
+		else
 			dados.em = agora
 			alvos.semDono[modelo] = dados
 		end
@@ -4572,6 +4593,231 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		return com and sem
 	end
 
+	---------- Nomes que o jogo desenha em cima dos corpos
+	-- Em muitos FPS só o aliado tem o nome em cima. O texto pode estar no corpo, em um ponto solto do mapa ou
+	-- na tela. Então procura todo texto com o nome de um player e vê qual corpo está debaixo dele.
+	local etiquetas = {} -- [TextLabel] = true
+	local exatos, exatosDe = {}, nil -- [nome em minúsculas] = dados do player
+	local lerEm, procurarEm = 0, 0
+
+	local function deQuemEh(escrito, pedaco)
+		if exatosDe ~= lista then
+			exatos, exatosDe = {}, lista
+			for _, outro in ipairs(lista) do
+				exatos[outro.nome:lower()] = outro
+				if outro.apelido then
+					exatos[outro.apelido:lower()] = exatos[outro.apelido:lower()] or outro
+				end
+			end
+		end
+		if #escrito < 2 or #escrito > 200 then
+			return nil
+		end
+		escrito = escrito:gsub("<[^>]->", ""):match("^%s*(.-)%s*$"):lower()
+		if exatos[escrito] or not pedaco then
+			return exatos[escrito]
+		end
+		for nome, outro in pairs(exatos) do -- "[CLÃ] Fulano", "Fulano 100 HP"
+			if #nome >= 3 and escrito:find("%f[%w_]" .. nome:gsub("%p", "%%%0") .. "%f[^%w_]") then
+				return outro
+			end
+		end
+		return nil
+	end
+
+	local function guardarTexto(item, pedaco)
+		if (item:IsA("TextLabel") or item:IsA("TextButton")) and deQuemEh(item.Text, pedaco)
+			and not item:IsDescendantOf(gui) and not item:IsDescendantOf(guiEsp) and not item:IsDescendantOf(pastaEsp) then
+			etiquetas[item] = true
+		end
+	end
+
+	local function ondeFica(ancora)
+		if not ancora then
+			return nil
+		elseif ancora:IsA("Attachment") then
+			return ancora.WorldPosition
+		elseif ancora:IsA("BasePart") then
+			return ancora.Position
+		end
+		return ancora:IsA("Model") and ancora:GetPivot().Position or nil
+	end
+
+	-- "azul" ou "vermelho", que são as cores de time mais comuns
+	local function corDe(cor)
+		if cor.R > 0.3 and cor.R > 1.7 * math.max(cor.G, cor.B) then
+			return "vermelho"
+		end
+		return cor.B > 0.3 and cor.B > 1.4 * math.max(cor.R, cor.G) and "azul" or nil
+	end
+
+	-- A cor do time em um texto: a dele, ou a da linha do placar em que está
+	local function corDaEtiqueta(item)
+		local cor, acima = corDe(item.TextColor3), item
+		for _ = 1, 6 do
+			if cor or not acima or acima == playerGui then
+				break
+			elseif acima:IsA("GuiObject") and acima.BackgroundTransparency < 0.95 then
+				cor = corDe(acima.BackgroundColor3)
+			end
+			local nome = acima.Name:lower()
+			cor = cor or (nome:find("blue", 1, true) or nome:find("azul", 1, true)) and "azul"
+				or (nome:find("^red") or nome:find("redteam", 1, true) or nome:find("teamred", 1, true) or nome:find("vermelho", 1, true)) and "vermelho" or nil
+			acima = acima.Parent
+		end
+		return cor
+	end
+
+	-- Os nomes que estão aparecendo agora: { player, lugar no mapa } ou { player, x, y na tela }
+	local function nomesAgora(tela)
+		local nomes = {}
+		for item in pairs(etiquetas) do
+			local dono = item:IsDescendantOf(game) and deQuemEh(item.Text, true)
+			if not dono then
+				etiquetas[item] = nil
+			elseif dono.player ~= jogador and item.TextTransparency < 0.95 then
+				local letreiro = item:FindFirstAncestorWhichIsA("BillboardGui")
+				if letreiro then
+					local lugar = letreiro.Enabled and miraDoJogo.visivel(item) and ondeFica(letreiro.Adornee or letreiro.Parent)
+					if lugar then
+						table.insert(nomes, { player = dono.player, cor = corDe(item.TextColor3), lugar = lugar + letreiro.StudsOffsetWorldSpace + letreiro.StudsOffset * Vector3.new(0, 1, 0) })
+					end
+				elseif miraDoJogo.visivel(item) then
+					local x, y = miraDoJogo.centroDe(item)
+					if x > 0 and y > 0 and x < tela.X and y < tela.Y then
+						table.insert(nomes, { player = dono.player, cor = corDe(item.TextColor3), x = x, y = y })
+					end
+				end
+			end
+		end
+		return nomes
+	end
+
+	-- 10 vezes por segundo, só em jogo que troca os corpos
+	local function lerNomes(camera)
+		local agora, tela = os.clock(), camera.ViewportSize
+		if agora < lerEm then
+			return
+		end
+		lerEm, alvos.lendoNomes = agora + 0.1, true
+		if agora >= procurarEm then
+			procurarEm = agora + 2
+			for letreiro in pairs(alvos.letreiros) do
+				for _, item in ipairs(letreiro:GetDescendants()) do
+					guardarTexto(item, true)
+				end
+			end
+			for _, item in ipairs(playerGui:GetDescendants()) do
+				guardarTexto(item, item:IsA("TextLabel") and #item.Text <= 24)
+			end
+			-- de que cor o placar mostra cada um, mesmo fechado
+			alvos.corNoPlacar = {}
+			for item in pairs(etiquetas) do
+				local dono = item:IsDescendantOf(playerGui) and deQuemEh(item.Text, true)
+				if dono and not alvos.corNoPlacar[dono.player] then
+					alvos.corNoPlacar[dono.player] = corDaEtiqueta(item)
+				end
+			end
+		end
+		for item in pairs(alvos.textosNovos) do
+			guardarTexto(item, #item.Text <= 24)
+		end
+		alvos.textosNovos = {}
+
+		-- o alto de cada corpo, no mapa e na tela
+		local nomes, corposDaVez = nomesAgora(tela), {}
+		for modelo, info in pairs(npcs) do
+			if info.raiz and info.raiz.Parent and not info.normal and not info.recipiente and ((info.corpo or 1) >= 2 or info.humanoide)
+				and (info.comigo or 0) < 3 and modelo ~= alvos.meuCorpo then
+				if agora >= (info.topoEm or 0) then
+					info.topoEm = agora + 3
+					local centro, tamanho = modelo:GetBoundingBox()
+					info.topo = math.max(0.5, math.min(12, centro.Position.Y + tamanho.Y / 2 - info.raiz.Position.Y))
+				end
+				local lugar = info.raiz.Position
+				local alto = camera:WorldToViewportPoint(lugar + Vector3.new(0, info.topo, 0))
+				table.insert(corposDaVez, { modelo = modelo, info = info, lugar = lugar, alto = alto,
+					altura = math.abs(camera:WorldToViewportPoint(lugar).Y - alto.Y), longe = (lugar - camera.CFrame.Position).Magnitude })
+			end
+		end
+		-- cada nome fica com o corpo mais perto dele
+		for _, nome in ipairs(nomes) do
+			local melhor, menor = nil, math.huge
+			for _, corpo in ipairs(corposDaVez) do
+				local custo = nil
+				if nome.lugar then
+					local para = nome.lugar - corpo.lugar
+					local lado = (para * Vector3.new(1, 0, 1)).Magnitude
+					custo = lado < 3 and para.Y > -2 and para.Y < corpo.info.topo + 6 and lado or nil
+				elseif corpo.alto.Z > 0 then
+					local lado, sobe = math.abs(nome.x - corpo.alto.X), corpo.alto.Y - nome.y
+					if lado < math.max(tela.Y * 0.03, corpo.altura * 0.6) and sobe > -math.max(tela.Y * 0.02, corpo.altura * 0.5) and sobe < tela.Y * 0.14 then
+						custo = lado + math.abs(sobe) * 0.5
+					end
+				end
+				if custo and custo < menor and (not corpo.nome or custo < corpo.custo) then
+					melhor, menor = corpo, custo
+				end
+			end
+			if melhor then
+				melhor.nome, melhor.cor, melhor.custo = nome.player, nome.cor, menor
+			end
+		end
+
+		local sabe, maisLonge, comNome, semNome, raios = lados.porNome(), 0, false, false, 0
+		local cores = {}
+		for _, corpo in ipairs(corposDaVez) do
+			local info = corpo.info
+			if corpo.nome then
+				-- nome que só aparece em quem está na mira não diz o lado
+				local naMira = math.abs(corpo.alto.X - tela.X / 2) < tela.Y * 0.1 and math.abs(corpo.alto.Y - tela.Y / 2) < tela.Y * 0.15
+				if sabe or not naMira or (info.votos or 0) > 0 then
+					info.votos = math.min(8, math.max(0, info.votos or 0) + 1)
+					maisLonge = math.max(maisLonge, corpo.longe)
+				end
+				info.longeComNome, info.semNomeDesde = math.max(info.longeComNome or 0, corpo.longe), nil
+				info.cor = corpo.cor or info.cor
+				info.nomes = info.nomes or {}
+				info.nomes[corpo.nome] = (info.nomes[corpo.nome] or 0) + 1
+				if info.nomes[corpo.nome] >= 3 and info.nomes[corpo.nome] > (info.nomes[info.peloNome] or 0) then
+					info.peloNome = corpo.nome
+				end
+			end
+			comNome = comNome or (info.votos or 0) >= 3
+			if info.cor then
+				cores[info.cor] = true
+			end
+		end
+		for _, corpo in ipairs(corposDaVez) do
+			local info, alto = corpo.info, corpo.alto
+			local naTela = alto.Z > 0 and alto.X > tela.X * 0.03 and alto.X < tela.X * 0.97 and alto.Y > tela.Y * 0.05 and alto.Y < tela.Y * 0.95
+			-- sem nome só diz algo se ele está à vista e mais perto do que alguém com nome
+			local perto = corpo.longe <= maisLonge * 1.1 or sabe and corpo.longe < 120
+			if not corpo.nome and (info.votos or 0) > 0 then
+				-- era aliado e o nome sumiu. Se sumiram todos, deve ser a luneta ou um menu: espera 4 segundos
+				info.semNomeDesde = info.semNomeDesde or agora
+				perto = corpo.longe <= math.max(maisLonge, info.longeComNome or 0) * 1.1 and (maisLonge > 0 or agora - info.semNomeDesde > 4)
+			end
+			if not corpo.nome and naTela and perto and raios < 6 then
+				raios = raios + 1
+				local olho = camera.CFrame.Position
+				filtroRaio.FilterDescendantsInstances = { corpo.modelo, camera, jogador.Character or camera, alvos.meuCorpo or camera }
+				if not workspace:Raycast(olho, corpo.lugar + Vector3.new(0, info.topo * 0.6, 0) - olho, filtroRaio) then
+					info.votos = math.max(-8, (info.votos or 0) - 1)
+				elseif sabe then
+					info.votos = info.votos or 0
+				end
+			end
+			semNome = semNome or (info.votos or 0) <= -5
+		end
+		-- nome azul em uns e vermelho em outros: quem diz o lado é a cor, e não ter ou não nome
+		if cores.azul and cores.vermelho then
+			alvos.duasCoresEm = agora
+		elseif comNome and semNome and not sabe and agora - (alvos.duasCoresEm or -99) > 30 then
+			lados.aprendeuNome()
+		end
+	end
+
 	-- Players que o jogo mostra com outro corpo, no mesmo formato da lista de NPCs. Nos jogos normais a lista
 	-- é vazia e não custa nada.
 	local gentes, gentesDe = {}, nil
@@ -4582,15 +4828,16 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			precisa = precisa or dados.escondido and dados.player ~= jogador
 		end
 		if not precisa then
+			alvos.lendoNomes, alvos.textosNovos = false, {}
 			gentes, gentesDe = {}, nil
 			return gentes
 		end
+		lerNomes(camera)
 		npcsVivos(camera)
 		if gentesDe == vivosEm then
 			return gentes
 		end
 		gentes, gentesDe = {}, vivosEm
-		local soUns, sabeLado = alvos.soUnsTemNome(), lados.sabe()
 		local function por(dados, player)
 			if os.clock() - dados.em > 0.6 or dados.talvezEu or not dados.raiz or not dados.raiz.Parent then
 				return
@@ -4598,13 +4845,13 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			local alvo = dados.alvo or { personagem = dados.personagem, gente = true }
 			dados.alvo = alvo
 			alvo.player, alvo.raiz, alvo.humanoide = player, dados.raiz, dados.humanoide
-			alvo.vida, alvo.vidaMax = dados.vida, dados.vidaMax
-			if player and (sabeLado or not soUns) then
-				alvo.aliado = lados.aliado(player)
-			else
-				alvo.aliado = soUns and dados.placa == true
-			end
-			alvo.nome = player and player.DisplayName or soUns and (alvo.aliado and "Aliado" or "Inimigo") or "Jogador"
+			alvo.vida, alvo.vidaMax, alvo.dados = dados.vida, dados.vidaMax, dados
+			local sabe, pelo = false, nil
+			alvo.aliado, sabe, pelo = lados.doCorpo(dados, player)
+			-- acabou de aparecer: espera um instante para ver se vem um nome em cima
+			dados.vistoEm = dados.vistoEm or os.clock()
+			alvo.conferir = pelo == "nome" and not alvo.aliado and not dados.avaliado and os.clock() - dados.vistoEm < 0.6
+			alvo.nome = player and player.DisplayName or sabe and (alvo.aliado and "Aliado" or "Inimigo") or "Jogador"
 			table.insert(gentes, alvo)
 		end
 		for player, dados in pairs(alvos.trocados) do
@@ -4616,6 +4863,27 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			por(dados, nil)
 		end
 		return gentes
+	end
+
+	-- O corpo separado mais perto do meio do círculo
+	function alvos.genteNoCirculo(camera)
+		local melhor, menor = nil, math.huge
+		for _, alvo in ipairs(camera and alvos.gentes(camera) or {}) do
+			local centroX, centroY = miraDoJogo.centro(camera)
+			if alvo.raiz.Parent and npcNoCirculo(camera, alvo, centroX, centroY, cfg.tamanho / 2) then
+				local ponto = camera:WorldToViewportPoint(alvo.raiz.Position)
+				local longe = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
+				if longe < menor then
+					melhor, menor = alvo, longe
+				end
+			end
+		end
+		return melhor
+	end
+
+	-- Para o diagnóstico: { texto na tela ou no mapa, aparecendo }, e os corpos
+	function alvos.verNomes()
+		return etiquetas, npcs
 	end
 
 	-- Este jogo esconde o corpo normal de todo mundo?
@@ -5094,7 +5362,7 @@ function atualizarEsp()
 	local alvos = {}
 	local sabeLado = lados.sabe()
 
-	local pelaPlaca = not sabeLado and corposDoJogo.soUnsTemNome()
+	corposDoJogo.gentes(camera) -- lê os nomes em cima dos corpos
 	for _, outro in ipairs(Players:GetPlayers()) do
 		local corpo = outro ~= jogador and outro.Character
 		local raiz = corpo and acharRaiz(corpo)
@@ -5104,9 +5372,9 @@ function atualizarEsp()
 		elseif raiz and corposDoJogo.guardado(outro) then
 			raiz = nil
 		end
-		local aliado = raiz and lados.aliado(outro)
-		if troca and pelaPlaca then
-			aliado = troca.placa == true
+		local aliado, sabeDele = raiz and lados.aliado(outro), sabeLado
+		if troca then
+			aliado, sabeDele = lados.doCorpo(troca, outro)
 		end
 		if raiz and not (cfg.espIgnorarTime and aliado) then
 			local humanoide = corpo:FindFirstChildOfClass("Humanoid")
@@ -5122,7 +5390,7 @@ function atualizarEsp()
 					nome = outro.DisplayName,
 					time = outro.Team,
 					aliado = aliado,
-					sabeLado = sabeLado or troca ~= nil and pelaPlaca, -- sem times no jogo, fica a cor normal
+					sabeLado = sabeDele, -- sem times no jogo, fica a cor normal
 					npc = false,
 					trocado = troca ~= nil,
 					humanoide = humanoide,
@@ -5136,17 +5404,18 @@ function atualizarEsp()
 	end
 	-- é gente, mas o jogo não diz de quem é o corpo
 	for modelo, dados in pairs(corposDoJogo.semDono) do
+		local aliado, sabeDele = lados.doCorpo(dados, nil)
 		if os.clock() - dados.em > 1 or not dados.raiz.Parent then
 			corposDoJogo.semDono[modelo] = nil
-		elseif not (cfg.espIgnorarTime and pelaPlaca and dados.placa) then
+		elseif not (cfg.espIgnorarTime and aliado) then
 			local distancia = (dados.raiz.Position - origem).Magnitude
 			if distancia <= cfg.espAlcance then
 				table.insert(alvos, {
 					chave = modelo,
 					personagem = modelo,
-					nome = pelaPlaca and (dados.placa and "Aliado" or "Inimigo") or "Jogador",
-					aliado = dados.placa == true,
-					sabeLado = pelaPlaca,
+					nome = sabeDele and (aliado and "Aliado" or "Inimigo") or "Jogador",
+					aliado = aliado,
+					sabeLado = sabeDele,
 					npc = false,
 					trocado = true,
 					humanoide = dados.humanoide,
@@ -8257,6 +8526,9 @@ local function atualizarAlvoDaCamera()
 	if seguindo and (seguindo.info.comigo or 0) >= 3 and seguindo.visao.tempo < 3 then
 		pararDeSeguir() -- era o seu próprio corpo, colado na câmera
 	end
+	if seguindo and seguindo.player and lados.aliado(seguindo.player) then
+		pararDeSeguir() -- você marcou como aliado, ou ele trocou de time
+	end
 	if seguindo and not seguindo.player and cfg.olharPlayer then
 		for _, outro in ipairs(alvos.gentes(camera)) do
 			if outro.personagem == seguindo.modelo then
@@ -8303,6 +8575,8 @@ local function atualizarAlvoDaCamera()
 		-- guarda por que não travou, para mostrar na linha de status
 		if noCirculo and alvo.gente and alvo.aliado then
 			motivo = alvo.nome .. (alvo.player and " é seu aliado" or ": não trava em aliado")
+		elseif noCirculo and alvo.gente and alvo.conferir then
+			motivo, conferindo = "vendo se é aliado", true
 		elseif noCirculo and not alvo.gente and listaNegra.ignorado(alvo) then
 			motivo = alvo.nome .. " está na lista negra"
 		elseif noCirculo and alvo.duvida then
@@ -9403,7 +9677,7 @@ do
 		dead = true, mortos = true, eliminated = true, eliminados = true, characters = true }
 	local MARCAS = { "teammate", "friendlytag", "friendlyicon", "friendlymarker", "allytag", "allyicon", "allymarker", "aliado" }
 
-	local ordem = { Team = 1, marca = 30, pasta = 90, roupa = 91 } -- menor = mais confiança; as outras ficam em 50
+	local ordem = { Team = 1, placar = 20, marca = 30, pasta = 90, roupa = 91 } -- menor = mais confiança; as outras ficam em 50
 	for i, nome in ipairs(CONHECIDAS) do
 		ordem[nome] = 1 + i
 	end
@@ -9439,7 +9713,7 @@ do
 		if nome == nil then
 			nome = soLetras(original)
 			if not (ordem[nome] or grupo[nome] or nome == "time" or (contem(nome, FALA_DE_TIME) and not contem(nome, OUTRA_COISA)))
-				or nome == "marca" or nome == "pasta" or nome == "roupa" then
+				or nome == "marca" or nome == "pasta" or nome == "roupa" or nome == "placar" then
 				nome = false
 			end
 			servem[original] = nome
@@ -9538,6 +9812,7 @@ do
 			campos.Team = numeroDe(time)
 			rotulos["Team" .. campos.Team] = time.Name
 		end
+		campos.placar = alvos.corNoPlacar and alvos.corNoPlacar[player] or nil
 		if player == jogador then
 			campos.marca = "sim"
 		elseif corpo then
@@ -9616,6 +9891,43 @@ do
 		usada = melhor and melhor.nome or nil
 	end
 
+	---------- Corpo que o jogo usa no lugar do normal: o lado pode estar escrito nele
+	local doisLados, meuValor, camposDoCorpo = nil, nil, {} -- pista que separa os corpos, o seu valor nela e o de cada um
+	local marcadosCorpo = setmetatable({}, { __mode = "k" }) -- [modelo] = lado: corrigido por você
+
+	local function lerCorpos()
+		doisLados, meuValor, camposDoCorpo = nil, nil, {}
+		local quantos = 0
+		for _, lote in ipairs({ alvos.trocados, alvos.semDono }) do
+			for _, item in pairs(lote) do
+				if os.clock() - item.em < 2 and item.personagem.Parent then
+					local campos = {}
+					lerCampos(item.personagem, campos, 1)
+					camposDoCorpo[item.personagem], quantos = campos, quantos + 1
+				end
+			end
+		end
+		if quantos < 2 then
+			return
+		end
+		local meu = {}
+		if alvos.meuCorpo and alvos.meuCorpo.Parent then
+			lerCampos(alvos.meuCorpo, meu, 1)
+		end
+		for _, nome in ipairs(CONHECIDAS) do
+			local valor = meu[nome] or dados[jogador] and dados[jogador][nome]
+			local com, outro = 0, false
+			for _, campos in pairs(camposDoCorpo) do
+				com = com + (campos[nome] and 1 or 0)
+				outro = outro or campos[nome] ~= nil and campos[nome] ~= valor
+			end
+			if valor and outro and com >= 2 and com >= quantos * 0.6 then
+				doisLados, meuValor = nome, valor
+				return
+			end
+		end
+	end
+
 	local function atualizar()
 		if os.clock() < atualizarEm then
 			return
@@ -9661,6 +9973,7 @@ do
 				atacou[player] = nil -- trocou de time
 			end
 		end
+		lerCorpos()
 		for player, marca in pairs(marcados) do
 			if not dados[player] or assinatura(player) ~= marca.assinatura then
 				marcados[player] = nil
@@ -9712,13 +10025,62 @@ do
 		return not lados.aliado(player)
 	end
 
+	-- Neste jogo só o aliado tem o nome em cima?
+	function lados.porNome()
+		return cfg.ladosModo == 1 and (notas.nome or 0) > -2 and cfg.ladosPorNome[jogo] == true
+	end
+
+	function lados.aprendeuNome()
+		if (notas.nome or 0) > -2 and not cfg.ladosPorNome[jogo] then
+			cfg.ladosPorNome[jogo] = true
+			salvarEm = os.clock() + 1
+		end
+	end
+
+	-- O lado de um corpo que não é o normal. Devolve: é aliado, dá para saber, por onde soube
+	function lados.doCorpo(item, player)
+		atualizar()
+		local marca = player and marcados[player] and marcados[player].lado or marcadosCorpo[item.personagem]
+		if marca then
+			return marca == "aliado", true, "marca"
+		elseif cfg.ladosModo == 2 then
+			return false, true, "todos"
+		elseif player and lados.sabe() then
+			return lados.aliado(player), true, "player"
+		elseif cfg.ladosModo == 3 then
+			return false, false, nil
+		end
+		local valor = doisLados and camposDoCorpo[item.personagem] and camposDoCorpo[item.personagem][doisLados]
+		if valor then
+			return valor == meuValor, true, "corpo"
+		elseif os.clock() - (alvos.duasCoresEm or -99) < 30 then
+			local minha = lados.minhaCor or alvos.corNoPlacar and alvos.corNoPlacar[jogador]
+			return minha ~= nil and item.cor == minha, minha ~= nil and item.cor ~= nil, "cor"
+		elseif lados.porNome() or (notas.nome or 0) > -2 and alvos.soUnsTemNome() then
+			return item.placa == true, true, "nome"
+		end
+		return false, false, nil
+	end
+
 	-- Dá para separar aliado de inimigo agora?
 	function lados.sabe()
 		atualizar()
 		return cfg.ladosModo ~= 2 and (usada ~= nil or cfg.ladosModo == 3 or next(marcados) ~= nil)
 	end
 
+	local PELO = { marca = "você marcou", todos = "todo mundo", corpo = "time escrito no corpo" }
+	local function textoDoCorpo(alvo)
+		local aliado, sabe, pelo = lados.doCorpo(alvo.dados, alvo.player)
+		local explicacao = pelo == "cor" and (alvo.dados.cor and "nome " .. alvo.dados.cor or "sem nome em cima") .. (sabe and "" or ", não sei a sua cor")
+			or pelo == "nome" and (aliado and "tem nome em cima" or "sem nome em cima")
+			or pelo == "player" and select(2, ladoDe(alvo.player)) or PELO[pelo] or "não achei times"
+		return alvo.nome .. ": " .. (aliado and "aliado" or "inimigo") .. " (" .. explicacao .. ")"
+	end
+
 	function lados.texto()
+		if lados.ultimoCorpo and lados.ultimoCorpo.raiz.Parent then
+			return textoDoCorpo(lados.ultimoCorpo)
+		end
 		local player = lados.ultimo
 		if not player or not player.Parent then
 			return "Ponha um player no círculo"
@@ -9727,10 +10089,24 @@ do
 		return player.DisplayName .. ": " .. lado .. " (" .. explicacao .. ")"
 	end
 
-	local COMO = { Team = "time do Roblox", marca = "etiqueta que o jogo põe no aliado", pasta = "pasta do corpo", roupa = "uniforme" }
+	local COMO = { Team = "time do Roblox", placar = "cor no placar", marca = "etiqueta que o jogo põe no aliado", pasta = "pasta do corpo", roupa = "uniforme" }
 	function lados.resumir()
 		atualizar()
 		local aliados, inimigos = 0, 0
+		local gentes = workspace.CurrentCamera and alvos.gentes(workspace.CurrentCamera) or {}
+		if #gentes > 0 then
+			local usando = nil
+			for _, alvo in ipairs(gentes) do
+				local aliado, _, pelo = lados.doCorpo(alvo.dados, alvo.player)
+				aliados, inimigos = aliados + (aliado and 1 or 0), inimigos + (aliado and 0 or 1)
+				usando = pelo ~= "marca" and pelo or usando
+			end
+			local conta = aliados .. (aliados == 1 and " aliado, " or " aliados, ") .. inimigos .. (inimigos == 1 and " inimigo" or " inimigos")
+			return conta .. " à vista. " .. (usando == "nome" and "Usando: nome em cima do aliado." or usando == "corpo" and "Usando: time escrito no corpo."
+				or usando == "cor" and "Usando: cor do nome."
+				or usando == "player" and "Usando: " .. (COMO[usada] or tostring(usada)) .. "." or usando == "todos" and "Todo mundo é inimigo."
+				or "Ainda não achei os times. Olhe para um aliado.")
+		end
 		for player in pairs(dados) do
 			if player ~= jogador and player.Parent then
 				if lados.aliado(player) then
@@ -9778,7 +10154,29 @@ do
 	-- Toque no botão: ele está do lado errado. Marca ele, e dá nota a cada pista conforme ela acertou ou
 	-- errou. Uma pista só sai com duas correções contra ela, para um toque sem querer não estragar tudo.
 	function lados.trocar()
-		local player = lados.ultimo
+		local corpo = lados.ultimoCorpo
+		if corpo and corpo.raiz.Parent and not (corpo.player and dados[corpo.player] and lados.sabe()) then
+			local aliado, _, pelo = lados.doCorpo(corpo.dados, corpo.player)
+			local modelo = corpo.personagem
+			if marcadosCorpo[modelo] then
+				marcadosCorpo[modelo] = nil -- tocou de novo: desfaz
+				return
+			end
+			marcadosCorpo[modelo] = aliado and "inimigo" or "aliado"
+			if pelo == "cor" and corpo.dados.cor then
+				-- disse de que lado é uma cor: agora sabe a sua
+				local outra = corpo.dados.cor == "azul" and "vermelho" or "azul"
+				lados.minhaCor = aliado and outra or corpo.dados.cor
+				marcadosCorpo[modelo] = nil
+				return
+			end
+			if pelo == "nome" then
+				notas.nome = math.max(-3, (notas.nome or 0) - 1) -- duas correções e o nome deixa de valer neste jogo
+				salvar()
+			end
+			return
+		end
+		local player = corpo and corpo.player or lados.ultimo
 		if not player or not player.Parent or not dados[player] then
 			return
 		end
@@ -9805,7 +10203,7 @@ do
 	end
 
 	function lados.corrigiu()
-		if next(marcados) then
+		if next(marcados) or next(marcadosCorpo) then
 			return true
 		end
 		for _, nota in pairs(notas) do
@@ -9818,6 +10216,9 @@ do
 
 	-- Trocar o modo também limpa as correções deste jogo
 	function lados.recomecar()
+		marcadosCorpo = setmetatable({}, { __mode = "k" })
+		lados.minhaCor = nil
+		cfg.ladosPorNome[jogo] = nil
 		marcados, atacou, notas, atualizarEm = {}, {}, {}, 0
 		salvar()
 	end
@@ -9831,8 +10232,10 @@ do
 		local function curto(valor)
 			local lido = typeof(valor) == "Instance" and valor.Name or tostring(valor)
 			for player in pairs(dados) do
-				if #player.Name > 2 then
-					lido = lido:gsub(player.Name:gsub("%p", "%%%0"), "<player>")
+				for _, nome in ipairs({ player.Name, player.DisplayName }) do
+					if #nome > 2 then
+						lido = lido:gsub(nome:gsub("%p", "%%%0"), "<player>")
+					end
 				end
 			end
 			return lido:gsub("%s+", " "):sub(1, 50)
@@ -9881,7 +10284,35 @@ do
 				end
 			end
 		end
-		local relatorio = table.concat(linhas, "\n"):sub(1, 9000)
+		-- jogo que troca os corpos: o que tem em cada um, e onde estão os textos com nome de player
+		local textos, vistos = alvos.verNomes()
+		local contagem = 0
+		for modelo, info in pairs(vistos) do
+			if info.dados and info.raiz and info.raiz.Parent and contagem < 8 then
+				contagem = contagem + 1
+				if contagem == 1 then
+					table.insert(linhas, "\n== CORPOS ==")
+				end
+				local item = info.dados
+				local aliado, sabe, pelo = lados.doCorpo(item, info.peloNome)
+				table.insert(linhas, "C" .. contagem .. " " .. (aliado and "aliado" or "inimigo") .. " por " .. tostring(pelo) .. " | votos " .. tostring(info.votos)
+					.. " | dono " .. (info.de and "sim" or info.peloNome and "pelo nome" or "não") .. " | " .. curto(modelo) .. " em " .. curto(modelo.Parent or "-")
+					.. (modelo:FindFirstChildWhichIsA("Highlight") and " | tem contorno" or "") .. " | " .. table.concat(campos(modelo, "", 1, 20), "; "))
+			end
+		end
+		contagem = 0
+		for item in pairs(textos) do
+			if contagem < 14 and item.Parent then
+				contagem = contagem + 1
+				if contagem == 1 then
+					table.insert(linhas, "\n== TEXTOS COM NOME ==")
+				end
+				local cor = item.TextColor3
+				table.insert(linhas, curto(item:GetFullName():sub(-90)):sub(1, 90) .. string.format(" | cor %d,%d,%d", cor.R * 255, cor.G * 255, cor.B * 255)
+					.. (miraDoJogo.visivel(item) and " | aparece" or " | escondido"))
+			end
+		end
+		local relatorio = table.concat(linhas, "\n"):sub(1, 12000)
 		local copiar = setclipboard or toclipboard
 		if type(copiar) ~= "function" then
 			print(relatorio)
@@ -10804,7 +11235,7 @@ do
 			end
 			for _, outro in ipairs(not player and alvos.gentes(camera) or {}) do
 				if parte:IsDescendantOf(outro.personagem) then
-					local porque = outro.aliado and outro.nome .. " é aliado"
+					local porque = outro.aliado and outro.nome .. " é aliado" or outro.conferir and "vendo se é aliado"
 						or travado and travado.modelo ~= outro.personagem and "esperando o alvo travado"
 						or bloqueio(outro.nome, outro.personagem)
 					if porque then
@@ -10924,8 +11355,8 @@ do
 		for _, outro in ipairs(alvos.gentes(camera)) do
 			if outro.raiz.Parent and (not travado or travado.modelo == outro.personagem)
 				and npcNoCirculo(camera, outro, centroX, centroY, tamanho) then
-				if outro.aliado then
-					motivo = outro.nome .. " é aliado"
+				if outro.aliado or outro.conferir then
+					motivo = outro.aliado and outro.nome .. " é aliado" or "vendo se é aliado"
 				else
 					avaliar(outro.nome, outro.personagem, outro.raiz)
 				end
@@ -11300,7 +11731,12 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 			end
 			statusCamera.Text = "Olhar: " .. estado .. (seguindo and miraDoJogo.textoDoGiro(seguindo.visao.fora) or "")
 			tiro.status.Text = "Tiro: " .. tiro.estado
-			lados.ultimo = alvos.noCirculo() or lados.ultimo
+			local noCirculo = alvos.noCirculo()
+			lados.ultimo = noCirculo or lados.ultimo
+			if noCirculo or lados.ultimoCorpo and not lados.ultimoCorpo.raiz.Parent then
+				lados.ultimoCorpo = nil
+			end
+			lados.ultimoCorpo = not noCirculo and alvos.genteNoCirculo(workspace.CurrentCamera) or lados.ultimoCorpo
 			lados.botao.Text = lados.texto()
 			lados.resumo.Text = lados.resumir()
 			antiFling.status.Text = "Protegido. Arremessos barrados: " .. antiFling.barrados
