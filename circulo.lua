@@ -1,5 +1,5 @@
--- CÍRCULO HUD v6.3
-local VERSAO = "6.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v6.4
+local VERSAO = "6.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -5783,7 +5783,13 @@ do
 	local falhou = {} -- [modo] = quando não teve efeito
 	local foraDesde = nil
 	local enviados = {} -- últimos valores mandados no analógico, para não achar que foi você
-	local DEDO = 7341
+	local DEDO, DEDO_DE_ANDAR, CONTROLE_NOVO = 7341, 7342, 128
+	local idDoControle = nil -- o número do seu controle, quando descobre
+	-- O número do controle muda de celular para celular. Um aviso fraquinho, com um valor diferente para cada
+	-- número, diz qual é o certo sem girar nada.
+	local function avisoDe(id)
+		return 0.05 + id * 0.0015
+	end
 
 	local function angulos(direcao)
 		return math.atan2(-direcao.X, -direcao.Z), math.asin(math.max(-1, math.min(1, direcao.Y)))
@@ -5797,11 +5803,15 @@ do
 		if not giro and os.clock() - (miraDoJogo.girouEm or -9) > 0.2 then
 			return false
 		elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
+			if giro and giro.avisouEm and not giro.id and math.abs(input.Position.Y) < 0.001 then
+				local id = math.floor((input.Position.X - 0.05) / 0.0015 + 0.5)
+				if id >= 0 and id <= CONTROLE_NOVO and math.abs(avisoDe(id) - input.Position.X) < 0.0003 then
+					giro.achou = id
+					return true
+				end
+			end
 			for _, valor in ipairs(enviados) do
 				if math.abs(input.Position.X - valor.x) < 0.02 and math.abs(input.Position.Y - valor.y) < 0.02 then
-					if giro and giro.modo == "controle" and math.abs(valor.x) + math.abs(valor.y) > 0.05 then
-						giro.visto = input.UserInputType
-					end
 					return true
 				end
 			end
@@ -5810,6 +5820,10 @@ do
 		local modo = giro and giro.modo or miraDoJogo.girouModo
 		if input.UserInputType == Enum.UserInputType.Touch then
 			local dedo = giro and giro.dedo or miraDoJogo.ultimoDedo
+			local passo = miraDoJogo.passo
+			if passo and math.abs(input.Position.X - passo.x) < 3 and math.abs(input.Position.Y - passo.y) < 3 then
+				return true
+			end
 			return modo == "dedo" and dedo ~= nil and math.abs(input.Position.X - dedo.x) < 90 and math.abs(input.Position.Y - dedo.y) < 90
 		end
 		return modo == "mouse" and input.UserInputType == Enum.UserInputType.MouseMovement
@@ -5840,12 +5854,28 @@ do
 		entrada:HandleGamepadAxisInput(giro.id, Enum.KeyCode.Thumbstick2, x, y, 0)
 	end
 	function MANDAR.mouse(x, y, dt)
+		if x == 0 and y == 0 then
+			return
+		end
 		andar.simulei("MouseMovement")
+		if idDoControle then
+			miraDoJogo.continuarAndando()
+		end
 		entrada:SendMouseMoveDeltaEvent(x * dt, y * dt, game)
 	end
 	function MANDAR.dedo(x, y, dt, camera)
 		local tela = camera.ViewportSize
+		if x == 0 and y == 0 then
+			giro.paradoEm = giro.paradoEm or os.clock()
+			if giro.dedo and os.clock() - giro.paradoEm > 0.25 then
+				entrada:SendTouchEvent(DEDO, 2, giro.dedo.x, giro.dedo.y)
+				giro.dedo = nil
+			end
+			return
+		end
+		giro.paradoEm = nil
 		andar.simulei("Touch")
+		miraDoJogo.continuarAndando()
 		if giro.dedo then
 			local novoX, novoY = giro.dedo.x + x * dt, giro.dedo.y + y * dt
 			if novoX < tela.X * 0.45 or novoX > tela.X * 0.95 or novoY < tela.Y * 0.1 or novoY > tela.Y * 0.9 then
@@ -5863,13 +5893,77 @@ do
 		miraDoJogo.ultimoDedo = giro.dedo
 	end
 
+	-- Depois de um dedo ou mouse do script, o jogo acha que você largou o controle e ignora o analógico de
+	-- andar, até ele mudar de valor. Aqui o script repete o valor dele; se não souber o número do controle,
+	-- põe um segundo dedo no analógico da tela e anda por ele.
+	function miraDoJogo.continuarAndando()
+		if #UserInputService:GetConnectedGamepads() > 0 and andar.analogico() then
+			miraDoJogo.passo = miraDoJogo.passo or { desde = os.clock(), x = -99, y = -99 }
+		end
+	end
+
+	local function largarPasso()
+		local passo = miraDoJogo.passo
+		miraDoJogo.passo = nil
+		if passo and passo.dedo then
+			pcall(function()
+				entrada:SendTouchEvent(DEDO_DE_ANDAR, 2, passo.x, passo.y)
+			end)
+		end
+	end
+
+	-- A cada quadro, só enquanto precisa
+	function miraDoJogo.conferirPasso(camera)
+		local passo = miraDoJogo.passo
+		if not passo then
+			return
+		end
+		local lado = andar.analogico()
+		local noControle = UserInputService:GetLastInputType().Name:find("Gamepad", 1, true)
+		if not lado or noControle and not (giro and giro.modo ~= "controle") then
+			largarPasso()
+			return
+		end
+		local certo = pcall(function()
+			if idDoControle then
+				-- o mesmo valor de novo não avisa ninguém, então muda um tiquinho
+				passo.vez = not passo.vez
+				entrada:HandleGamepadAxisInput(idDoControle, Enum.KeyCode.Thumbstick1, lado.X, lado.Y + (passo.vez and 0.002 or -0.002), 0)
+				return
+			end
+			local tela = camera.ViewportSize
+			local meioX, meioY, raio = tela.X * 0.101, tela.Y * 0.795, tela.Y * 0.09
+			if not passo.dedo then
+				passo.dedo, passo.x, passo.y = true, meioX, meioY
+				entrada:SendTouchEvent(DEDO_DE_ANDAR, 0, meioX, meioY)
+				return
+			end
+			local x, y = meioX + lado.X * raio, meioY - lado.Y * raio
+			if math.abs(x - passo.x) + math.abs(y - passo.y) > 1 then
+				passo.x, passo.y = x, y
+				entrada:SendTouchEvent(DEDO_DE_ANDAR, 1, x, y)
+			end
+		end)
+		if not certo then
+			largarPasso()
+		end
+	end
+	table.insert(conexoes, { Disconnect = function()
+		largarPasso()
+		if miraDoJogo.controleNovo then
+			pcall(function()
+				entrada:HandleGamepadDisconnect(CONTROLE_NOVO)
+			end)
+		end
+	end })
+
 	function miraDoJogo.soltarGiro()
 		foraDesde = nil
 		if not giro then
 			return
 		end
 		pcall(function()
-			if giro.modo == "controle" then
+			if giro.modo == "controle" and giro.id then
 				MANDAR.controle(0, 0)
 			elseif giro.modo == "dedo" and giro.dedo then
 				entrada:SendTouchEvent(DEDO, 2, giro.dedo.x, giro.dedo.y)
@@ -5888,20 +5982,21 @@ do
 			ultimo = #controles > 0 and "Gamepad" or UserInputService.TouchEnabled and "Touch" or ultimo
 		end
 		if #controles > 0 and (ultimo:find("Gamepad", 1, true) or ultimo == "Touch") then
-			ordem = ultimo == "Touch" and { "dedo", "controle" } or { "controle", "mouse", "dedo" }
+			ordem = ultimo == "Touch" and { "dedo", "controle" }
+				or UserInputService.TouchEnabled and { "controle", "dedo", "mouse" } or { "controle", "mouse" }
 		elseif UserInputService.TouchEnabled and (ultimo == "Touch" or not UserInputService.MouseEnabled) then
 			ordem = { "dedo", "mouse" }
 		end
 		for _, modo in ipairs(ordem) do
 			if not falhou[modo] or agora - falhou[modo] > 30 then
-				return modo, controles[1]
+				return modo
 			end
 		end
 		return nil
 	end
 
 	local function comecar()
-		local modo, controle = escolherModo()
+		local modo = escolherModo()
 		if not modo or not entrada then
 			return false
 		end
@@ -5910,7 +6005,7 @@ do
 		-- pouco peso no palpite: as primeiras medidas já mandam
 		local peso = (padrao.maximo * 0.25) ^ 2 * 0.04
 		giro = {
-			modo = modo, desde = os.clock(), id = sabe.id or 0, idEm = os.clock(), controle = controle,
+			modo = modo, desde = os.clock(), id = sabe.id,
 			maximo = padrao.maximo, padrao = padrao,
 			x = { ganho = ganhoX, cima = ganhoX * peso, baixo = peso, mandou = 0, mediu = 0, valor = 0 },
 			y = { ganho = ganhoY, cima = ganhoY * peso, baixo = peso, mandou = 0, mediu = 0, valor = 0 },
@@ -5953,6 +6048,39 @@ do
 			end
 		end
 
+		if giro.modo == "controle" and not giro.id then
+			if giro.achou then
+				giro.id = giro.achou
+				idDoControle = giro.achou < CONTROLE_NOVO and giro.achou or nil
+				MANDAR.controle(0, 0)
+			elseif not giro.avisouEm then
+				giro.avisouEm = agora
+				local mandou = pcall(function()
+					for id = 0, CONTROLE_NOVO - 1 do
+						entrada:HandleGamepadAxisInput(id, Enum.KeyCode.Thumbstick2, avisoDe(id), 0, 0)
+					end
+				end)
+				if not mandou then
+					falhou.controle = math.huge
+					miraDoJogo.soltarGiro()
+				end
+			elseif agora - giro.avisouEm > 0.15 then
+				if giro.conectou then
+					falhou.controle = agora
+					miraDoJogo.soltarGiro()
+				else
+					-- nenhum respondeu: cria um controle a mais, só para o giro
+					giro.conectou, giro.avisouEm = true, agora
+					pcall(function()
+						miraDoJogo.controleNovo = true
+						entrada:HandleGamepadConnect(CONTROLE_NOVO)
+						entrada:HandleGamepadAxisInput(CONTROLE_NOVO, Enum.KeyCode.Thumbstick2, avisoDe(CONTROLE_NOVO), 0, 0)
+					end)
+				end
+			end
+			return fora
+		end
+
 		local lado, cima = angulos(doJogo)
 		local querLado, querCima = angulos(querendo)
 		local girouX = giro.lado and curto(lado - giro.lado) or 0
@@ -5970,15 +6098,10 @@ do
 			giro.pediu = giro.pediu + dt
 			giro.andou = giro.andou + math.abs(girouX) + math.abs(girouY)
 		end
-		if giro.pediu > 0.25 and giro.andou < 0.5 * GRAU then
-			if giro.modo == "controle" and giro.id < 4 and not giro.confirmado then
-				MANDAR.controle(0, 0)
-				giro.id, giro.pediu, giro.andou = giro.id + 1, 0, 0
-			else
-				falhou[giro.modo] = agora
-				miraDoJogo.soltarGiro()
-				return fora
-			end
+		if giro.pediu > (giro.modo == "controle" and 0.8 or 0.25) and giro.andou < 0.5 * GRAU then
+			falhou[giro.modo] = agora
+			miraDoJogo.soltarGiro()
+			return fora
 		elseif giro.andou >= 0.5 * GRAU then
 			giro.confirmado = true
 			aprendido[giro.modo] = { ganhoX = giro.x.ganho, ganhoY = giro.y.ganho, id = giro.id }
@@ -5987,6 +6110,13 @@ do
 		local padrao = giro.padrao
 		local x = eixo(giro.x, curto(querLado - lado), girouX, giro.alvoX, dt, math.abs(padrao.ganhoX) / 15, math.abs(padrao.ganhoX) * 15)
 		local y = eixo(giro.y, querCima - cima, girouY, giro.alvoY, dt, math.abs(padrao.ganhoY) / 15, math.abs(padrao.ganhoY) * 15)
+		-- o jogo ignora o analógico pouco inclinado: até ele responder, empurra cada vez mais forte
+		local maior = math.max(math.abs(x), math.abs(y))
+		local minimo = giro.modo == "controle" and not giro.confirmado and math.min(1, 0.3 + giro.pediu) or 0
+		if maior > 0 and maior < minimo then
+			x, y = x * minimo / maior, y * minimo / maior
+			giro.x.valor, giro.y.valor = x, y
+		end
 		local mandou, erro = pcall(MANDAR[giro.modo], x, y, dt, camera)
 		if not mandou then
 			warn("Círculo HUD: girar o jogo: " .. tostring(erro))
@@ -6003,10 +6133,11 @@ do
 
 	-- Texto para o status da trava
 	function miraDoJogo.textoDoGiro(fora)
-		if not fora or fora < 2.5 then
+		if giro and fora then
+			local por = giro.modo == "controle" and "controle" or giro.modo == "dedo" and "toque" or "mouse"
+			return (fora < 2.5 and " (arma junto, pelo " or " (virando a arma, pelo ") .. por .. ")"
+		elseif not fora or fora < 2.5 then
 			return ""
-		elseif giro then
-			return " (virando a arma)"
 		end
 		return next(falhou) and " (a arma deste jogo não acompanha)" or ""
 	end
@@ -7895,6 +8026,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	pessoa.atualizarMira(camera, dt)
 	alvos.conferirVida()
 	conduzirCamera(camera, dt)
+	miraDoJogo.conferirPasso(camera)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	tiro.mirarMina(camera, dt)
 	pessoa.virarCorpo()
