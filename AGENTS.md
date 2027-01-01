@@ -150,7 +150,13 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 7.8, 01/01/2027. O usuário pediu uma opção de dar um 360 na tela, que só funcione no jogo escolhido.
+- Versão atual: 7.9, 02/01/2027. Dois pedidos: "Eu quero q a tela vire toda" (o 360 da v7.8 só fazia olhar em volta) e mirar em outras partes do corpo além da cabeça. Ele disse para não remover o 360 do boneco.
+  - 360: o padrão agora é a imagem inteira rodar em volta do meio da tela (`giroTelaJeito` 1, `giroTela.inclinar`). O olhar não muda, então a trava e o tiro continuam. O de antes ficou em "Jeito: olhar em volta" (2). Os botões do jogo não rodam, só a imagem. Com a trava ligada, o script reescreve a câmera depois do quadro: a inclinação é posta de novo ali.
+  - Mira > TRAVA: "Trocar de parte do corpo sozinho" (`miraTroca`, a cada `miraTrocaTempo` = 200 ms: cabeça, peito, braço, perna, barriga, outro braço, outra perna) e "Mirar em" (`miraParte`: cabeça, peito, barriga, braços, pernas). `miraDoJogo.ondeMirar` acha as peças em R6, R15 e corpo de ossos; sem a peça, estima pela altura. Braços e pernas: o lado mais perto da câmera. Entrar no círculo e ver através de parede continuam pela cabeça.
+  - Testes: compilou nas 30 combinações; globais iguais; `partes.sh`, `giro360rola_t.lua` e `giro360rolatrava_t.lua` (novos); bateria geral e de mira iguais à v7.8. O simulador agora calcula a inclinação em `CFrame.Angles`.
+  - Limite medido: no controle, andando e a 14 studs do alvo, com a troca a cada 200 ms a arma fica a até 1,5 grau da mira em 31% do tempo (69% sem a troca, 51% a cada 400 ms). De longe, 79% contra 88%.
+  - Falta ele confirmar no Delta.
+- v7.8, 01/01/2027. O usuário pediu uma opção de dar um 360 na tela, que só funcione no jogo escolhido.
   - Início > NA TELA > "360 na tela, só neste jogo" (`cfg.girosTela[jogo]`, começa desligado em todo jogo). Liga um botão redondo "360" na tela, que dá para arrastar (`giroTelaX/Y`), e a seta ↑ do controle apertada 2 vezes. "Tempo da volta" de 0,2 a 2 s (`giroTelaTempo`, 0,5).
   - `giroTela.aplicar` roda no fim do quadro: descobre se o jogo guarda a câmera ou põe ela no lugar a cada quadro, e termina na mesma direção. Em 3ª pessoa dá a volta no boneco. A trava e o tiro automático esperam a volta acabar.
   - Em jogo que guarda a câmera, o boneco pode virar junto e quem estiver andando faz uma curva.

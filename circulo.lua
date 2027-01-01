@@ -1,5 +1,5 @@
--- CÍRCULO HUD v7.8
-local VERSAO = "7.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.9
+local VERSAO = "7.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -40,6 +40,7 @@ local PADRAO = {
 	fullBrightForca = 70,       -- em %
 	girosTela = {},             -- aba Início: [jogo] = true: botão de 360 na tela, só nele
 	giroTelaTempo = 0.5,        -- quanto dura a volta, em segundos
+	giroTelaJeito = 1,          -- 1 = a imagem inteira roda, 2 = olha em volta
 	giroTelaX = 84, giroTelaY = 34, -- lugar do botão, em % da tela
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
@@ -68,6 +69,9 @@ local PADRAO = {
 	sinaisMorte = {},           -- [jogo] = { [chave] = valor }: sinais de morte que você ensinou
 	cameraVelocidade = 8,       -- aba Mira
 	miraAltura = 0,             -- aba Mira: 0 = meio da cabeça, 100 = topo, -100 = queixo, em %
+	miraParte = 1,              -- aba Mira: 1 = cabeça, 2 = peito, 3 = barriga, 4 = braços, 5 = pernas
+	miraTroca = false,          -- aba Mira: passa por todas as partes, uma de cada vez
+	miraTrocaTempo = 200,       -- em milésimos de segundo
 	giros = {},                 -- [jogo] = { modo, ganhoX, ganhoY, semControle, em, versao }: como a arma acompanha a trava nele
 	cameraParede = true,        -- aba Mira
 	cameraSemLimite = true,     -- aba Mira
@@ -960,7 +964,7 @@ adicionarOpcao(abaInicio, "ESP (ver todos)", "espAtivo")
 adicionarOpcao(abaInicio, "Full bright", "fullBright")
 soCom("fullBright", abaInicio, adicionarSlider(abaInicio, "Força da luz", "fullBrightForca", 20, 100, 5, "%"))
 
--- Uma volta inteira na tela, que termina olhando para o mesmo lugar. Cada jogo tem o seu liga e desliga.
+-- Uma volta inteira na tela, que termina como começou. Cada jogo tem o seu liga e desliga.
 local giroTela = { girando = nil }
 do
 	local jogo = tostring(game.GameId)
@@ -975,6 +979,17 @@ do
 	table.insert(atualizadores, function()
 		ligar.Text = "360 na tela, só neste jogo: " .. (giroTela.ligado() and "ON" or "OFF")
 	end)
+	local jeito = adicionarBotao(abaInicio, "", function()
+		if not giroTela.girando then
+			cfg.giroTelaJeito = cfg.giroTelaJeito == 1 and 2 or 1
+			redesenhar()
+			aplicar()
+		end
+	end)
+	table.insert(atualizadores, function()
+		jeito.Text = "Jeito: " .. (cfg.giroTelaJeito == 2 and "olhar em volta" or "a tela inteira vira")
+	end)
+	soCom(giroTela.ligado, abaInicio, jeito.Parent)
 	soCom(giroTela.ligado, abaInicio, adicionarSlider(abaInicio, "Tempo da volta", "giroTelaTempo", 0.2, 2, 0.1, " s", {
 		mostrar = function()
 			return string.format("%.1f s", cfg.giroTelaTempo)
@@ -1041,6 +1056,19 @@ do
 		end
 	end))
 
+	-- Olhando em volta, a mira sai do lugar: a trava e o tiro automático esperam. Com a tela virando ela fica onde está.
+	function giroTela.tiraAMira()
+		return giroTela.girando ~= nil and cfg.giroTelaJeito == 2
+	end
+
+	function giroTela.inclinar(camera)
+		local volta = giroTela.girando
+		if volta and volta.rolo then
+			local lugar = camera.CFrame.Position
+			camera.CFrame = CFrame.lookAt(lugar, lugar + camera.CFrame.LookVector) * CFrame.Angles(0, 0, volta.rolo)
+		end
+	end
+
 	local VOLTA = 2 * math.pi
 	local function diferenca(a, b)
 		return math.abs((a - b + math.pi) % VOLTA - math.pi)
@@ -1053,6 +1081,18 @@ do
 		end
 		local quadro = camera.CFrame
 		local olha = quadro.LookVector
+		if cfg.giroTelaJeito ~= 2 then
+			-- A imagem roda em volta do meio da tela. Parte sempre da câmera reta, então não importa se o jogo guarda
+			-- o que o script fez no quadro anterior.
+			volta.feito = math.min(1, volta.feito + math.min(dt, 0.1) / cfg.giroTelaTempo)
+			local parte = volta.feito * volta.feito * (3 - 2 * volta.feito) -- começa e termina devagar
+			volta.rolo = -VOLTA * parte
+			giroTela.inclinar(camera)
+			if volta.feito >= 1 then
+				giroTela.girando = nil
+			end
+			return
+		end
 		local lado = math.atan2(-olha.X, -olha.Z)
 		if volta.lado and volta.guarda == nil then
 			-- o jogo continua de onde o script deixou a câmera, ou põe ela de volta no lugar a cada quadro?
@@ -1099,7 +1139,25 @@ adicionarSecao(abaMira, "TRAVA")
 adicionarOpcao(abaMira, "Travar atrás da parede", "cameraParede")
 adicionarOpcao(abaMira, "Sem limite de distância", "cameraSemLimite")
 adicionarSlider(abaMira, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
-adicionarSlider(abaMira, "Altura na cabeça", "miraAltura", -300, 100, 25, "%")
+adicionarOpcao(abaMira, "Trocar de parte do corpo sozinho", "miraTroca", 40)
+soCom("miraTroca", abaMira, adicionarSlider(abaMira, "Troca a cada", "miraTrocaTempo", 100, 1000, 50, " ms"))
+do
+	local PARTES = { "cabeça", "peito", "barriga", "braços", "pernas" }
+	local escolher = adicionarBotao(abaMira, "", function()
+		cfg.miraParte = cfg.miraParte % #PARTES + 1
+		redesenhar()
+		aplicar()
+	end)
+	table.insert(atualizadores, function()
+		escolher.Text = "Mirar em: " .. (PARTES[cfg.miraParte] or PARTES[1])
+	end)
+	soCom(function()
+		return not cfg.miraTroca
+	end, abaMira, escolher.Parent)
+end
+soCom(function()
+	return cfg.miraTroca or cfg.miraParte == 1
+end, abaMira, adicionarSlider(abaMira, "Altura na cabeça", "miraAltura", -300, 100, 25, "%"))
 do
 	local copiar
 	copiar = adicionarBotao(abaMira, "Copiar diagnóstico da mira", function()
@@ -8549,7 +8607,119 @@ do
 	end
 end
 
--- A cada quadro enquanto trava: põe a câmera atrás de você, virada para a cabeça do NPC
+-- Em que parte do corpo a trava mira: a escolhida, ou uma de cada vez
+do
+	local function primeira(modelo, nomes)
+		for _, nome in ipairs(nomes) do
+			local item = modelo:FindFirstChild(nome)
+			if item and item:IsA("BasePart") then
+				return item
+			end
+		end
+		return nil
+	end
+
+	local function tipoDe(nome)
+		nome = soLetras(nome):gsub("armature", ""):gsub("armor", ""):gsub("handle", "")
+		if nome:find("arm", 1, true) or nome:find("hand", 1, true) then
+			return "braco"
+		elseif nome:find("leg", 1, true) or nome:find("foot", 1, true) or nome:find("thigh", 1, true) then
+			return "perna"
+		elseif nome:find("torso", 1, true) or nome:find("chest", 1, true) or nome:find("spine", 1, true) then
+			return "tronco"
+		end
+		return nil
+	end
+
+	local function acharPartes(modelo)
+		local partes = { braco = {}, perna = {} }
+		partes.peito = primeira(modelo, { "UpperTorso", "Torso", "Chest" })
+		partes.barriga = primeira(modelo, { "LowerTorso", "Torso", "Pelvis", "Hips" })
+		for _, lado in ipairs({ { "LeftLowerArm", "Left Arm", "LeftUpperArm", "LeftArm" }, { "RightLowerArm", "Right Arm", "RightUpperArm", "RightArm" } }) do
+			table.insert(partes.braco, primeira(modelo, lado))
+		end
+		for _, lado in ipairs({ { "LeftUpperLeg", "Left Leg", "LeftLowerLeg", "LeftLeg" }, { "RightUpperLeg", "Right Leg", "RightLowerLeg", "RightLeg" } }) do
+			table.insert(partes.perna, primeira(modelo, lado))
+		end
+		if not partes.peito or #partes.braco == 0 or #partes.perna == 0 then
+			-- corpo de ossos, ou com as peças mais para dentro
+			for _, item in ipairs(modelo:GetDescendants()) do
+				local tipo = (item:IsA("Bone") or item:IsA("BasePart")) and not item:FindFirstAncestorOfClass("Tool") and not item:FindFirstAncestorOfClass("Accessory")
+					and tipoDe(item.Name)
+				if tipo == "tronco" then
+					partes.peito = partes.peito or item
+				elseif (tipo == "braco" or tipo == "perna") and #partes[tipo] < 2 then
+					table.insert(partes[tipo], item)
+				end
+			end
+		end
+		return partes
+	end
+
+	local function lugarDe(item)
+		return item:IsA("Bone") and item.TransformedWorldCFrame.Position or item.Position
+	end
+
+	-- Sem a peça, estima pela altura do corpo
+	local function estimar(mira, quanto)
+		return mira.raiz.Position + Vector3.new(0, math.max(1, mira.alto) * quanto, 0)
+	end
+
+	local ACHAR = {
+		function(mira)
+			return pontoDaMira(mira) + Vector3.new(0, (mira.meiaCabeca or 0.5) * cfg.miraAltura / 100, 0)
+		end,
+		function(mira, partes)
+			local peca = partes.peito
+			if peca and peca == partes.barriga then
+				return (peca.CFrame * CFrame.new(0, peca.Size.Y * 0.25, 0)).Position -- o tronco é uma peça só
+			end
+			return peca and lugarDe(peca) or estimar(mira, 0.35)
+		end,
+		function(mira, partes)
+			local peca = partes.barriga
+			if peca and peca == partes.peito then
+				return (peca.CFrame * CFrame.new(0, peca.Size.Y * -0.3, 0)).Position
+			end
+			return peca and lugarDe(peca) or estimar(mira, -0.1)
+		end,
+	}
+	-- escolhido = 1 ou 2; sem ele, o que está mais perto da câmera
+	local function membro(tipo, quanto)
+		return function(mira, partes, camera, visao, escolhido)
+			local lista = partes[tipo]
+			local a, b = lista[1], lista[2]
+			if a and b and not escolhido then
+				local olho = camera.CFrame.Position
+				local longeA, longeB = (lugarDe(a) - olho).Magnitude, (lugarDe(b) - olho).Magnitude
+				-- só muda de lado com diferença clara, para não ficar indo e voltando
+				visao.ladoDoCorpo = visao.ladoDoCorpo == 2 and (longeA < longeB - 0.5 and 1 or 2) or (longeB < longeA - 0.5 and 2 or 1)
+				escolhido = visao.ladoDoCorpo
+			end
+			local peca = lista[escolhido or 1] or a
+			return peca and lugarDe(peca) or estimar(mira, quanto)
+		end
+	end
+	ACHAR[4], ACHAR[5] = membro("braco", 0.25), membro("perna", -0.9)
+
+	-- cabeça, peito, braço, perna...: vizinhas longe uma da outra, para a troca aparecer
+	local VEZES = { { 1 }, { 2 }, { 4, 1 }, { 5, 1 }, { 3 }, { 4, 2 }, { 5, 2 } }
+	function miraDoJogo.ondeMirar(camera, modelo, mira, visao)
+		if not cfg.miraTroca and cfg.miraParte == 1 then
+			return ACHAR[1](mira)
+		end
+		local partes = mira.partes
+		if not partes then
+			partes = acharPartes(modelo)
+			mira.partes = partes
+		end
+		local vez = cfg.miraTroca and VEZES[math.floor(visao.tempo * 1000 / cfg.miraTrocaTempo) % #VEZES + 1]
+		local certo, ponto = pcall(ACHAR[vez and vez[1] or cfg.miraParte] or ACHAR[1], mira, partes, camera, visao, vez and vez[2])
+		return certo and ponto or ACHAR[1](mira)
+	end
+end
+
+-- A cada quadro enquanto trava: põe a câmera atrás de você, virada para o ponto da mira no alvo
 local function conduzirCamera(camera, dt)
 	if not seguindo then
 		return
@@ -8567,10 +8737,10 @@ local function conduzirCamera(camera, dt)
 	if not visao.ponto or seguindo.raiz:IsDescendantOf(workspace) then
 		local base, ponta = seguindo.raiz.Position, mira.cabeca or mira.osso
 		if not visao.cabeca or not ponta or ponta:IsDescendantOf(workspace) then
-			local ate = pontoDaMira(mira) - base
+			local ate = miraDoJogo.ondeMirar(camera, seguindo.modelo, mira, visao) - base
 			visao.cabeca = visao.cabeca and visao.cabeca:Lerp(ate, 1 - math.exp(-14 * dt)) or ate
 		end
-		visao.ponto = base + visao.cabeca + Vector3.new(0, (mira.meiaCabeca or 0.5) * cfg.miraAltura / 100, 0)
+		visao.ponto = base + visao.cabeca
 	end
 	local cabeca = visao.ponto
 
@@ -8628,6 +8798,7 @@ table.insert(conexoes, RunService.RenderStepped:Connect(function()
 			visao.lidaDepois = lida.LookVector
 		end
 		camera.CFrame = visao.final
+		giroTela.inclinar(camera)
 	end
 end))
 
@@ -9886,7 +10057,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	alvos.conferirVida()
 	alvos.conferirCorpo()
 	miraDoJogo.vigiarGiro()
-	if giroTela.girando then
+	if giroTela.tiraAMira() then
 		mexeuNaCamera() -- a trava espera a volta acabar
 	end
 	conduzirCamera(camera, dt)
@@ -13301,7 +13472,7 @@ do
 			return "tire o menu do meio da tela"
 		elseif agora < (tiro.pausarAte or 0) then
 			return "trocando de arma"
-		elseif giroTela.girando then
+		elseif giroTela.tiraAMira() then
 			return "dando a volta"
 		elseif seguindo and miraDoJogo.virandoArma(seguindo.visao.fora) then
 			return "virando a arma para o alvo"
