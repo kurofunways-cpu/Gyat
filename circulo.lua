@@ -1,5 +1,5 @@
--- CÍRCULO HUD v6.4
-local VERSAO = "6.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v6.5
+local VERSAO = "6.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -5824,7 +5824,8 @@ do
 			if passo and math.abs(input.Position.X - passo.x) < 3 and math.abs(input.Position.Y - passo.y) < 3 then
 				return true
 			end
-			return modo == "dedo" and dedo ~= nil and math.abs(input.Position.X - dedo.x) < 90 and math.abs(input.Position.Y - dedo.y) < 90
+			local raio = dedo and dedo.raio or 90
+			return modo == "dedo" and dedo ~= nil and math.abs(input.Position.X - dedo.x) < raio and math.abs(input.Position.Y - dedo.y) < raio
 		end
 		return modo == "mouse" and input.UserInputType == Enum.UserInputType.MouseMovement
 	end
@@ -5920,9 +5921,13 @@ do
 		end
 		local lado = andar.analogico()
 		local noControle = UserInputService:GetLastInputType().Name:find("Gamepad", 1, true)
-		if not lado or noControle and not (giro and giro.modo ~= "controle") then
-			largarPasso()
+		if not lado or noControle then
+			largarPasso() -- o jogo voltou a ouvir o controle
 			return
+		end
+		passo.semControle = passo.semControle or os.clock()
+		if not idDoControle and os.clock() - passo.semControle < 0.15 then
+			return -- o analógico quase sempre avisa de novo sozinho
 		end
 		local certo = pcall(function()
 			if idDoControle then
@@ -5967,6 +5972,8 @@ do
 				MANDAR.controle(0, 0)
 			elseif giro.modo == "dedo" and giro.dedo then
 				entrada:SendTouchEvent(DEDO, 2, giro.dedo.x, giro.dedo.y)
+			elseif giro.passada and giro.passada.encostado then
+				entrada:SendTouchEvent(giro.passada.id, 2, giro.passada.x, giro.passada.y)
 			end
 		end)
 		miraDoJogo.girouEm, miraDoJogo.girouModo = os.clock(), giro.modo
@@ -5995,6 +6002,109 @@ do
 		return nil
 	end
 
+	-- Você está atirando? Aí a arma precisa ficar bem em cima do alvo.
+	local function atirando()
+		for _, controle in ipairs(UserInputService:GetConnectedGamepads()) do
+			for _, botao in ipairs(UserInputService:GetGamepadState(controle)) do
+				if botao.KeyCode == Enum.KeyCode.ButtonR2 and (botao.Position.Z > 0.15 or botao.UserInputState == Enum.UserInputState.Begin) then
+					return true
+				end
+			end
+		end
+		return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) or tiro.clicouEm ~= nil and os.clock() - tiro.clicouEm < 0.3
+	end
+
+	-- Dedo em passadas rápidas. Enquanto um dedo encosta na tela, o jogo ignora o analógico de andar. Então ele
+	-- encosta, arrasta e levanta de uma vez, e só quando a arma está para sair do corpo do alvo. Aponta um
+	-- pouco à frente do movimento, para a próxima demorar mais. Estilos: 1 = tudo no mesmo quadro;
+	-- 2 e 3 = encosta, e arrasta e levanta 1 ou 3 quadros depois; 4 = encostado o tempo todo, se o jogo não
+	-- entender os outros.
+	local QUADROS = { 0, 1, 3 }
+	local function passarDedo(camera, erroX, erroY, girou, distancia, agora)
+		local passada, tela = giro.passada, camera.ViewportSize
+		if passada then
+			if passada.encostado then
+				passada.encostado = passada.encostado - 1
+				if passada.encostado > 0 then
+					return
+				end
+				entrada:SendTouchEvent(passada.id, 1, passada.x, passada.y)
+				entrada:SendTouchEvent(passada.id, 2, passada.x, passada.y)
+				passada.encostado, passada.em, passada.lado, passada.cima = nil, agora, giro.lado, giro.cima
+				return
+			end
+			if girou > 0.04 * GRAU then
+				passada.mexeuEm = agora
+			end
+			-- espera o giro da última terminar antes de medir e de mandar outra
+			local parou = passada.mexeuEm and agora - passada.mexeuEm > 0.02 or not passada.mexeuEm and agora - passada.em > 0.1
+			if not parou and agora - passada.em < 0.3 then
+				return
+			end
+			if not passada.medida then
+				passada.medida = true
+				local virouX, virouY = curto(giro.lado - passada.lado), giro.cima - passada.cima
+				if math.abs(virouX) + math.abs(virouY) < 0.1 * GRAU then
+					giro.semEfeito = (giro.semEfeito or 0) + 1
+					if giro.semEfeito >= 3 then
+						giro.semEfeito, giro.estilo = 0, giro.estilo + 1
+						giro.pediu, giro.andou, giro.passada = 0, 0, nil
+						return
+					end
+				else
+					giro.semEfeito, giro.confirmado = 0, true
+					for _, par in ipairs({ { giro.x, virouX, passada.dx, giro.padrao.ganhoX }, { giro.y, virouY, passada.dy, giro.padrao.ganhoY } }) do
+						local eixoDele, virou, andou, palpite = par[1], par[2], par[3], math.abs(par[4])
+						if math.abs(andou) >= 6 and math.abs(virou) > 0.1 * GRAU then
+							local ganho = virou / andou
+							ganho = (ganho < 0 and -1 or 1) * math.max(palpite / 15, math.min(palpite * 15, math.abs(ganho)))
+							eixoDele.ganho = eixoDele.medido and eixoDele.ganho + (ganho - eixoDele.ganho) * 0.4 or ganho
+							eixoDele.medido = true
+						end
+					end
+					aprendido.dedo = { ganhoX = giro.x.ganho, ganhoY = giro.y.ganho, estilo = giro.estilo }
+				end
+			end
+		end
+
+		-- em studs no alvo: apertado enquanto atira, folgado só andando
+		local solto = #UserInputService:GetConnectedGamepads() > 0 and not atirando()
+		local folga = math.max(0.3 * GRAU, math.min(3 * GRAU, (solto and 0.7 or 0.35) / math.max(1, distancia)))
+		if math.sqrt(erroX * erroX + erroY * erroY) < folga then
+			return
+		end
+		local veloz = math.sqrt(giro.alvoX * giro.alvoX + giro.alvoY * giro.alvoY)
+		local adiante = veloz > 1 * GRAU and math.min(0.12, folga * 0.8 / veloz) + 0.017 or 0
+		local dx = (erroX + giro.alvoX * adiante) / giro.x.ganho
+		local dy = (erroY + giro.alvoY * adiante) / giro.y.ganho
+		local tamanho = math.sqrt(dx * dx + dy * dy)
+		local maximo = tela.X * 0.3
+		if tamanho > maximo then
+			dx, dy = dx * maximo / tamanho, dy * maximo / tamanho
+		elseif tamanho < 4 then
+			return
+		end
+		if agora > (giro.lugarEm or 0) then
+			giro.lugarEm = agora + 2
+			giro.lugarX, giro.lugarY = lugarDoDedo(camera)
+		end
+		local x, y = giro.lugarX - dx / 2, math.max(tela.Y * 0.08, math.min(tela.Y * 0.92, giro.lugarY - dy / 2))
+		local fimX, fimY = x + dx, math.max(4, math.min(tela.Y - 4, y + dy))
+		giro.vez = ((giro.vez or 0) + 1) % 4
+		local id = DEDO + 10 + giro.vez
+		miraDoJogo.ultimoDedo = { x = (x + fimX) / 2, y = (y + fimY) / 2, raio = tamanho / 2 + 5 }
+		miraDoJogo.girouEm = agora
+		andar.simulei("Touch")
+		miraDoJogo.continuarAndando()
+		entrada:SendTouchEvent(id, 0, x, y)
+		if giro.estilo == 1 then
+			entrada:SendTouchEvent(id, 1, fimX, fimY)
+			entrada:SendTouchEvent(id, 2, fimX, fimY)
+		end
+		giro.passada = { id = id, x = fimX, y = fimY, dx = dx, dy = fimY - y, em = agora, lado = giro.lado, cima = giro.cima,
+			encostado = giro.estilo > 1 and QUADROS[giro.estilo] or nil }
+	end
+
 	local function comecar()
 		local modo = escolherModo()
 		if not modo or not entrada then
@@ -6009,8 +6119,9 @@ do
 			maximo = padrao.maximo, padrao = padrao,
 			x = { ganho = ganhoX, cima = ganhoX * peso, baixo = peso, mandou = 0, mediu = 0, valor = 0 },
 			y = { ganho = ganhoY, cima = ganhoY * peso, baixo = peso, mandou = 0, mediu = 0, valor = 0 },
-			andou = 0, pediu = 0,
+			andou = 0, pediu = 0, estilo = sabe.estilo or 1,
 		}
+		giro.x.medido, giro.y.medido = sabe.ganhoX ~= nil, sabe.ganhoY ~= nil
 		return true
 	end
 
@@ -6037,12 +6148,12 @@ do
 
 	-- A cada quadro da trava. doJogo = câmera que o jogo escreveu neste quadro; querendo = direção da trava.
 	-- Devolve o quanto a arma está fora, em graus, ou nil se não dá para saber.
-	function miraDoJogo.girarJogo(camera, doJogo, querendo, dt)
+	function miraDoJogo.girarJogo(camera, doJogo, querendo, dt, distancia)
 		dt = math.max(dt, 1 / 240)
 		local agora = os.clock()
 		local fora = math.acos(math.max(-1, math.min(1, doJogo:Dot(querendo)))) / GRAU
 		if not giro then
-			foraDesde = fora > 2 and (foraDesde or agora) or nil
+			foraDesde = fora > (next(aprendido) and 0.7 or 2) and (foraDesde or agora) or nil
 			if not foraDesde or agora - foraDesde < 0.15 or not comecar() then
 				return fora
 			end
@@ -6066,7 +6177,7 @@ do
 				end
 			elseif agora - giro.avisouEm > 0.15 then
 				if giro.conectou then
-					falhou.controle = agora
+					falhou.controle = math.huge -- este executor não aceita: não adianta repetir
 					miraDoJogo.soltarGiro()
 				else
 					-- nenhum respondeu: cria um controle a mais, só para o giro
@@ -6092,7 +6203,18 @@ do
 		giro.alvoY = (giro.alvoY or 0) + (math.max(-4, math.min(4, alvoY)) - (giro.alvoY or 0)) * filtro
 		giro.lado, giro.cima, giro.querLado, giro.querCima = lado, cima, querLado, querCima
 
-		-- sem efeito nenhum: tenta outro controle e, depois, outro jeito
+		if giro.modo == "dedo" and giro.estilo < 4 then
+			local mandou, erro = pcall(passarDedo, camera, curto(querLado - lado), querCima - cima,
+				math.abs(girouX) + math.abs(girouY), distancia, agora)
+			if not mandou then
+				warn("Círculo HUD: girar o jogo: " .. tostring(erro))
+				falhou.dedo = math.huge
+				miraDoJogo.soltarGiro()
+			end
+			return fora
+		end
+
+		-- sem efeito nenhum: tenta outro jeito
 		local pediu = math.abs(giro.x.valor) + math.abs(giro.y.valor)
 		if pediu > giro.maximo * 0.02 then
 			giro.pediu = giro.pediu + dt
@@ -6104,7 +6226,7 @@ do
 			return fora
 		elseif giro.andou >= 0.5 * GRAU then
 			giro.confirmado = true
-			aprendido[giro.modo] = { ganhoX = giro.x.ganho, ganhoY = giro.y.ganho, id = giro.id }
+			aprendido[giro.modo] = { ganhoX = giro.x.ganho, ganhoY = giro.y.ganho, id = giro.id, estilo = giro.estilo }
 		end
 
 		local padrao = giro.padrao
@@ -6134,7 +6256,7 @@ do
 	-- Texto para o status da trava
 	function miraDoJogo.textoDoGiro(fora)
 		if giro and fora then
-			local por = giro.modo == "controle" and "controle" or giro.modo == "dedo" and "toque" or "mouse"
+			local por = giro.modo == "controle" and "controle" or giro.modo == "dedo" and "toque " .. giro.estilo or "mouse"
 			return (fora < 2.5 and " (arma junto, pelo " or " (virando a arma, pelo ") .. por .. ")"
 		elseif not fora or fora < 2.5 then
 			return ""
@@ -6838,7 +6960,7 @@ local function conduzirCamera(camera, dt)
 		end
 		visao.final = CFrame.new(posicao) * visao.giro
 		camera.CFrame = visao.final
-		visao.fora = doJogo and miraDoJogo.girarJogo(camera, doJogo, visao.giro.LookVector, dt) or nil
+		visao.fora = doJogo and miraDoJogo.girarJogo(camera, doJogo, visao.giro.LookVector, dt, (cabeca - posicao).Magnitude) or nil
 		return
 	end
 
@@ -6859,7 +6981,7 @@ local function conduzirCamera(camera, dt)
 	visao.final = CFrame.new(foco + visao.giro * recuo) * visao.giro
 	camera.CFrame = visao.final
 	camera.Focus = CFrame.new(foco)
-	visao.fora = doJogo and miraDoJogo.girarJogo(camera, doJogo, visao.giro.LookVector, dt) or nil
+	visao.fora = doJogo and miraDoJogo.girarJogo(camera, doJogo, visao.giro.LookVector, dt, caminho.Magnitude) or nil
 end
 
 -- Alguns jogos mexem na câmera por este outro caminho, então repete a posição já decidida
