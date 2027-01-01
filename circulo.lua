@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.5
-local VERSAO = "5.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.6
+local VERSAO = "5.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -3992,12 +3992,314 @@ end
 local vivos = {}
 vivosEm = 0
 
--- Alguns jogos deixam o nome do Humanoid em branco ou com letras invisíveis
-local function nomeDoNpc(modelo, humanoide)
-	local nome = humanoide and humanoide.DisplayName or ""
-	local visivel = nome:gsub("[%s%c]", ""):gsub("\194\160", ""):gsub("\226\128[\139-\143]", "")
-	return visivel ~= "" and nome or modelo.Name
-end
+-- Nome do NPC. Muitos jogos dão um número ao modelo e guardam a espécie em outro lugar: atributo, valor,
+-- placa, aviso de interação, pasta, peça, animação ou o molde no ReplicatedStorage. Só procura quando o
+-- nome normal não serve, e guarda o que achou.
+local nomeDoNpc = (function() -- função só para ter o seu próprio limite de variáveis locais
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local CAMPOS = { "displayname", "animalname", "animal", "species", "specie", "especie", "creaturename", "creature", "mobname",
+		"mob", "npcname", "monstername", "monster", "entityname", "breed", "raca", "race", "animaltype", "creaturetype", "mobtype",
+		"npctype", "entitytype", "modelname", "rigname", "kind", "name", "nome", "title", "type", "tipo", "class", "variant" }
+	local NUMEROS = { "animalid", "speciesid", "creatureid", "mobid", "npcid", "typeid", "entityid", "id" }
+	local ordemDe, ehNumero = {}, {}
+	for i, nome in ipairs(CAMPOS) do
+		ordemDe[nome] = i
+	end
+	for _, nome in ipairs(NUMEROS) do
+		ehNumero[nome] = true
+	end
+
+	-- Palavras que não dizem qual é o bicho
+	local GENERICO = {}
+	for palavra in ([[model npc npcs animal animals animais rig humanoid character characters mob mobs enemy enemies entity entities
+		creature creatures instance part meshpart mesh root rootpart body clone unit units monster monsters object item spawn spawns
+		spawned spawner id uid guid new default test bot actor agent alive dead live active wild pet pets male female adult baby common
+		uncommon rare epic legendary mythic hostile passive neutral friendly aggressive none nil null true false unknown idle walk run
+		folder config data stats info settings workspace map world zone area region terrain forest island biome server client storage
+		ignore debris assets models head torso arm leg left right upper lower hand foot primary handle hitbox collision humanoidrootpart
+		health owner press hold tame feed skin hungry sleeping level energy the and killable huntable interactable tag name text label
+		prey predator herbivore carnivore bichos criaturas inimigos vivo morto macho femea]]):gmatch("%a+") do
+		GENERICO[palavra] = true
+	end
+	-- Para achar a espécie no meio do nome de uma peça, animação ou som
+	local BICHO = {}
+	for palavra in ([[deer wolf bear fox rabbit hare boar moose elk cow bull pig sheep ram horse chicken rooster hen duck goose swan goat
+		lion lioness tiger elephant crocodile croc alligator gator snake python cobra spider tarantula turtle tortoise shark fish salmon
+		trout bass tuna whale dolphin orca seal walrus otter beaver bird eagle owl hawk falcon vulture crow raven parrot turkey pheasant
+		flamingo ostrich emu penguin frog toad lizard gecko iguana chameleon komodo dragon monkey gorilla ape chimp chimpanzee orangutan
+		baboon panda cat dog dingo mouse rat squirrel hedgehog porcupine badger skunk raccoon weasel ferret mole bat bison buffalo ox yak
+		zebra giraffe hippo hippopotamus rhino rhinoceros cheetah leopard jaguar panther puma cougar lynx bobcat ocelot hyena coyote
+		jackal meerkat antelope gazelle impala oryx pronghorn caribou reindeer stag doe camel donkey mule llama alpaca kangaroo wallaby
+		koala wombat platypus sloth anteater armadillo capybara tapir warthog mammoth sabertooth unicorn griffin phoenix crab lobster
+		scorpion bee wasp ant beetle butterfly moth octopus squid jellyfish stingray dinosaur dino raptor velociraptor trex tyrannosaurus
+		triceratops stegosaurus brachiosaurus spinosaurus allosaurus carnotaurus ankylosaurus parasaurolophus pteranodon pterodactyl
+		dilophosaurus mosasaurus veado cervo lobo urso raposa coelho javali alce vaca touro porco ovelha cavalo galinha pato cabra leao
+		tigre elefante jacare crocodilo cobra aranha tartaruga tubarao peixe passaro aguia coruja macaco gato cachorro rato onca capivara
+		]]):gmatch("%a+") do
+		BICHO[palavra] = true
+	end
+
+	local INVISIVEL = { [0xA0] = true, [0xAD] = true, [0x115F] = true, [0x1160] = true, [0x180E] = true, [0x2800] = true,
+		[0x3000] = true, [0x3164] = true, [0xFEFF] = true, [0xFFA0] = true }
+
+	-- "RedDeer_2" -> { "red", "deer" }
+	local function palavras(nome)
+		local lista = {}
+		for palavra in nome:gsub("(%l)(%u)", "%1 %2"):gsub("(%u)(%u%l)", "%1 %2"):gmatch("[%a\128-\255]+") do
+			table.insert(lista, palavra:lower())
+		end
+		return lista
+	end
+
+	-- Só o que aparece na tela: sem marcação, letra invisível e código no lugar do número de série
+	local limpos, quantos = {}, 0
+	local function limpar(nome)
+		local pronto = limpos[nome]
+		if pronto then
+			return pronto
+		end
+		local texto = nome:gsub("<[^>]->", "")
+		if utf8.len(texto) and texto:find("[\128-\255]") then
+			local letras = {}
+			for _, codigo in utf8.codes(texto) do
+				if not INVISIVEL[codigo] and not (codigo >= 0x2000 and codigo <= 0x200F) and not (codigo >= 0x2028 and codigo <= 0x206F) then
+					table.insert(letras, utf8.char(codigo))
+				end
+			end
+			texto = table.concat(letras)
+		end
+		texto = texto:gsub("{?%x%x%x%x%x%x%x%x%-%x+%-%x+%-%x+%-%x+}?", "")
+		texto = texto:gsub("[%s_%-#:%.]*%d%d%d%d+$", ""):gsub("^%d%d%d%d+[%s_%-#:%.]*", ""):gsub("^%s+", ""):gsub("%s+$", "")
+		-- três números só saem de nome de bicho: "SCP-173" precisa deles
+		local semFim = texto:match("^(.-)[%s_%-#:%.]*%d%d%d$")
+		for _, palavra in ipairs(semFim and palavras(semFim) or {}) do
+			if BICHO[palavra] then
+				texto = semFim
+			end
+		end
+		quantos = quantos + 1
+		if quantos > 3000 then
+			limpos, quantos = {}, 1
+		end
+		limpos[nome] = texto
+		return texto
+	end
+
+	-- 2 = diz o que ele é; 1 = tem letras, mas é genérico ("Animal"); 0 = número, código ou vazio
+	local function qualidade(nome)
+		if nome == "" or #nome > 40 or (nome:find("^[%x%-]+$") and nome:find("%d") and #nome >= 6) then
+			return 0
+		end
+		local nota = 0
+		for _, palavra in ipairs(palavras(nome)) do
+			if #palavra >= 3 or BICHO[palavra] or (#palavra == 2 and not nome:find("%d")) then
+				nota = math.max(nota, GENERICO[palavra] and 1 or 2)
+			end
+		end
+		return nota
+	end
+
+	local function dePlayer(nome)
+		for _, player in ipairs(Players:GetPlayers()) do
+			if nome == player.Name or nome == player.DisplayName then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function bonito(nome)
+		return (nome:gsub("_", " "):gsub("(%l)(%u)", "%1 %2"):gsub("%s+", " "))
+	end
+
+	local function serve(valor)
+		if type(valor) ~= "string" then
+			return nil
+		end
+		local nome = limpar(valor)
+		return qualidade(nome) == 2 and not dePlayer(nome) and bonito(nome) or nil
+	end
+
+	local function bichoEm(nome)
+		for _, palavra in ipairs(palavras(nome)) do
+			if BICHO[palavra] then
+				return palavra:sub(1, 1):upper() .. palavra:sub(2)
+			end
+		end
+		return nil
+	end
+
+	-- Passa por atributos e valores do modelo, também em pastas
+	local function camposDe(item, fundo, usar)
+		for nome, valor in pairs(item:GetAttributes()) do
+			usar(soLetras(nome), valor)
+		end
+		for _, filho in ipairs(item:GetChildren()) do
+			if filho:IsA("ValueBase") then
+				usar(soLetras(filho.Name), filho.Value)
+			elseif fundo > 0 and (filho:IsA("Folder") or filho:IsA("Configuration")) then
+				camposDe(filho, fundo - 1, usar)
+			end
+		end
+	end
+
+	local function porCampo(modelo)
+		local melhor, ordem, numero = nil, math.huge, nil
+		camposDe(modelo, 2, function(nome, valor)
+			if typeof(valor) == "Instance" then
+				valor = valor.Name
+			end
+			local minha = ordemDe[nome]
+			if minha and minha < ordem and serve(valor) then
+				melhor, ordem = serve(valor), minha
+			elseif ehNumero[nome] and (type(valor) == "number" or type(valor) == "string") then
+				numero = tostring(valor)
+			end
+		end)
+		return melhor, numero
+	end
+
+	-- O texto da placa sem nível, vida e distância
+	local function daPlaca(texto)
+		texto = texto:gsub("<[^>]->", ""):gsub("%b[]", ""):gsub("%b()", ""):gsub("[\r\n].*", "")
+		texto = texto:gsub("%f[%a][Ll][Ee]?[Vv][Ee]?[Ll]?%.?%s*%d+", ""):gsub("%f[%a][Nn][íi]vel%s*%d+", "")
+		texto = texto:gsub("%d+%s*/%s*%d+", ""):gsub("%d+%s*[Hh][Pp]", ""):gsub("[%d%%|:/%-]+", " ")
+		return texto:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+	end
+
+	-- Moldes do ReplicatedStorage: qual modelo com nome usa cada malha. Lê aos poucos, uma vez, para não travar.
+	local moldes, porNumero, pedido = {}, {}, false
+	local function lerMoldes()
+		if pedido then
+			return
+		end
+		pedido = true
+		task.spawn(function()
+			for i, item in ipairs(ReplicatedStorage:GetDescendants()) do
+				if i % 400 == 0 then
+					task.wait()
+				end
+				local malha = item:IsA("MeshPart") and item.MeshId or item:IsA("SpecialMesh") and item.MeshId
+				if malha and malha ~= "" and not moldes[malha] then
+					local acima = item.Parent
+					while acima and acima ~= ReplicatedStorage do
+						if acima:IsA("Model") and serve(acima.Name) then
+							moldes[malha] = serve(acima.Name)
+							break
+						end
+						acima = acima.Parent
+					end
+				elseif item.Name:find("^%d+$") and not porNumero[item.Name] then
+					local pai = item.Parent.Name:lower() -- "Animals.7", "MobData.12"
+					for _, palavra in ipairs({ "animal", "creature", "mob", "npc", "species", "monster", "enem" }) do
+						if pai:find(palavra, 1, true) then
+							porNumero[item.Name] = item
+						end
+					end
+				end
+			end
+		end)
+	end
+
+	local function procurar(modelo, humanoide)
+		local nome, numero = porCampo(modelo)
+		if nome then
+			return nome
+		end
+		lerMoldes()
+		local dentro = modelo:GetDescendants()
+		local gente = modelo:FindFirstChild("Right Arm") or modelo:FindFirstChild("RightUpperArm")
+		local daTela, malhas = nil, {}
+		for _, item in ipairs(dentro) do
+			if item:IsA("ProximityPrompt") and serve(item.ObjectText) then
+				return serve(item.ObjectText)
+			elseif item:IsA("TextLabel") and item:FindFirstAncestorOfClass("BillboardGui") then
+				local texto = serve(daPlaca(item.Text))
+				local chave = soLetras(item.Name)
+				if texto and (not daTela or chave:find("name", 1, true) or chave:find("nome", 1, true)) then
+					daTela = texto
+				end
+			elseif (item:IsA("MeshPart") or item:IsA("SpecialMesh")) and item.MeshId ~= "" then
+				table.insert(malhas, item.MeshId)
+			end
+		end
+		if daTela then
+			return daTela
+		end
+		for _, malha in ipairs(malhas) do
+			if moldes[malha] then
+				return moldes[malha]
+			end
+		end
+		-- uma palavra que é nome de bicho, em pasta, tag, peça, som ou animação
+		local nomes, acima = {}, modelo.Parent
+		for _ = 1, 3 do
+			if acima and acima ~= workspace and acima ~= game then
+				table.insert(nomes, acima.Name)
+				acima = acima.Parent
+			end
+		end
+		local tags = CollectionService:GetTags(modelo)
+		for _, tag in ipairs(tags) do
+			table.insert(nomes, tag)
+		end
+		for _, item in ipairs(gente and {} or dentro) do -- o "Bat" na mão de uma pessoa não é um morcego
+			table.insert(nomes, item.Name)
+		end
+		local dono = humanoide or modelo:FindFirstChildOfClass("AnimationController")
+		local animador = dono and dono:FindFirstChildOfClass("Animator")
+		for _, faixa in ipairs(animador and not gente and animador:GetPlayingAnimationTracks() or {}) do
+			table.insert(nomes, faixa.Name)
+			table.insert(nomes, faixa.Animation and faixa.Animation.Name or "")
+		end
+		for _, texto in ipairs(nomes) do
+			local bicho = bichoEm(texto)
+			if bicho then
+				return bicho
+			end
+		end
+		for _, tag in ipairs(tags) do
+			if serve(tag) then
+				return serve(tag)
+			end
+		end
+		nome = numero and porNumero[numero] and porCampo(porNumero[numero])
+		if nome then
+			return nome
+		end
+		-- pasta com nome próprio, quando ela guarda só este tipo de coisa
+		local pasta = modelo.Parent
+		if pasta and pasta ~= workspace and pasta:IsA("Folder") and pasta.Parent ~= workspace then
+			return serve(pasta.Name)
+		end
+		return nil
+	end
+
+	return function(modelo, humanoide, info)
+		for _, original in ipairs({ humanoide and humanoide.DisplayName or "", modelo.Name }) do
+			local nome = limpar(original)
+			if qualidade(nome) == 2 then
+				return nome
+			end
+		end
+		-- o nome normal não serve: procura, e confere de novo de vez em quando, porque pode carregar depois
+		local agora = os.clock()
+		if agora >= (info.nomeEm or 0) then
+			info.nomeEm = agora + (info.nomeAchado and 20 or 4) + math.random()
+			info.nomeAchado = procurar(modelo, humanoide) or info.nomeAchado
+		end
+		if info.nomeAchado then
+			return info.nomeAchado
+		end
+		for _, original in ipairs({ humanoide and humanoide.DisplayName or "", modelo.Name }) do
+			if qualidade(limpar(original)) == 1 then
+				return limpar(original)
+			end
+		end
+		local gente = modelo:FindFirstChild("Right Arm") or modelo:FindFirstChild("RightUpperArm")
+		return gente and "NPC" or "Animal"
+	end
+end)()
 
 function npcsVivos(camera)
 	local agora = os.clock()
@@ -4026,7 +4328,7 @@ function npcsVivos(camera)
 					if not dePlayer and (not vida or vida > 0) and not morte.sinal(modelo, info) then
 						local alvo = info.alvo or { personagem = modelo, npc = true }
 						info.alvo = alvo
-						alvo.nome = nomeDoNpc(modelo, humanoide)
+						alvo.nome = nomeDoNpc(modelo, humanoide, info)
 						alvo.duvida = duvida -- a câmera não trava enquanto não tiver certeza
 						alvo.humanoide, alvo.raiz = humanoide, info.raiz
 						alvo.vida, alvo.vidaMax = vida, vidaMax
@@ -6457,7 +6759,8 @@ local function atualizarAlvoDaCamera()
 	end
 	if seguindo then
 		if not seguindo.player then
-			listaNegra.ultimo.em = os.clock()
+			seguindo.nome = seguindo.info.alvo and seguindo.info.alvo.nome or seguindo.nome -- o nome pode carregar depois
+			listaNegra.ultimo.nome, listaNegra.ultimo.em = seguindo.nome, os.clock()
 		end
 		return "seguindo " .. seguindo.nome
 	end
