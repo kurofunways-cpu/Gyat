@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.0
-local VERSAO = "5.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.1
+local VERSAO = "5.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -284,16 +284,22 @@ do
 		return certo and icone
 	end
 
+	-- A última entrada foi o próprio script que mandou? O clique também pode chegar como mouse se mexendo.
+	function miraDoJogo.foiOScript(tipo)
+		local meu = miraDoJogo.simulado
+		return meu ~= nil and (tipo == meu or (meu:find("Mouse", 1, true) ~= nil and tipo:find("Mouse", 1, true) ~= nil))
+	end
+
 	-- A cada quadro. "clicouEm" é quando o próprio script clicou: isso não é você trocando de controle.
 	function miraDoJogo.atualizar(camera, clicouEm)
 		local agora, tela = os.clock(), camera.ViewportSize
 		local tipo = Entrada:GetLastInputType().Name
-		if miraDoJogo.simulado and tipo ~= miraDoJogo.simulado and agora - miraDoJogo.simulouEm > 0.3 then
+		if miraDoJogo.simulado and not miraDoJogo.foiOScript(tipo) and agora - miraDoJogo.simulouEm > 0.3 then
 			miraDoJogo.simulado = nil -- você já usou outra coisa depois
 		end
 		if tipo:find("Gamepad", 1, true) then
 			comControle = true
-		elseif tipo == miraDoJogo.simulado then
+		elseif miraDoJogo.foiOScript(tipo) then
 			comControle = comControle -- tecla ou toque que o próprio script mandou
 		elseif tipo == "Touch" or tipo == "Keyboard" or (tipo:find("Mouse", 1, true) and agora - (clicouEm or 0) > 0.5) then
 			comControle = false
@@ -1260,6 +1266,17 @@ do
 	local armas = {} -- Tools na ordem em que chegaram; a ordem da mochila muda a cada troca
 	local vaga = 1 -- última vaga usada nos jeitos 2 e 3
 	local usouTeclas = false -- o automático não achou Tools e foi para as teclas
+	local duasEm = -100 -- última vez com duas Tools: no meio da troca pode sobrar uma só por um instante
+	local roblox = nil -- o Roblox ou o jogo já troca com L1 e R1? nil = ainda não sei
+	local apertados = {} -- [botão] = desde quando está apertado
+
+	-- Nos jeitos 2 e 3 o script não escolhe a arma, só pede. O jogo pode não atender (recarregando, por
+	-- exemplo), então confere se a arma na mão mudou antes de contar a vaga como trocada.
+	local envio = nil -- { vaga, de, em, antes, mudou }: o último pedido
+	local deuParaVer = 0 -- quantas vezes a troca apareceu neste jogo; sem isso não dá para conferir
+	local vagaDe = {} -- [nome da arma] = vaga dela; false = aparece em mais de uma vaga, não serve
+	local falhas = {} -- [vaga] = { vezes, em }: vaga vazia é pulada por um tempo
+	local corpoDaVez = nil
 	local marcando = nil -- lugares marcados agora: { { x, y } } de 0 a 1 da tela
 	local toques = {} -- [toque] = { onde, em }, enquanto marca
 	local ultimoAperto, ultimoBotao = 0, nil
@@ -1311,7 +1328,18 @@ do
 				table.insert(armas, item)
 			end
 		end
+		if #armas >= 2 then
+			duasEm = os.clock()
+		end
 		return armas
+	end
+
+	-- A barra do próprio Roblox já troca com L1 e R1
+	local function barraDoRoblox()
+		local ok, ligada = pcall(function()
+			return game:GetService("StarterGui"):GetCoreGuiEnabled(Enum.CoreGuiType.Backpack)
+		end)
+		return ok and ligada
 	end
 
 	-- Pela mochila do Roblox
@@ -1325,42 +1353,155 @@ do
 			avisar("Arma guardada.")
 			return
 		end
-		local atual = table.find(armas, naMao())
+		local antes = naMao()
+		local atual = table.find(armas, antes)
 		local proxima = atual and (atual - 1 + passo) % #armas + 1 or (passo > 0 and 1 or #armas)
-		local arma = armas[proxima]
+		local arma, total, pedido = armas[proxima], #armas, ultimoAperto
+		-- Para onde iria quem também trocasse com o mesmo botão. Na ponta, a barra do Roblox guarda a arma.
+		local seguinte = armas[(proxima - 1 + passo) % total + 1]
+		local naPonta = armas[proxima + passo] == nil
 		humanoide:EquipTool(arma)
-		avisar(string.format("Arma: %s (%d de %d)", arma.Name, proxima, #armas))
-		task.delay(0.4, function()
-			if naMao() ~= arma and armas[proxima] == arma and os.clock() - ultimoAperto >= 0.39 then
+		avisar(string.format("Arma: %s (%d de %d)", arma.Name, proxima, total))
+		if total < 2 then
+			return
+		end
+		task.delay(0.2, function()
+			local agora = naMao()
+			if ultimoAperto ~= pedido or agora == arma or arma.Parent == nil then
+				return
+			elseif ajuste().botoes == 1 and ((agora == nil and naPonta and barraDoRoblox())
+				or (agora ~= nil and agora == seguinte and seguinte ~= antes)) then
+				roblox = true -- os dois trocaram: volta para a certa e, daqui em diante, deixa com o jogo
+				humanoide:EquipTool(arma)
+			else
 				avisar("O jogo não aceitou a troca. Mude o jeito para teclas ou toque na tela.")
 			end
 		end)
 	end
 
+	---------- Conferir a troca nos jeitos 2 e 3
+
+	-- Armas que aparecem no seu corpo ou na câmera: { [objeto] = nome }
+	local function armasVisiveis()
+		local achadas = {}
+		for _, item in ipairs(jogador.Character and jogador.Character:GetChildren() or {}) do
+			if item:IsA("Tool") or item:IsA("Model") then
+				achadas[item] = item.Name
+			end
+		end
+		local camera = workspace.CurrentCamera
+		for _, item in ipairs(camera and camera:GetDescendants() or {}) do
+			if item:IsA("Model") then
+				achadas[item] = item.Name
+			end
+		end
+		return achadas
+	end
+
+	local function nomeNaMao()
+		for _, nome in pairs(armasVisiveis()) do
+			if vagaDe[nome] then
+				return nome
+			end
+		end
+		return nil
+	end
+
+	local function conferirEnvio(agora)
+		if not envio or envio.pronto then
+			return
+		end
+		local visiveis = armasVisiveis()
+		for item in pairs(visiveis) do
+			if not envio.antes[item] then
+				envio.mudou = true
+			end
+		end
+		for item in pairs(envio.antes) do
+			if not visiveis[item] then
+				envio.mudou = true
+			end
+		end
+		if agora - envio.em > 0.6 then
+			envio.pronto = true
+			if envio.mudou then
+				deuParaVer = deuParaVer + 1
+				falhas[envio.vaga] = nil
+				for item, nome in pairs(visiveis) do
+					local sabida = vagaDe[nome]
+					if sabida == nil and not envio.antes[item] then
+						vagaDe[nome] = envio.vaga -- chegou com esta troca
+					elseif sabida and sabida ~= envio.vaga then
+						vagaDe[nome] = false
+					end
+				end
+			end
+		end
+	end
+
+	-- A vaga que vem agora, contando a partir da arma que está mesmo na mão
+	local function proximaVaga(passo, total)
+		local agora = os.clock()
+		if jogador.Character ~= corpoDaVez then
+			corpoDaVez, envio, falhas = jogador.Character, nil, {}
+		end
+		conferirEnvio(agora)
+		if envio and not envio.mudou and deuParaVer >= 2 and agora - envio.em > 0.35 then
+			-- o jogo não atendeu: você continua na de antes, então não pula nenhuma
+			local falha = falhas[envio.vaga]
+			falhas[envio.vaga] = { vezes = (falha and agora - falha.em < 10 and falha.vezes or 0) + 1, em = agora }
+			vaga = envio.de
+		end
+		local nome = nomeNaMao()
+		if nome and not (envio and agora - envio.em < 0.6) then
+			vaga = vagaDe[nome] -- você trocou de outro jeito, ou o jogo trocou
+		end
+		local proxima = vaga
+		for _ = 1, total do
+			proxima = (proxima - 1 + passo) % total + 1
+			local falha = falhas[proxima]
+			if not falha or falha.vezes < 2 or agora - falha.em > 10 then
+				break
+			end
+		end
+		envio = { vaga = proxima, de = vaga, em = agora, antes = armasVisiveis(), mudou = false }
+		vaga = proxima
+		return proxima
+	end
+
+	local soltarAntes = nil -- solta o que ainda estiver apertado
 	local function simular(tipo, apertar, soltar)
-		miraDoJogo.simulado, miraDoJogo.simulouEm = tipo, os.clock()
+		if soltarAntes then
+			soltarAntes()
+		end
+		andar.simulei(tipo)
 		if not entrada or not pcall(apertar) then
 			avisar("O executor não deixa o script apertar. Tente outro jeito.")
 			return false
 		end
-		task.delay(0.06, function()
-			miraDoJogo.simulouEm = os.clock()
-			pcall(soltar)
-		end)
+		local solto = false
+		soltarAntes = function()
+			if not solto then
+				solto, soltarAntes = true, nil
+				andar.simulei(tipo)
+				pcall(soltar)
+			end
+		end
+		task.delay(0.05, soltarAntes)
 		return true
 	end
 
 	-- Como no teclado do computador
 	local function porTecla(passo)
 		local total = ajuste().vagas
-		vaga = (vaga - 1 + passo) % total + 1
-		local tecla = Enum.KeyCode[TECLAS[vaga]]
+		local proxima = proximaVaga(passo, total)
+		local tecla = Enum.KeyCode[TECLAS[proxima]]
 		if simular("Keyboard", function()
 			entrada:SendKeyEvent(true, tecla, false, game)
 		end, function()
 			entrada:SendKeyEvent(false, tecla, false, game)
 		end) then
-			avisar(string.format("Tecla %d de %d. Não trocou? Use o jeito toque na tela.", vaga, total))
+			avisar(string.format("Tecla %d de %d. Não trocou? Use o jeito toque na tela.", proxima, total))
 		end
 	end
 
@@ -1378,57 +1519,51 @@ do
 			avisar("Falta marcar as armas na tela.")
 			return
 		end
-		local proxima = (vaga - 1 + passo) % #lugares + 1
+		local proxima = proximaVaga(passo, #lugares)
 		local x, y = lugares[proxima].x * camera.ViewportSize.X, lugares[proxima].y * camera.ViewportSize.Y
 		if menuEmCima(x, y) then
+			vaga, envio = envio.de, nil
 			avisar("O menu está em cima da arma. Minimize ou arraste ele.")
 			return
 		end
-		vaga = proxima
-		-- o tiro automático também clica: espera ele soltar, para um não atrapalhar o outro
-		local espera = tiro.ligado() and 0.13 or 0
-		tiro.pausarAte = os.clock() + espera + 0.1
-		task.delay(espera, function()
-			if simular("MouseButton1", function()
-				entrada:SendMouseButtonEvent(x, y, 0, true, game, 0)
-			end, function()
-				entrada:SendMouseButtonEvent(x, y, 0, false, game, 0)
-			end) then
-				avisar(string.format("Toquei na arma %d de %d.", proxima, #lugares))
-			end
-		end)
+		-- o tiro automático também clica: solta o dele antes, para um não atrapalhar o outro
+		tiro.pausarAte = os.clock() + 0.1
+		if tiro.soltar then
+			tiro.soltar()
+		end
+		if simular("MouseButton1", function()
+			entrada:SendMouseButtonEvent(x, y, 0, true, game, 0)
+		end, function()
+			entrada:SendMouseButtonEvent(x, y, 0, false, game, 0)
+		end) then
+			avisar(string.format("Toquei na arma %d de %d.", proxima, #lugares))
+		end
+	end
+
+	-- O jeito de agora é pela mochila?
+	local function vaiPorTool()
+		if ajuste().jeito ~= 1 then
+			return false
+		end
+		-- uma Tool só, já na mão: o jogo deve guardar as outras em outro lugar
+		local serve = #armas >= 2 or (#armas == 1 and (os.clock() - duasEm < 3 or not naMao()))
+		if usouTeclas == serve then
+			usouTeclas = not serve
+			redesenhar()
+		end
+		return serve
 	end
 
 	local function trocar(passo, guardar)
-		local jeito = ajuste().jeito
-		conferirArmas()
-		if jeito == 1 then
-			-- uma Tool só, já na mão: o jogo deve guardar as outras em outro lugar
-			local serve = #armas >= 2 or (#armas == 1 and not naMao())
-			if usouTeclas == serve then
-				usouTeclas = not serve
-				redesenhar()
-			end
-			if serve or guardar then
-				porTool(passo, guardar)
-				return
-			end
-		end
-		if guardar then
+		if vaiPorTool() or (guardar and ajuste().jeito == 1) then
+			porTool(passo, guardar)
+		elseif guardar then
 			return -- nos outros jeitos, cada jogo guarda de uma forma
-		elseif jeito == 3 then
+		elseif ajuste().jeito == 3 then
 			porToque(passo)
 		else
 			porTecla(passo)
 		end
-	end
-
-	-- A barra do próprio Roblox já troca com L1 e R1
-	local function barraDoRoblox()
-		local ok, ligada = pcall(function()
-			return game:GetService("StarterGui"):GetCoreGuiEnabled(Enum.CoreGuiType.Backpack)
-		end)
-		return ok and ligada
 	end
 
 	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
@@ -1441,20 +1576,48 @@ do
 			return -- você está em um menu
 		end
 		local agora = os.clock()
+		-- o mesmo aperto avisado duas vezes, ou botão que treme, não pode pular uma arma
+		local repetido = (apertados[tecla] and agora - apertados[tecla] < 0.3)
+			or (ultimoBotao == tecla and agora - ultimoAperto < 0.07)
+		if repetido then
+			return
+		end
+		apertados[tecla] = agora
 		local juntos = ultimoBotao ~= nil and ultimoBotao ~= tecla and agora - ultimoAperto < 0.12
 		ultimoAperto, ultimoBotao = agora, tecla
 		local passo = tecla == botoes.vai and 1 or -1
-		if meu.botoes == 1 and meu.jeito == 1 and barraDoRoblox() then
+
+		conferirArmas()
+		local comRoblox = meu.botoes == 1 and #armas > 0 and (roblox or barraDoRoblox())
+		if comRoblox and (roblox or (roblox == nil and not vaiPorTool())) then
+			-- a barra do Roblox troca com L1 e R1: espera por ela, e só troca se ela não trocar
 			local antes = naMao()
-			task.delay(0.08, function()
-				if naMao() == antes then -- se já mudou, foi o Roblox: não troca duas vezes
+			task.delay(roblox and 0.25 or 0.15, function()
+				if ultimoAperto ~= agora then
+					return
+				elseif naMao() ~= antes then
+					roblox = true
+					avisar("Aqui o jogo já troca sozinho com L1 e R1.")
+				else
+					roblox = false
 					trocar(passo, juntos)
 				end
 			end)
-		else
-			trocar(passo, juntos)
+			return
+		end
+		trocar(passo, juntos)
+	end))
+
+	table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
+		if input.KeyCode and apertados[input.KeyCode] then
+			apertados[input.KeyCode] = nil
 		end
 	end))
+	table.insert(conexoes, { Disconnect = function() -- não deixa nada apertado ao fechar
+		if soltarAntes then
+			soltarAntes()
+		end
+	end })
 
 	---------- Marcar os lugares: só toque rápido vale, para girar a câmera não contar
 	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
@@ -1465,10 +1628,12 @@ do
 				if not menuEmCima(x, y) then
 					toques[input] = { x = x, y = y, em = os.clock() }
 				end
-			elseif camera and ajuste().ligada and ajuste().jeito == 3 then
+			elseif camera and ajuste().ligada and ajuste().jeito == 3 and os.clock() - miraDoJogo.simulouEm > 0.1 then
+				local menor = 30
 				for i, lugar in ipairs(ajuste().lugares) do
-					if math.abs(lugar.x * camera.ViewportSize.X - x) < 25 and math.abs(lugar.y * camera.ViewportSize.Y - y) < 25 then
-						vaga = i -- você escolheu essa com o dedo: continua a partir dela
+					local longe = math.sqrt((lugar.x * camera.ViewportSize.X - x) ^ 2 + (lugar.y * camera.ViewportSize.Y - y) ^ 2)
+					if longe < menor then
+						menor, vaga, envio = longe, i, nil -- você escolheu essa com o dedo: continua a partir dela
 					end
 				end
 			end
@@ -1519,7 +1684,7 @@ do
 		return "Jeito: " .. JEITOS[meu.jeito]
 	end, function(meu)
 		meu.jeito = meu.jeito % #JEITOS + 1
-		vaga, marcando = 1, nil
+		vaga, marcando, envio, vagaDe, falhas = 1, nil, nil, {}, {}
 		marcar.Text = "Marcar as armas na tela"
 		avisar(meu.jeito == 3 and "Toque em Marcar e mostre onde fica cada arma." or "Aperte o botão no controle para testar.")
 	end)
@@ -1540,6 +1705,7 @@ do
 		if #marcando > 0 then
 			ajuste().lugares = marcando
 			salvarEm = os.clock() + 1
+			envio, vagaDe, falhas = nil, {}, {}
 			vaga = #marcando -- a última que você tocou é a que está na mão
 			avisar(#marcando .. " armas marcadas. Teste com o controle.")
 		else
@@ -1559,9 +1725,13 @@ do
 	-- Guarda a ordem em que as armas chegam, antes de você trocar
 	local conferirEm = 0
 	table.insert(conexoes, RunService.PreSimulation:Connect(function()
-		if os.clock() >= conferirEm then
-			conferirEm = os.clock() + 0.5
-			if ajuste().ligada then
+		local agora = os.clock()
+		if agora >= conferirEm then
+			local pedindo = envio ~= nil and not envio.pronto
+			conferirEm = agora + (pedindo and 0.05 or 0.5)
+			if pedindo then
+				conferirEnvio(agora)
+			elseif ajuste().ligada then
 				conferirArmas()
 			end
 		end
@@ -1589,6 +1759,69 @@ do
 		andar.alvo = salva
 	end
 	cfg.velocidadeAndar = andar.alvo or 16 -- só posiciona o controle; o que vale é a lista por jogo
+
+	---------- Continuar andando depois de um clique ou tecla do script
+	-- O Roblox acha que você largou o controle e troca para o teclado, e o boneco para até você mexer o
+	-- analógico de novo. Enquanto isso, o script lê o analógico e anda por ele.
+	local NOME_ANDAR = "CirculoHUD_andar_" .. os.clock()
+	local andando, mexidas, paradoDesde = false, 0, nil
+	local controles, encerrado = nil, false -- controles: só existe enquanto precisa
+
+	local function analogico()
+		for _, controle in ipairs(UserInputService:GetConnectedGamepads()) do
+			for _, botao in ipairs(UserInputService:GetGamepadState(controle)) do
+				if botao.KeyCode == Enum.KeyCode.Thumbstick1 and botao.Position.Magnitude > 0.2 then
+					return botao.Position
+				end
+			end
+		end
+		return nil
+	end
+
+	local function pararDeAjudar()
+		if andando then
+			andando, paradoDesde = false, nil
+			controles:Disconnect()
+			RunService:UnbindFromRenderStep(NOME_ANDAR)
+		end
+	end
+
+	-- Chamar sempre que o script mandar um clique ou tecla. "tipo" = nome do UserInputType.
+	function andar.simulei(tipo)
+		local ultimo = UserInputService:GetLastInputType().Name
+		miraDoJogo.simulado, miraDoJogo.simulouEm = tipo, os.clock()
+		mexidas = 0
+		if andando or encerrado or not (ultimo:find("Gamepad", 1, true) or miraDoJogo.foiOScript(ultimo)) or not analogico() then
+			return -- sem controle na mão, ou parado
+		end
+		andando = true
+		controles = UserInputService.InputChanged:Connect(function(input)
+			if input.KeyCode == Enum.KeyCode.Thumbstick1
+				and UserInputService:GetLastInputType().Name:find("Gamepad", 1, true) then
+				mexidas = mexidas + 1
+			end
+		end)
+		-- logo depois do controle do Roblox, que roda em Input e mandaria parar
+		RunService:BindToRenderStep(NOME_ANDAR, Enum.RenderPriority.Input.Value + 1, function()
+			local corpo = jogador.Character
+			local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+			local agora, lado = os.clock(), analogico()
+			local usando = UserInputService:GetLastInputType().Name
+			paradoDesde = not lado and (paradoDesde or agora) or nil
+			if not humanoide or humanoide.Health <= 0 or humanoide.Sit
+				or not (usando:find("Gamepad", 1, true) or miraDoJogo.foiOScript(usando))
+				or (mexidas >= 3 and agora - miraDoJogo.simulouEm > 0.5) -- o controle do Roblox já voltou
+				or (paradoDesde and agora - paradoDesde > 0.3) then
+				pararDeAjudar()
+			elseif lado then
+				jogador:Move(Vector3.new(lado.X, 0, -lado.Y), true)
+			end
+		end)
+	end
+	table.insert(conexoes, { Disconnect = function()
+		encerrado = true
+		pararDeAjudar()
+	end })
 
 	-- Devolve a velocidade do jogo, se a atual ainda for a nossa
 	function andar.devolver()
@@ -7116,11 +7349,14 @@ do
 		if apertado then
 			local x, y = apertado.x, apertado.y
 			apertado = nil
+			andar.simulei("MouseButton1")
 			pcall(function()
 				entrada:SendMouseButtonEvent(x, y, 0, false, game, 0)
 			end)
 		end
 	end
+
+	tiro.soltar = soltarTiro
 
 	local atual, motivo, proximaBusca = nil, "", 0
 	local falhou = false
@@ -7130,6 +7366,7 @@ do
 		soltarTiro()
 		local x, y = miraDoJogo.ponto(camera)
 		tiro.clicouEm = agora
+		andar.simulei("MouseButton1")
 		falhou = not pcall(function()
 			for i = 1, cfg.atirarDuplo and TIROS or 1 do
 				if i > 1 then
