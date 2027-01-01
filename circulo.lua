@@ -1,5 +1,5 @@
--- CÍRCULO HUD v7.4
-local VERSAO = "7.4" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.5
+local VERSAO = "7.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -6431,7 +6431,7 @@ do
 	end)
 	entrada = certo and entrada or nil
 	local GRAU = math.pi / 180
-	local VELOCIDADE = 7 -- quanto do erro corrige por segundo
+	local VELOCIDADE = { controle = 10, mouse = 7, dedo = 7 } -- quanto do erro corrige por segundo
 	-- ganho = quanto o jogo gira para cada unidade mandada por segundo; é só um palpite, ele aprende o certo
 	local MODOS = {
 		controle = { ganhoX = -3, ganhoY = 2.5, maximo = 1 },
@@ -6463,7 +6463,7 @@ do
 		if type(antes) ~= "table" or antes.modo ~= modo or antes.versao ~= 2 or antes.semControle ~= semControle
 			or os.time() - (tonumber(antes.em) or 0) > 60 then
 			cfg.giros[jogo] = { modo = modo, ganhoX = dados.ganhoX, ganhoY = dados.ganhoY, semControle = semControle, em = os.time(), versao = 2,
-				andando = type(antes) == "table" and antes.andando or nil }
+				andando = type(antes) == "table" and antes.andando or nil, caminho = type(antes) == "table" and antes.caminho or nil }
 			salvarEm = os.clock() + 1
 		end
 	end
@@ -6471,6 +6471,7 @@ do
 	local enviados = {} -- últimos valores mandados no analógico, para não achar que foi você
 	local DEDO, DEDO_DE_ANDAR, CONTROLE_NOVO = 7341, 7342, 128
 	local idDoControle = nil -- o número do seu controle, quando descobre
+	local caminho = { qual = 1, cheio = 0, voltaEm = 0 } -- por onde o analógico falso vira a arma: ver conferirCaminho
 	-- O número do controle muda de celular para celular. Um aviso fraquinho, com um valor diferente para cada
 	-- número, diz qual é o certo sem girar nada.
 	local function avisoDe(id)
@@ -6544,6 +6545,7 @@ do
 
 	local MANDAR = {}
 	function MANDAR.controle(x, y)
+		giro.ultimoX, giro.ultimoY = x, y
 		table.insert(enviados, 1, { x = x, y = y })
 		enviados[7] = nil
 		entrada:HandleGamepadAxisInput(giro.id, Enum.KeyCode.Thumbstick2, x, y, 0)
@@ -6624,8 +6626,11 @@ do
 	table.insert(conexoes, { Disconnect = function()
 		largarPasso()
 		if miraDoJogo.controleNovo then
-			pcall(function()
-				entrada:HandleGamepadDisconnect(CONTROLE_NOVO)
+			miraDoJogo.soltarGiro()
+			task.delay(0.15, function() -- dá tempo de o zero chegar: senão o analógico dele ficaria virado
+				pcall(function()
+					entrada:HandleGamepadDisconnect(CONTROLE_NOVO)
+				end)
 			end)
 		end
 	end })
@@ -6642,6 +6647,7 @@ do
 		pcall(function()
 			if giro.modo == "controle" and giro.id then
 				MANDAR.controle(0, 0)
+				caminho.devolver = giro.id == CONTROLE_NOVO and idDoControle or nil
 			elseif giro.modo == "dedo" and giro.dedo then
 				miraDoJogo.continuarAndando()
 				entrada:SendTouchEvent(DEDO, 2, giro.dedo.x, giro.dedo.y)
@@ -6653,6 +6659,16 @@ do
 
 	-- A cada quadro: não veio outro alvo, então levanta o dedo
 	function miraDoJogo.vigiarGiro()
+		local numero = caminho.devolver
+		if numero then
+			-- o zero do controle a mais não pode valer por cima do seu analógico, se você estiver virando
+			caminho.devolver = nil
+			for _, botao in ipairs(giro and {} or UserInputService:GetGamepadState(Enum.UserInputType.Gamepad1)) do
+				if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > 0.1 then
+					pcall(entrada.HandleGamepadAxisInput, entrada, numero, botao.KeyCode, botao.Position.X * 0.997, botao.Position.Y * 0.997, 0)
+				end
+			end
+		end
 		if giro and giro.soltarEm and os.clock() > giro.soltarEm then
 			miraDoJogo.soltarGiro()
 		end
@@ -6678,6 +6694,10 @@ do
 		local linhas = { "CÍRCULO HUD v" .. VERSAO .. " - MIRA", "jogo " .. tostring(game.GameId) .. ", lugar " .. game.PlaceId,
 			"última entrada " .. UserInputService:GetLastInputType().Name .. ", controles " .. #UserInputService:GetConnectedGamepads()
 				.. ", dedos seus " .. quantosDedos() .. ", dedo já funcionou " .. tostring(miraDoJogo.dedoFunciona) }
+		local comoVira = miraDoJogo.comoVira and miraDoJogo.comoVira()
+		if comoVira then
+			table.insert(linhas, comoVira)
+		end
 		for modo, sabe in pairs(aprendido) do
 			table.insert(linhas, string.format("aprendido %s: %.5f, %.5f", modo, sabe.ganhoX, sabe.ganhoY))
 		end
@@ -6699,6 +6719,97 @@ do
 	end
 
 	-- O jeito de girar que combina com o que você está usando
+	-- Andando, o seu controle avisa o jogo a cada instante, e cada aviso traz junto o analógico direito parado: isso
+	-- apaga o que o script mandou, e a arma quase não vira. Caminhos, do mais simples ao último recurso:
+	-- 1 = o próprio controle, mandando de novo no começo do quadro; 2 = um controle a mais, que os avisos do seu
+	-- não apagam; 3 = trancos de mouse ou de toque (os JEITOS).
+	do
+		local sabe = cfg.giros[tostring(game.GameId)]
+		if type(sabe) == "table" and (sabe.caminho == 2 or sabe.caminho == 3) then
+			caminho.qual = sabe.caminho
+		end
+	end
+	local REFORCO = "CirculoHUD_reforco_" .. os.clock()
+	local reforcando = false
+	local function pararReforco()
+		if reforcando then
+			reforcando = false
+			RunService:UnbindFromRenderStep(REFORCO)
+		end
+	end
+	local function reforcar()
+		if not giro or giro.modo ~= "controle" or not giro.id then
+			pararReforco()
+		elseif math.abs(giro.ultimoX or 0) + math.abs(giro.ultimoY or 0) > 0 and not giro.soltarEm then
+			pcall(entrada.HandleGamepadAxisInput, entrada, giro.id, Enum.KeyCode.Thumbstick2, giro.ultimoX, giro.ultimoY, 0)
+		end
+	end
+	local function ligarReforco()
+		if not reforcando then
+			reforcando = true
+			RunService:BindToRenderStep(REFORCO, Enum.RenderPriority.First.Value, reforcar)
+		end
+	end
+	table.insert(conexoes, { Disconnect = pararReforco })
+
+	function miraDoJogo.comoVira()
+		return string.format("caminho %d, pressa %.2f%s", caminho.qual, miraDoJogo.pressa or 1, giro and giro.modo == "controle"
+			and string.format(", controle %s, mandando %.2f,%.2f, ganho %.2f,%.2f", tostring(giro.id), giro.x.valor, giro.y.valor, giro.x.ganho, giro.y.ganho) or "")
+	end
+
+	local function guardarCaminho()
+		local jogo = tostring(game.GameId)
+		local sabe = type(cfg.giros[jogo]) == "table" and cfg.giros[jogo] or { versao = 2, em = os.time() }
+		local novo = caminho.qual > 1 and caminho.qual or nil
+		if sabe.caminho ~= novo then
+			sabe.caminho, cfg.giros[jogo] = novo, sabe
+			salvarEm = os.clock() + 1
+		end
+	end
+
+	-- O número do controle que o script usa. O controle a mais só é ligado quando precisa.
+	local function numeroDoControle(sabido)
+		if caminho.qual ~= 2 or not idDoControle and not falhou.numero then
+			return sabido -- primeiro descobre o número do seu, para devolver o analógico a ele depois
+		end
+		if not miraDoJogo.controleNovo then
+			miraDoJogo.controleNovo = true
+			if not pcall(entrada.HandleGamepadConnect, entrada, CONTROLE_NOVO) then
+				caminho.qual = 3
+				return sabido
+			end
+		end
+		return CONTROLE_NOVO
+	end
+
+	-- A cada quadro no controle. O analógico está todo virado e a arma continua longe? Este caminho não dá conta.
+	local function conferirCaminho(fora, dt)
+		local andando = andar.analogico()
+		if fora < 2 then
+			caminho.cheio = 0
+			caminho.ganhoX, caminho.ganhoY = giro.x.ganho, giro.y.ganho
+			if andando and caminho.qual == 2 then
+				guardarCaminho()
+			end
+			return false
+		end
+		local forca = math.max(math.abs(giro.x.valor), math.abs(giro.y.valor))
+		if not andando or fora < 4 or forca < 0.85 and caminho.qual < 3 then
+			caminho.cheio = math.max(0, caminho.cheio - dt)
+			return false
+		end
+		caminho.cheio = caminho.cheio + dt
+		if caminho.cheio < (caminho.qual == 3 and 0.05 or 0.25) or os.clock() < caminho.voltaEm then
+			return false
+		end
+		caminho.cheio = 0
+		if caminho.qual < 3 then
+			caminho.qual = giro.id == CONTROLE_NOVO and 3 or caminho.qual + 1
+			miraDoJogo.anotar(string.format("andando, a arma não chega (%.0f graus): tenta o caminho %d", fora, caminho.qual))
+		end
+		return true
+	end
+
 	local function escolherModo()
 		local ultimo, agora = UserInputService:GetLastInputType().Name, os.clock()
 		local controles = UserInputService:GetConnectedGamepads()
@@ -6707,7 +6818,7 @@ do
 			ultimo = #controles > 0 and "Gamepad" or UserInputService.TouchEnabled and "Touch" or ultimo
 		end
 		if #controles > 0 and (ultimo:find("Gamepad", 1, true) or ultimo == "Touch") then
-			ordem = ultimo == "Touch" and { "dedo", "controle" }
+			ordem = (ultimo == "Touch" or caminho.qual == 3 and andar.analogico()) and { "dedo", "controle" }
 				or UserInputService.TouchEnabled and { "controle", "dedo", "mouse" } or { "controle", "mouse" }
 		elseif UserInputService.TouchEnabled and (ultimo == "Touch" or not UserInputService.MouseEnabled) then
 			ordem = { "dedo" } -- um mouse falso faria o jogo esconder os botões da tela
@@ -6862,6 +6973,9 @@ do
 		end
 		if funcionou then
 			jeito.acertos, jeito.nenhum = jeito.acertos + 1, nil
+			if jeito.acertos == 5 and caminho.qual == 3 then
+				guardarCaminho()
+			end
 			local jogo = tostring(game.GameId)
 			local sabe = cfg.giros[jogo]
 			if jeito.acertos == 5 and (type(sabe) ~= "table" or sabe.andando ~= JEITOS[jeito.qual]) then
@@ -6878,7 +6992,13 @@ do
 			end
 		end
 		jeito.nenhum = notas[melhor] < 0.2 or nil
-		if jeito.nenhum then
+		if jeito.nenhum and caminho.qual == 3 then
+			-- nem assim: volta para o controle, que pelo menos vira um pouco
+			caminho.qual, caminho.voltaEm, caminho.sair, jeito.nenhum = 1, os.clock() + 8, true, nil
+			jeito.notas = { 0.5, 0.72, 0.71 }
+			guardarCaminho()
+			return
+		elseif jeito.nenhum then
 			giro.pausa = os.clock() + 0.25 -- nenhum funciona andando: tenta mais devagar, para não atrapalhar os passos
 		end
 		if melhor ~= jeito.qual then
@@ -7145,8 +7265,11 @@ do
 		local ganhoX, ganhoY = sabe.ganhoX or padrao.ganhoX, sabe.ganhoY or padrao.ganhoY
 		-- pouco peso no palpite: as primeiras medidas já mandam
 		local peso = (padrao.maximo * 0.25) ^ 2 * 0.04
+		if modo == "controle" and caminho.ganhoX then
+			ganhoX, ganhoY = caminho.ganhoX, caminho.ganhoY -- de quando a arma estava acompanhando
+		end
 		giro = {
-			modo = modo, desde = os.clock(), id = sabe.id,
+			modo = modo, desde = os.clock(), id = modo == "controle" and numeroDoControle(sabe.id) or sabe.id,
 			maximo = padrao.maximo, padrao = padrao,
 			x = { ganho = ganhoX, cima = ganhoX * peso, baixo = peso, mandou = 0, mediu = 0, valor = 0 },
 			y = { ganho = ganhoY, cima = ganhoY * peso, baixo = peso, mandou = 0, mediu = 0, valor = 0 },
@@ -7171,14 +7294,37 @@ do
 		if math.abs(dados.mandou) > giro.maximo * 0.004 then
 			dados.cima = dados.cima * esquece + dados.mediu * dados.mandou * dt
 			dados.baixo = dados.baixo * esquece + dados.mandou * dados.mandou * dt
+			dados.giros = (dados.giros or 0) * esquece + dados.mediu * dados.mediu * dt
 			local ganho = dados.baixo > 0 and dados.cima / dados.baixo or dados.ganho
 			local sinal = ganho < 0 and -1 or 1
+			if (dados.pressa or 1) < 0.85 and dados.baixo > 0 then
+				-- indo e voltando com atraso, a conta de cima sai pequena demais e faz passar ainda mais do alvo
+				sinal = dados.sinal or sinal
+				ganho = math.max(math.abs(ganho), math.sqrt(dados.giros / dados.baixo))
+			else
+				dados.sinal = sinal
+			end
 			dados.ganho = sinal * math.max(minimo, math.min(maximoGanho, math.abs(ganho)))
+		end
+		-- Passou do alvo para um lado e para o outro? O jogo demora a responder: corrige mais devagar.
+		local agora = os.clock()
+		dados.pressa = math.min(1, (dados.pressa or miraDoJogo.pressa or 1) + 0.03 * dt)
+		if erro * (dados.ladoDoErro or 0) < 0 and math.abs(erro) > 0.1 * GRAU then
+			if dados.pico > 1.5 * GRAU and dados.picoAntes > 1.5 * GRAU and agora - dados.virouEm < 0.7 then
+				dados.pressa = math.max(0.45, dados.pressa * 0.75)
+				miraDoJogo.pressa = dados.pressa
+			end
+			dados.picoAntes, dados.pico, dados.virouEm = dados.pico, 0, agora
+		end
+		if math.abs(erro) > 0.1 * GRAU then
+			dados.ladoDoErro = erro
+			dados.pico = math.max(dados.pico or 0, math.abs(erro))
+			dados.picoAntes, dados.virouEm = dados.picoAntes or 0, dados.virouEm or agora
 		end
 		if math.abs(erro) < 0.15 * GRAU and math.abs(querendo) < 1 * GRAU then
 			dados.valor = 0
 		else
-			dados.valor = math.max(-giro.maximo, math.min(giro.maximo, (erro * VELOCIDADE + querendo) / dados.ganho))
+			dados.valor = math.max(-giro.maximo, math.min(giro.maximo, (erro * VELOCIDADE[giro.modo] * dados.pressa + querendo) / dados.ganho))
 		end
 		return dados.valor
 	end
@@ -7210,8 +7356,8 @@ do
 
 		if giro.modo == "controle" and not giro.id then
 			if giro.achou then
-				giro.id = giro.achou
 				idDoControle = giro.achou < CONTROLE_NOVO and giro.achou or nil
+				giro.id = idDoControle and numeroDoControle(idDoControle) or giro.achou
 				MANDAR.controle(0, 0)
 			elseif not giro.avisouEm then
 				giro.avisouEm = agora
@@ -7254,10 +7400,20 @@ do
 
 		giro.distancia = distancia
 		if giro.modo == "dedo" then
+			if caminho.qual == 3 and not caminho.arrumou then
+				-- no controle, o dedo encostado atrapalha andar: começa pelos trancos
+				caminho.arrumou = true
+				if not next(jeito.testou) and jeito.notas[1] < 0.8 then
+					jeito.qual, jeito.notas[1] = 2, 0.5
+				end
+			end
 			local mandou, erro = pcall(girarComDedo, camera, curto(querLado - lado), querCima - cima, girouX, girouY, dt, distancia, agora)
 			if not mandou then
 				warn("Círculo HUD: girar o jogo: " .. tostring(erro))
 				falhou.dedo = math.huge
+				miraDoJogo.soltarGiro()
+			elseif caminho.sair then
+				caminho.sair = nil
 				miraDoJogo.soltarGiro()
 			end
 			return fora
@@ -7276,14 +7432,21 @@ do
 				giro.andou = giro.andou + math.abs(girouX) + math.abs(girouY)
 			end
 		end
-		if giro.pediu > (giro.modo == "controle" and 0.8 or 0.25) and giro.andou < 0.5 * GRAU then
+		if giro.modo == "controle" and giro.pediu > 0.25 and giro.andou < 0.5 * GRAU and caminho.qual < 3 and andar.analogico() then
+			-- não virou nada, mas você está andando: pode ser só o seu controle apagando
+			caminho.qual, caminho.cheio = giro.id == CONTROLE_NOVO and 3 or caminho.qual + 1, 0
+			miraDoJogo.anotar("andando, o analógico não vira nada: tenta o caminho " .. caminho.qual)
+			miraDoJogo.soltarGiro()
+			return fora
+		elseif giro.pediu > (giro.modo == "controle" and 0.8 or 0.25) and giro.andou < 0.5 * GRAU then
 			falhou[giro.modo] = agora
 			desistiu[giro.modo] = (desistiu[giro.modo] or 0) + 1
 			miraDoJogo.soltarGiro()
 			return fora
 		elseif giro.andou >= 0.5 * GRAU then
 			giro.confirmado = true
-			aprender(giro.modo, { ganhoX = giro.x.ganho, ganhoY = giro.y.ganho, id = giro.id })
+			aprender(giro.modo, { ganhoX = giro.x.ganho, ganhoY = giro.y.ganho,
+				id = giro.id ~= CONTROLE_NOVO and giro.id or aprendido[giro.modo] and aprendido[giro.modo].id or nil })
 		end
 
 		local padrao = giro.padrao
@@ -7295,6 +7458,13 @@ do
 		if maior > 0 and maior < minimo then
 			x, y = x * minimo / maior, y * minimo / maior
 			giro.x.valor, giro.y.valor = x, y
+		end
+		if giro.modo == "controle" and giro.confirmado and conferirCaminho(fora, dt) then
+			miraDoJogo.soltarGiro() -- recomeça no próximo quadro, pelo outro caminho
+			return fora
+		end
+		if giro.modo == "controle" then
+			ligarReforco()
 		end
 		local mandou, erro = pcall(MANDAR[giro.modo], x, y, dt, camera)
 		if not mandou then
@@ -7329,7 +7499,8 @@ do
 	-- Texto para o status da trava
 	function miraDoJogo.textoDoGiro(fora)
 		if giro and fora then
-			local por = giro.modo == "controle" and "controle" or giro.modo == "dedo" and "toque" or "mouse"
+			local por = giro.modo == "controle" and (giro.id == CONTROLE_NOVO and "controle extra" or "controle")
+				or giro.modo == "dedo" and (giro.andava and JEITOS[jeito.qual] ~= "dedo" and "tranco" or "toque") or "mouse"
 			if giro.modo == "dedo" and giro.andava and jeito.nenhum then
 				return " (neste jogo a arma só vira com você parado)"
 			elseif giro.semEfeito >= 3 then
