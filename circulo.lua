@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.6
-local VERSAO = "5.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.7
+local VERSAO = "5.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -1778,6 +1778,22 @@ do
 	end))
 end
 
+---------- Minerar sozinho: a parte que anda e cava fica na seção MINERAR SOZINHO
+do
+	adicionarSecao(abaExtra, "MINERAR SOZINHO", true)
+	local botao = adicionarBotao(abaExtra, "", function()
+		tiro.minerar()
+		redesenhar()
+	end)
+	table.insert(atualizadores, function()
+		botao.Text = "Minerar: " .. (tiro.minerando and tiro.minerando() and "ON" or "OFF")
+	end)
+	tiro.statusMina = texto(novaLinha(abaExtra, 62), "Pegue a picareta, ligue, minimize o menu e ponha no círculo a pedra que quebra.", {
+		TextColor3 = COR_TEXTO_FRACO,
+		TextSize = 12,
+	})
+end
+
 fps = { quadros = 0, total = 0, desde = os.clock() }
 adicionarSecao(abaExtra, "DESEMPENHO", true)
 adicionarOpcao(abaExtra, "Modo leve: sem skin, contorno e física", "modoLeve", 40)
@@ -1825,6 +1841,8 @@ do
 			RunService:UnbindFromRenderStep(NOME_ANDAR)
 		end
 	end
+
+	andar.analogico = analogico
 
 	-- Chamar sempre que o script mandar um clique ou tecla. "tipo" = nome do UserInputType.
 	function andar.simulei(tipo)
@@ -6853,6 +6871,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	pessoa.atualizarMira(camera, dt)
 	alvos.conferirVida()
 	conduzirCamera(camera, dt)
+	tiro.mirarMina(camera, dt)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	pessoa.virarCorpo()
 	pessoa.mostrarCorpo(camera)
@@ -8246,6 +8265,516 @@ do
 	end))
 end
 
+---------------------------------------------------------------- MINERAR SOZINHO
+
+-- Cava e anda sozinho em parede que o jogo deixa quebrar. A pedra certa é a que estava no círculo quando
+-- você ligou: só cava igual a ela. Abre um túnel do tamanho do seu corpo; rocha que não quebra faz ele virar.
+do
+	local GuiService = game:GetService("GuiService")
+	local ALCANCE = 5.5 -- studs: até onde a picareta chega
+	local BUSCA = 45 -- até onde procura mais pedra
+	local LONGE = 130 -- não se afasta mais que isto de onde você ligou
+	local ALTURAS = { 2.6, 4.3, 1 } -- do chão: peito, cabeça e canela
+	local GIROS = { 0, 18, -18 } -- graus: a largura do corpo
+	local BATER, SOLTO = 0.25, 0.1 -- segundos com o clique apertado e solto
+	local NOME_ANDAR = "CirculoHUD_mina_" .. os.clock()
+
+	local raio = RaycastParams.new()
+	raio.FilterType = Enum.RaycastFilterType.Exclude
+	raio.IgnoreWater = true
+	local certo, entrada = pcall(function()
+		return game:GetService("VirtualInputManager")
+	end)
+	entrada = certo and entrada or nil
+
+	local mina = nil -- ligado: { pedra, inicio, rumo, alvo, mira, andar, ... }
+	local apertado, soltarEm, baterEm = nil, 0, 0
+	local dedos = {} -- toques no analógico da tela
+
+	local function dizer(frase)
+		if gui.Parent and tiro.statusMina.Text ~= frase then
+			tiro.statusMina.Text = frase
+		end
+	end
+
+	local function soltarPicareta()
+		if apertado then
+			local x, y = apertado.x, apertado.y
+			apertado = nil
+			andar.simulei("MouseButton1")
+			pcall(function()
+				entrada:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			end)
+		end
+	end
+
+	local tarefa = nil -- só existe enquanto minera
+	local function desligar()
+		soltarPicareta()
+		if mina then
+			mina = nil
+			tarefa:Disconnect()
+			RunService:UnbindFromRenderStep(NOME_ANDAR)
+		end
+	end
+
+	local function parar(frase)
+		desligar()
+		dizer(frase)
+		redesenhar()
+	end
+
+	local function amostra(achado)
+		local item = achado.Instance
+		if item:IsA("Terrain") then
+			return { terreno = true, material = achado.Material }
+		end
+		return { material = item.Material, variante = item.MaterialVariant, cor = item.Color, nome = item.Name, pai = item.Parent }
+	end
+
+	local function ehPedra(achado)
+		local pedra, item = mina.pedra, achado.Instance
+		if pedra.terreno then
+			return item:IsA("Terrain") and achado.Material == pedra.material
+		elseif item:IsA("Terrain") or item.Material ~= pedra.material or item.MaterialVariant ~= pedra.variante then
+			return false
+		end
+		local a, b = item.Color, pedra.cor
+		local mesmaCor = math.abs(a.R - b.R) + math.abs(a.G - b.G) + math.abs(a.B - b.B) < 0.15
+		return mesmaCor and (item.Name == pedra.nome or item.Parent == pedra.pai)
+	end
+
+	-- Passa por dentro do que não segura o corpo (efeitos, poeira)
+	local function lancar(origem, direcao, qualquer)
+		local de, resto = origem, direcao
+		for _ = 1, 4 do
+			local achado = workspace:Raycast(de, resto, raio)
+			if not achado then
+				return nil
+			end
+			local item = achado.Instance
+			if qualquer or item:IsA("Terrain") or item.CanCollide or ehPedra(achado) then
+				return achado, (achado.Position - origem).Magnitude
+			end
+			de = achado.Position + direcao.Unit * 0.05
+			resto = origem + direcao - de
+			if resto.Magnitude < 0.1 or resto:Dot(direcao) <= 0 then
+				return nil
+			end
+		end
+		return nil
+	end
+
+	local function girado(rumo, graus)
+		return CFrame.Angles(0, math.rad(graus), 0) * rumo
+	end
+
+	local function evitado(ponto, agora)
+		for i = #mina.evitar, 1, -1 do
+			local lugar = mina.evitar[i]
+			if agora > lugar.ate then
+				table.remove(mina.evitar, i)
+			elseif (lugar.onde - ponto).Magnitude < lugar.tamanho then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function evitar(ponto, agora, tamanho, tempo)
+		table.insert(mina.evitar, { onde = ponto, tamanho = tamanho or 3, ate = agora + (tempo or 40) })
+		mina.rumo, mina.raioAtual, mina.marca = nil, nil, nil
+	end
+
+	-- Tem chão para pisar nessa direção?
+	local function temChao(posicao, pes, direcao)
+		-- também um pouco para os lados: encostado na parede, o corpo escorrega
+		for _, passo in ipairs({ { 1.3, 0 }, { 2.6, 0 }, { 2, 45 }, { 2, -45 } }) do
+			local onde = posicao + girado(direcao, passo[2]) * passo[1]
+			if not lancar(Vector3.new(onde.X, pes + 2.6, onde.Z), Vector3.new(0, -10, 0)) then
+				return false
+			end
+		end
+		return true
+	end
+
+	-- A pedra mais perto em volta. Virar custa, para ele seguir reto enquanto der.
+	local function escolherRumo(posicao, pes, agora)
+		local melhor, menor, meta = nil, math.huge, nil
+		local antes = mina.ultimoRumo or mina.rumoInicial
+		for _, subida in ipairs({ 0, 25, -20 }) do
+			for i = 0, 23 do
+				local direcao = girado(antes, i * 15)
+				for _, altura in ipairs({ 2.6, 4.3 }) do
+					local inclinada = (direcao + Vector3.new(0, math.tan(math.rad(subida)), 0)).Unit
+					local achado, distancia = lancar(Vector3.new(posicao.X, pes + altura, posicao.Z), inclinada * BUSCA)
+					if achado and ehPedra(achado) and (achado.Position - mina.inicio).Magnitude < LONGE
+						and not evitado(achado.Position, agora) then
+						local nota = distancia + math.min(i, 24 - i) * 15 / 30
+						if nota < menor and (distancia <= ALCANCE or temChao(posicao, pes, direcao)) then
+							melhor, menor, meta = direcao, nota, achado.Position
+						end
+					end
+				end
+			end
+			if melhor then
+				break
+			end
+		end
+		return melhor, meta
+	end
+
+	-- Nove raios para a frente. Devolve a pedra para cavar e o que impede de andar.
+	local function olharFrente(posicao, pes, rumo, agora)
+		local pontos, soma, parede, degrau = {}, 0, false, false
+		for a, altura in ipairs(ALTURAS) do
+			for g, giro in ipairs(GIROS) do
+				local direcao = girado(rumo, giro)
+				local achado, distancia = lancar(Vector3.new(posicao.X, pes + altura, posicao.Z), direcao * 8)
+				local qual = (a - 1) * 3 + g
+				soma = soma + (distancia or 8)
+				if achado and ehPedra(achado) and not evitado(achado.Position, agora) then
+					-- termina um ponto antes de ir para outro
+					local nota = qual == mina.raioAtual and distancia <= ALCANCE and -1 or distancia + (giro == 0 and 0 or 0.3)
+					table.insert(pontos, { onde = achado.Position + direcao * 0.4, distancia = distancia, qual = qual, nota = nota })
+				elseif achado and giro == 0 and distancia < 2.4 then
+					parede, degrau = parede or a ~= 3, degrau or a == 3
+				end
+			end
+		end
+		table.sort(pontos, function(a, b)
+			return a.nota < b.nota
+		end)
+		local olho = posicao + Vector3.new(0, 1.5, 0)
+		-- nada na altura do corpo: quebra a pedra do teto
+		if not pontos[1] or pontos[1].distancia > ALCANCE then
+			for i, subida in ipairs({ 35, 60, 85 }) do
+				local linha = (rumo * math.cos(math.rad(subida)) + Vector3.new(0, math.sin(math.rad(subida)), 0)).Unit
+				local achado, distancia = lancar(olho, linha * (ALCANCE + 0.5))
+				soma = soma + (distancia or ALCANCE + 0.5)
+				if achado and ehPedra(achado) and not evitado(achado.Position, agora) then
+					table.insert(pontos, 1, { onde = achado.Position + linha * 0.2, distancia = math.min(distancia, ALCANCE), qual = 9 + i, teto = true })
+					break
+				end
+			end
+		end
+		-- a batida sai da cabeça: confere se dali ela acerta mesmo a pedra, e não uma quina ou o vazio
+		local reserva = nil
+		for _, ponto in ipairs(pontos) do
+			local linha = ponto.onde - olho
+			local achado = lancar(olho, linha.Unit * (linha.Magnitude + 1))
+			if achado and ehPedra(achado) and not evitado(achado.Position, agora) then
+				-- pela quina, a batida pode cair em uma pedra mais longe do que o raio do corpo viu
+				local real = (achado.Position - olho) * Vector3.new(1, ponto.teto and 1 or 0, 1)
+				ponto.distancia = math.max(ponto.distancia, ponto.teto and math.min(real.Magnitude, ALCANCE) or real.Magnitude)
+				ponto.onde = achado.Position + linha.Unit * 0.2
+				-- firme = tem pedra em volta do ponto, então uma tremida na mira não erra
+				local firmes, lado = 0, linha.Unit:Cross(Vector3.new(0, 1, 0))
+				lado = lado.Magnitude > 0.1 and lado.Unit or Vector3.new(1, 0, 0)
+				local cima = lado:Cross(linha.Unit)
+				for _, desvio in ipairs({ lado * 0.35, lado * -0.35, cima * 0.35, cima * -0.35 }) do
+					local perto = lancar(olho, (ponto.onde + desvio - olho).Unit * (real.Magnitude + 2))
+					firmes = firmes + (perto and ehPedra(perto) and 1 or 0)
+				end
+				if firmes == 4 and ponto.distancia <= ALCANCE then
+					return ponto, soma, parede, degrau and not parede
+				end
+				reserva = reserva or ponto
+			end
+		end
+		if reserva then
+			return reserva, soma, parede, degrau and not parede
+		end
+		return nil, soma, parede, degrau and not parede
+	end
+
+	-- O jogo avisou que não cabe mais nada?
+	local function inventarioCheio()
+		for _, item in ipairs(playerGui:GetDescendants()) do
+			if item:IsA("TextLabel") and item.Visible and #item.Text > 3 and #item.Text < 90 and not item:IsDescendantOf(gui) then
+				local frase = item.Text:lower()
+				local cheio = frase:find("full", 1, true) or frase:find("no space", 1, true) or frase:find("no room", 1, true)
+					or frase:find("not enough space", 1, true) or frase:find("cheio", 1, true) or frase:find("cheia", 1, true)
+				local lugar = cheio and (frase:find("invent", 1, true) or frase:find("bag", 1, true) or frase:find("backpack", 1, true)
+					or frase:find("space", 1, true) or frase:find("room", 1, true) or frase:find("storage", 1, true)
+					or frase:find("satchel", 1, true) or frase:find("mochila", 1, true))
+				local atual = frase:find("invent", 1, true) and frase:match("(%d+)%s*/%s*%d+")
+				local maximo = atual and frase:match("%d+%s*/%s*(%d+)")
+				if lugar or (atual and tonumber(maximo) > 0 and tonumber(atual) >= tonumber(maximo)) then
+					local acima = item.Parent
+					while acima and acima ~= playerGui and not (acima:IsA("GuiObject") and not acima.Visible)
+						and not (acima:IsA("ScreenGui") and not acima.Enabled) do
+						acima = acima.Parent
+					end
+					if acima == playerGui then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	-- Você mexeu? O controle é seu até 1,5 segundo depois.
+	local function voceMexe(agora)
+		if andar.analogico() or next(dedos) or agora - ultimoManual < 0.3 then
+			return true
+		end
+		for _, tecla in ipairs({ "W", "A", "S", "D", "Up", "Down" }) do
+			if UserInputService:IsKeyDown(Enum.KeyCode[tecla]) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function pensar(agora, camera, corpo, humanoide, raiz)
+		mina.andar, mina.mira, mina.cavar = nil, nil, false
+		raio.FilterDescendantsInstances = { corpo, camera }
+
+		-- aprende qual é a pedra
+		if not mina.pedra then
+			if tiro.menuNoMeio(camera) then
+				mina.vendoDesde = nil
+				return "Minimize o menu e ponha no círculo a pedra que quebra."
+			end
+			local achado, distancia = lancar(camera.CFrame.Position, camera.CFrame.Rotation * miraDoJogo.direcao(camera).Unit * 60, true)
+			if not achado or distancia > 35 or achado.Instance:FindFirstAncestorOfClass("Model") and achado.Instance
+				:FindFirstAncestorOfClass("Model"):FindFirstChildOfClass("Humanoid") then
+				mina.vendoDesde = nil
+				return "Ponha no círculo a pedra que quebra. Chegue mais perto dela."
+			end
+			mina.vendoDesde = mina.vendoDesde or agora
+			if agora - mina.vendoDesde < 1 then
+				return "Segure o círculo nessa pedra..."
+			end
+			mina.pedra = amostra(achado)
+			local olhar = camera.CFrame.LookVector * Vector3.new(1, 0, 1)
+			mina.rumoInicial = olhar.Magnitude > 0.1 and olhar.Unit or Vector3.new(0, 0, -1)
+			mina.rumo, mina.rumoEm, mina.inicio = mina.rumoInicial, agora, raiz.Position
+		end
+
+		if agora >= mina.cheioEm then
+			mina.cheioEm = agora + 1.5
+			if inventarioCheio() then
+				return nil, "Parei: o inventário está cheio. Venda e ligue de novo."
+			end
+		end
+
+		local posicao = raiz.Position
+		local chao = lancar(posicao, Vector3.new(0, -7, 0))
+		local pes = chao and chao.Position.Y or posicao.Y - 3
+		if not mina.rumo then
+			if agora < (mina.procurarEm or 0) then
+				return mina.acabou and "Não achei mais pedra por perto. Esperando a mina voltar." or "Procurando mais pedra..."
+			end
+			mina.procurarEm = agora + 0.5
+			local meta
+			mina.rumo, meta = escolherRumo(posicao, pes, agora)
+			mina.acabou = mina.rumo == nil
+			if not mina.rumo then
+				if (mina.falhas or 0) >= 3 then
+					return nil, "Parei: esta pedra não está quebrando. Confira a picareta e a pedra."
+				end
+				mina.procurarEm = agora + 2
+				return "Não achei mais pedra por perto. Esperando a mina voltar."
+			end
+			mina.rumoEm, mina.meta = agora, meta
+		end
+		mina.ultimoRumo = mina.rumo
+
+		local perto, soma, parede, degrau = olharFrente(posicao, pes, mina.rumo, agora)
+		-- parado no mesmo lugar e a pedra não diminui: aqui não quebra, ou está preso
+		local marca = mina.marca
+		if not marca or (posicao - marca.onde).Magnitude > 1 or soma - marca.soma > 0.5 then
+			mina.marca = { onde = posicao, soma = soma, em = agora }
+		elseif agora - marca.em > (perto and 8 or 5) then
+			evitar(perto and perto.onde or mina.meta or posicao + mina.rumo * 3, agora)
+			humanoide.Jump = true
+			mina.falhas = (mina.falhas or 0) + 1 -- volta a zero quando alguma pedra quebra
+			if mina.falhas >= 6 then
+				return nil, "Parei: esta pedra não está quebrando. Confira a picareta e a pedra."
+			end
+			return "Aqui não quebra. Procurando outro lugar..."
+		elseif agora - marca.em > 1.5 and not perto then
+			humanoide.Jump = true -- preso em alguma coisa baixa
+		end
+
+		if perto and perto.distancia <= ALCANCE then
+			-- o mesmo raio, do mesmo lugar, foi mais fundo: está quebrando
+			local antes = mina.cavado
+			if antes and antes.qual == perto.qual and (antes.posicao - posicao).Magnitude < 0.3 and antes.rumo == mina.rumo then
+				if perto.distancia - antes.distancia > 0.5 then
+					mina.falhas, mina.cavado = 0, nil
+				end
+			else
+				mina.cavado = { qual = perto.qual, distancia = perto.distancia, posicao = posicao, rumo = mina.rumo }
+			end
+			mina.raioAtual, mina.mira, mina.cavar = perto.qual, perto.onde, true
+			-- vai entrando enquanto cava
+			mina.andar = perto.distancia > 1.8 and not perto.teto and not parede and temChao(posicao, pes, mina.rumo) and mina.rumo or nil
+			return "Minerando."
+		end
+		mina.raioAtual = nil
+		if parede then
+			-- rocha que não quebra no caminho: esquece esse ponto por um tempo, para não escolher ele de novo
+			evitar(mina.meta or posicao + mina.rumo * 3, agora, 1.5, 15)
+			mina.procurarEm = 0
+			return "Procurando mais pedra..."
+		end
+		if not temChao(posicao, pes, mina.rumo) then
+			evitar(mina.meta or posicao + mina.rumo * 3, agora)
+			return "Tem um buraco na frente. Virando..."
+		end
+		local falta = mina.meta and ((mina.meta - posicao) * Vector3.new(1, 0, 1)).Magnitude
+		if not perto and falta and (falta < 1.5 or agora - mina.rumoEm > 10 or (posicao - mina.inicio).Magnitude > LONGE) then
+			evitar(mina.meta, agora, 2.5, 30) -- chegou, e daqui não dá para bater nela; ou não consegue chegar
+			return "Procurando mais pedra..."
+		elseif not perto and not falta and agora - mina.rumoEm > 1 then
+			mina.rumo = nil
+			return "Procurando mais pedra..."
+		end
+		if degrau then
+			humanoide.Jump = true
+		end
+		if not perto and falta then
+			mina.rumo = ((mina.meta - posicao) * Vector3.new(1, 0, 1)).Unit -- escorregou em algo: corrige a direção
+			mina.ultimoRumo = mina.rumo
+			if not temChao(posicao, pes, mina.rumo) then
+				evitar(mina.meta, agora)
+				return "Tem um buraco na frente. Virando..."
+			end
+		end
+		mina.andar = mina.rumo
+		mina.mira = perto and perto.onde or posicao + Vector3.new(0, 1, 0) + mina.rumo * 10
+		return "Indo até a pedra."
+	end
+
+	local function aCadaQuadro()
+		local agora = os.clock()
+		if apertado and (agora >= soltarEm or not mina or not mina.cavar or mina.pausa) then
+			soltarPicareta()
+			baterEm = agora + SOLTO
+		end
+		if not mina then
+			return
+		end
+		local camera, corpo = workspace.CurrentCamera, jogador.Character
+		local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+		local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
+		if not camera or not humanoide or not raiz or humanoide.Health <= 0 then
+			parar("Parei: você morreu. Ligue de novo na mina.")
+			return
+		end
+		local ferramenta = corpo:FindFirstChildOfClass("Tool")
+		if mina.pedra and mina.ferramenta == nil then
+			mina.ferramenta = ferramenta and ferramenta.Name or false
+		end
+
+		local pausa = nil
+		if mina.pedra and voceMexe(agora) then
+			mina.pausaAte = agora + 1.5
+			mina.rumo, mina.marca = nil, nil
+		end
+		if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then
+			pausa = "Em pausa: menu aberto."
+		elseif seguindo then
+			pausa = "Em pausa: a trava está em alguém."
+		elseif humanoide.Sit then
+			pausa = "Em pausa: você está sentado."
+		elseif agora < mina.pausaAte then
+			pausa = "Em pausa: você está no controle. Solte e ele continua."
+		elseif mina.pedra and tiro.menuNoMeio(camera) then
+			pausa = "Em pausa: tire o menu do meio da tela."
+		elseif mina.ferramenta and not (ferramenta and ferramenta.Name == mina.ferramenta) then
+			pausa = "Em pausa: pegue a picareta (" .. mina.ferramenta .. ")."
+		end
+		mina.pausa = pausa
+		if pausa then
+			if mina.marca then
+				mina.marca.em = agora
+			end
+			dizer(pausa)
+			return
+		end
+
+		if agora >= mina.pensarEm then
+			mina.pensarEm = agora + 0.1
+			local frase, fim = pensar(agora, camera, corpo, humanoide, raiz)
+			if fim then
+				parar(fim)
+				return
+			end
+			dizer(frase)
+		end
+		if mina.cavar and not apertado and agora >= baterEm and (mina.erro or 0) > 0.99 then
+			local x, y = miraDoJogo.ponto(camera)
+			andar.simulei("MouseButton1")
+			if pcall(function()
+				entrada:SendMouseButtonEvent(x, y, 0, true, game, 0)
+			end) then
+				apertado, soltarEm = { x = x, y = y }, agora + BATER
+			else
+				parar("O executor não deixa o script clicar. Não dá para minerar.")
+			end
+		end
+	end
+
+	function tiro.minerando()
+		return mina ~= nil
+	end
+
+	function tiro.minerar()
+		if mina then
+			parar("Parei de minerar.")
+			return
+		elseif not entrada then
+			dizer("O executor não deixa o script clicar. Não dá para minerar.")
+			return
+		end
+		mina = { evitar = {}, cheioEm = 0, pensarEm = 0, pausaAte = 0 }
+		tarefa = RunService.PreSimulation:Connect(aCadaQuadro)
+		-- logo depois do controle do Roblox, que mandaria o boneco parar
+		RunService:BindToRenderStep(NOME_ANDAR, Enum.RenderPriority.Input.Value + 1, function()
+			if mina and mina.andar and not mina.pausa then
+				jogador:Move(mina.andar, false)
+			end
+		end)
+	end
+
+	-- A cada quadro: vira a câmera aos poucos para o ponto que vai cavar
+	function tiro.mirarMina(camera, dt)
+		local ponto = mina and not mina.pausa and mina.mira
+		local raiz = ponto and jogador.Character and jogador.Character:FindFirstChild("HumanoidRootPart")
+		if not raiz then
+			return
+		end
+		-- mira a partir da cabeça: em 3ª pessoa a câmera fica atrás dela, na mesma linha
+		local olho = camera.Focus.Position
+		if (olho - raiz.Position).Magnitude > 4 then
+			olho = raiz.Position + Vector3.new(0, 1.5, 0)
+		end
+		if (ponto - olho).Magnitude < 0.3 then
+			return
+		end
+		local desvio = CFrame.lookAt(Vector3.zero, miraDoJogo.direcao(camera)) -- a mira do jogo pode não ficar no meio
+		local destino = CFrame.lookAt(Vector3.zero, ponto - olho) * desvio:Inverse()
+		local giro = camera.CFrame.Rotation:Lerp(destino, 1 - math.exp(-12 * dt))
+		camera.CFrame = CFrame.new(camera.CFrame.Position) * giro
+		mina.erro = giro.LookVector:Dot(destino.LookVector)
+	end
+
+	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch and noAnalogico(input.Position) then
+			dedos[input] = true
+		end
+	end))
+	table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
+		dedos[input] = nil
+	end))
+	table.insert(conexoes, { Disconnect = desligar })
+end
+
 ---------------------------------------------------------------- ATIRAR SOZINHO
 
 -- Clica no meio da tela quando um player ou NPC vivo entra no círculo (ou fica na mira), sem parede
@@ -8586,7 +9115,7 @@ do
 		end
 	end
 
-	tiro.soltar = soltarTiro
+	tiro.soltar, tiro.menuNoMeio = soltarTiro, menuNoMeio
 
 	local atual, motivo, proximaBusca = nil, "", 0
 	local falhou = false
