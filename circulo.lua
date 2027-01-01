@@ -1,5 +1,5 @@
--- CÍRCULO HUD v8.0
-local VERSAO = "8.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v8.1
+local VERSAO = "8.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -38,9 +38,9 @@ local PADRAO = {
 	setaDistancia = 20,         -- em studs
 	fullBright = false,         -- aba Início: clareia o jogo todo
 	fullBrightForca = 70,       -- em %
-	girosTela = {},             -- aba Extra: [jogo] = true: 360 ligado, só nele
-	telasViradas = {},          -- aba Extra: [jogo] = true: imagem de cabeça para baixo, só nele
-	giroTelaTecla = "",         -- aba Extra: botão do controle que dá o 360 ("" = nenhum)
+	girosTela = {},             -- aba Extra: [jogo] = true (360) ou 180: botão de girar, só nele
+	telasViradas = {},          -- aba Extra: [jogo] = "LandscapeLeft" ou "LandscapeRight": tela inteira virada, só nele
+	giroTelaTecla = "",         -- aba Extra: botão do controle que gira ("" = nenhum)
 	giroTelaTempo = 0.5,        -- quanto dura a volta, em segundos
 	giroTelaX = 84, giroTelaY = 34, -- lugar do botão, em % da tela
 	pularSentado = false,       -- aba Extra
@@ -2422,102 +2422,111 @@ do
 	adicionarOpcao(abaExtra, "Ao mirar, aproximar e virar o corpo", "ombroMira", 40)
 end
 
--- 360: olha uma volta inteira e termina olhando para o mesmo lugar. Tela virada: a imagem fica de cabeça para baixo
--- o tempo todo. Cada jogo tem o seu liga e desliga.
+-- Girar: olha uma volta inteira (360) ou vira para o outro lado (180). Tela virada: tudo de cabeça para baixo, com os
+-- HUDs e o toque, pela orientação da tela do próprio Roblox. Cada jogo tem o seu liga e desliga.
 giroTela = { girando = nil }
 adicionarSecao(abaExtra, "360 E TELA VIRADA")
 do
 	local jogo = tostring(game.GameId)
 	function giroTela.ligado()
-		return cfg.girosTela[jogo] == true
+		return cfg.girosTela[jogo] ~= nil
 	end
-	local fechou = false
-	function giroTela.virada()
-		return not fechou and cfg.telasViradas[jogo] == true
+	function giroTela.graus()
+		return cfg.girosTela[jogo] == 180 and 180 or 360
+	end
+
+	-- O 180 está usando o analógico ou o toque do script para virar o jogo
+	function giroTela.virandoOJogo()
+		return giroTela.girando ~= nil and giroTela.girando.quer ~= nil
 	end
 
 	---------- Tela virada
-	local function reta(camera)
-		local quadro = camera.CFrame
-		return CFrame.lookAt(quadro.Position, quadro.Position + quadro.LookVector)
-	end
-	local pronta, escrevendo, sinal, daCamera = false, false, nil, nil -- pronta = o script já acabou este quadro
-	function giroTela.inclinar(camera)
-		if giroTela.virada() and not escrevendo then
-			escrevendo = true
-			camera.CFrame = reta(camera) * CFrame.Angles(0, 0, math.pi)
-			escrevendo = false
-			pronta = true
-			if daCamera ~= camera then
-				-- jogo que ainda mexe na câmera depois do script, no mesmo quadro
-				if sinal then
-					sinal:Disconnect()
-				end
-				daCamera = camera
-				sinal = camera:GetPropertyChangedSignal("CFrame"):Connect(function()
-					if pronta and camera.CFrame.UpVector.Y > 0 then
-						giroTela.inclinar(camera)
-					end
-				end)
-			end
-		end
-	end
-	local function largarCamera()
-		if sinal then
-			sinal:Disconnect()
-			sinal, daCamera = nil, nil
-		end
-	end
-	-- Antes de o jogo mexer na câmera, ela volta a ficar reta: senão os controles dele também se confundem
-	local DESVIRAR = "CirculoHUD_desvirar_" .. os.clock()
-	local desvirando = false
-	local function desvirar()
-		pronta = false
-		local camera = workspace.CurrentCamera
-		if camera and camera.CFrame.UpVector.Y < 0 then
-			camera.CFrame = reta(camera)
-		end
+	local OPOSTA = { LandscapeLeft = "LandscapeRight", LandscapeRight = "LandscapeLeft" }
+	-- Como o jogo queria a tela antes de virar. Fica fora do script, para a versão nova saber depois de atualizar.
+	local ambiente = type(getgenv) == "function" and getgenv() or _G
+	local eu, mudando, teimou, fechou = {}, false, 0, false
+	local function orientar(valor)
+		mudando = true
+		local certo = pcall(function()
+			playerGui.ScreenOrientation = valor
+		end)
+		mudando = false
+		return certo
 	end
 	local function conferirVirada()
-		if giroTela.virada() == desvirando then
+		if fechou then
 			return
 		end
-		desvirando = giroTela.virada()
-		if desvirando then
-			RunService:BindToRenderStep(DESVIRAR, Enum.RenderPriority.First.Value, desvirar)
-		else
-			RunService:UnbindFromRenderStep(DESVIRAR)
-			largarCamera()
-			desvirar()
+		local quer, antes = cfg.telasViradas[jogo], ambiente.CirculoHUD_orientacao
+		if quer ~= nil and not OPOSTA[quer] then
+			quer = OPOSTA[playerGui.CurrentScreenOrientation.Name] or "LandscapeRight" -- o contrário de como está agora
+			cfg.telasViradas[jogo] = quer
+			salvarEm = os.clock() + 1
+		end
+		if quer then
+			if not antes or antes.tela ~= playerGui then
+				antes = { valor = playerGui.ScreenOrientation, tela = playerGui }
+				ambiente.CirculoHUD_orientacao = antes
+			end
+			antes.dono = eu
+			if playerGui.ScreenOrientation.Name ~= quer then
+				orientar(Enum.ScreenOrientation[quer])
+			end
+		elseif antes then
+			ambiente.CirculoHUD_orientacao = nil
+			orientar(antes.valor)
 		end
 	end
+	-- o jogo mudou a orientação dele: guarda a nova e vira de novo, sem brigar para sempre
+	table.insert(conexoes, playerGui:GetPropertyChangedSignal("ScreenOrientation"):Connect(function()
+		local antes = ambiente.CirculoHUD_orientacao
+		if not mudando and antes and antes.dono == eu and cfg.telasViradas[jogo] and teimou < 8 then
+			teimou = teimou + 1
+			antes.valor = playerGui.ScreenOrientation
+			task.delay(0.3, conferirVirada)
+		end
+	end))
 	table.insert(conexoes, { Disconnect = function()
 		fechou = true
-		if desvirando then
-			desvirando = false
-			RunService:UnbindFromRenderStep(DESVIRAR)
-			largarCamera()
-			desvirar()
-		end
+		-- se for atualização, a versão nova assume antes disso e a tela não pisca
+		task.delay(1.5, function()
+			local antes = ambiente.CirculoHUD_orientacao
+			if antes and antes.dono == eu then
+				ambiente.CirculoHUD_orientacao = nil
+				orientar(antes.valor)
+			end
+		end)
 	end })
-	local virar = adicionarBotao(abaExtra, "", function()
-		cfg.telasViradas[jogo] = not giroTela.virada() or nil
-		redesenhar()
-		aplicar()
-	end)
-	table.insert(atualizadores, function()
-		virar.Text = "Tela de cabeça para baixo aqui: " .. (giroTela.virada() and "ON" or "OFF")
-		conferirVirada()
-	end)
 
-	---------- 360
-	local ligar = adicionarBotao(abaExtra, "", function()
-		cfg.girosTela[jogo] = not giroTela.ligado() or nil
+	local virar = adicionarBotao(abaExtra, "", function()
+		cfg.telasViradas[jogo] = cfg.telasViradas[jogo] == nil and "virar" or nil
 		redesenhar()
 		aplicar()
 	end)
 	table.insert(atualizadores, function()
-		ligar.Text = "360, só neste jogo: " .. (giroTela.ligado() and "ON" or "OFF")
+		conferirVirada()
+		virar.Text = "Tela inteira virada aqui: " .. (cfg.telasViradas[jogo] and "ON" or "OFF")
+	end)
+	soCom(function()
+		return cfg.telasViradas[jogo] ~= nil
+	end, abaExtra, adicionarBotao(abaExtra, "Não virou? Tentar o outro lado", function()
+		cfg.telasViradas[jogo] = OPOSTA[cfg.telasViradas[jogo]]
+		redesenhar()
+		aplicar()
+	end).Parent)
+
+	---------- Girar: cada toque passa para o próximo
+	local ligar = adicionarBotao(abaExtra, "", function()
+		if not giroTela.ligado() then
+			cfg.girosTela[jogo] = true
+		else
+			cfg.girosTela[jogo] = giroTela.graus() == 360 and 180 or nil
+		end
+		redesenhar()
+		aplicar()
+	end)
+	table.insert(atualizadores, function()
+		ligar.Text = "Girar aqui: " .. (not giroTela.ligado() and "OFF" or giroTela.graus() == 360 and "360, volta inteira" or "180, para o outro lado")
 	end)
 
 	local SETAS = { DPadUp = "seta ↑", DPadDown = "seta ↓", DPadLeft = "seta ←", DPadRight = "seta →" }
@@ -2546,7 +2555,7 @@ do
 	end)
 	table.insert(atualizadores, mostrarTecla)
 	soCom(giroTela.ligado, abaExtra, tecla.Parent)
-	soCom(giroTela.ligado, abaExtra, adicionarSlider(abaExtra, "Tempo da volta", "giroTelaTempo", 0.2, 2, 0.1, " s", {
+	soCom(giroTela.ligado, abaExtra, adicionarSlider(abaExtra, "Tempo do giro", "giroTelaTempo", 0.2, 2, 0.1, " s", {
 		mostrar = function()
 			return string.format("%.1f s", cfg.giroTelaTempo)
 		end,
@@ -2568,12 +2577,13 @@ do
 	arredondar(botao, UDim.new(1, 0))
 	table.insert(atualizadores, function()
 		botao.Visible = giroTela.ligado()
+		botao.Text = tostring(giroTela.graus())
 		botao.Position = UDim2.fromScale(cfg.giroTelaX / 100, cfg.giroTelaY / 100)
 	end)
 
 	function giroTela.girar()
 		if giroTela.ligado() and not giroTela.girando then
-			giroTela.girando = { feito = 0 }
+			giroTela.girando = { feito = 0, total = math.rad(giroTela.graus()) }
 		end
 	end
 
@@ -2616,39 +2626,55 @@ do
 	local function diferenca(a, b)
 		return math.abs((a - b + math.pi) % VOLTA - math.pi)
 	end
-	local function darVolta(camera, dt)
+	-- Gira uma direção para o lado, sem mexer na altura
+	local function rodar(v, angulo)
+		local c, s = math.cos(angulo), math.sin(angulo)
+		return Vector3.new(v.X * c + v.Z * s, v.Y, v.Z * c - v.X * s)
+	end
+	-- Jogo que põe a câmera no lugar a cada quadro: para ficar virado para o outro lado, quem tem de virar é o jogo, do
+	-- mesmo jeito que a arma acompanha a trava. Enquanto isso a tela já mostra o giro.
+	local function virarOJogo(volta, camera, olha, dt)
+		volta.quer = volta.quer or rodar(olha, math.pi)
+		local fora = miraDoJogo.girarJogo(camera, olha, volta.quer, dt, 30)
+		volta.perto = fora < 2.5 and (volta.perto or 0) + 1 or 0
+		return volta.perto >= 3
+	end
+	-- Chamada no fim do quadro, com a câmera do jogo pronta
+	function giroTela.aplicar(camera, dt)
 		local volta = giroTela.girando
-		local quadro = camera.CFrame
+		if not volta then
+			return
+		end
+		local quadro, meia = camera.CFrame, volta.total < VOLTA - 0.1
 		local olha = quadro.LookVector
 		local lado = math.atan2(-olha.X, -olha.Z)
+		volta.comecou, volta.inicio = volta.comecou or os.clock(), volta.inicio or lado
 		if volta.lado and volta.guarda == nil then
 			-- o jogo continua de onde o script deixou a câmera, ou põe ela de volta no lugar a cada quadro?
 			volta.guarda = diferenca(lado, volta.lado) < diferenca(lado, volta.lado - volta.feito)
 		end
-		local passo = math.min(VOLTA - volta.feito, VOLTA * math.min(dt, 0.1) / cfg.giroTelaTempo)
+		local passo = math.min(volta.total - volta.feito, VOLTA * math.min(dt, 0.1) / cfg.giroTelaTempo)
 		volta.feito = volta.feito + passo
+		local acabou = volta.feito > volta.total - 0.001
 		local angulo = volta.guarda and passo or volta.feito
-		local c, s = math.cos(angulo), math.sin(angulo)
-		local function rodar(v)
-			return Vector3.new(v.X * c + v.Z * s, v.Y, v.Z * c - v.X * s)
+		if meia and volta.guarda == false then
+			local virou = virarOJogo(volta, camera, olha, dt)
+			angulo = volta.inicio + volta.feito - lado -- a tela mostra o giro, não importa quanto o jogo já virou
+			acabou = acabou and virou or os.clock() - volta.comecou > cfg.giroTelaTempo + 2
 		end
 		local lugar, foco = quadro.Position, camera.Focus.Position
 		local longe = (lugar - foco).Magnitude
 		if camera.CameraType ~= Enum.CameraType.Scriptable and longe > 1 and longe < 60 then
-			lugar = foco + rodar(lugar - foco) -- 3ª pessoa: dá a volta em você
+			lugar = foco + rodar(lugar - foco, angulo) -- 3ª pessoa: dá a volta em você
 		end
-		camera.CFrame = CFrame.lookAt(lugar, lugar + rodar(olha))
+		camera.CFrame = CFrame.lookAt(lugar, lugar + rodar(olha, angulo))
 		volta.lado = lado + angulo
-		if volta.feito > VOLTA - 0.001 then
+		if acabou then
 			giroTela.girando = nil
+			if volta.quer then
+				miraDoJogo.soltarGiro()
+			end
 		end
-	end
-	-- Chamada no fim do quadro, com a câmera do jogo pronta
-	function giroTela.aplicar(camera, dt)
-		if giroTela.girando then
-			darVolta(camera, dt)
-		end
-		giroTela.inclinar(camera)
 	end
 end
 
@@ -6233,8 +6259,9 @@ local function pararDeSeguir(porque)
 	if seguindo and miraDoJogo.anotar then
 		miraDoJogo.anotar("SOLTOU: " .. (porque or "outro motivo"))
 	end
+	local tinha = seguindo
 	seguindo = nil
-	if miraDoJogo.soltarGiro then
+	if miraDoJogo.soltarGiro and (tinha or not giroTela.virandoOJogo()) then
 		-- o alvo morreu: pode vir outro já, então a arma continua de onde estava em vez de recomeçar
 		miraDoJogo.soltarGiro(porque == "alvo")
 	end
@@ -7937,7 +7964,7 @@ local function mexeuNaCamera()
 	ultimoManual = os.clock()
 	if seguindo then
 		pararDeSeguir("você mexeu na câmera")
-	elseif miraDoJogo.soltarGiro then
+	elseif miraDoJogo.soltarGiro and not giroTela.virandoOJogo() then
 		miraDoJogo.soltarGiro()
 	end
 end
@@ -8875,9 +8902,6 @@ table.insert(conexoes, RunService.RenderStepped:Connect(function()
 		end
 		camera.CFrame = visao.final
 	end
-	if camera then
-		giroTela.inclinar(camera) -- o jogo ou a trava podem ter mexido na câmera depois
-	end
 end))
 
 -- Descobre o modelo que está no centro do círculo. Devolve ele (ou nil) e a parte que a mira tocou.
@@ -9642,7 +9666,6 @@ do
 			camera.CFrame = CFrame.new(olho) * giro
 			camera.Focus = CFrame.new(olho + giro.LookVector * 0.5)
 		end
-		giroTela.inclinar(camera)
 		escrevendo = false
 	end
 
@@ -10137,7 +10160,10 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	alvos.conferirCorpo()
 	miraDoJogo.vigiarGiro()
 	if giroTela.girando then
-		mexeuNaCamera() -- a trava espera a volta acabar
+		if seguindo then
+			pararDeSeguir("você girou")
+		end
+		ultimoManual = os.clock() -- a trava espera o giro acabar
 	end
 	conduzirCamera(camera, dt)
 	miraDoJogo.conferirPasso(camera)
