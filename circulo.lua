@@ -1,5 +1,5 @@
--- CÍRCULO HUD v4.9
-local VERSAO = "4.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.0
+local VERSAO = "5.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -38,6 +38,7 @@ local PADRAO = {
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
+	trocaArmas = {},            -- aba Extra: [jogo] = { ligada, botoes, jeito, vagas, lugares }
 	servidorOrdem = 1,          -- aba Extra: 1 = mais cheios, 2 = mais vazios, 3 = menor ping
 	servidoresVistos = {},      -- [servidor] = hora em que você esteve nele, por 3 horas
 	modoLeve = false,           -- aba Extra
@@ -177,7 +178,10 @@ local linha = criar("UIStroke", {}, circulo)
 -- Onde o jogo mira. Quase sempre é o meio da tela, mas com controle o Roblox põe o cursor a 1/3 da
 -- altura em 3ª pessoa, e em alguns jogos a mira e os tiros vão para lá. O círculo, a trava e o tiro
 -- automático usam este ponto.
-local miraDoJogo = { x = nil, y = nil } -- em pixels da câmera; nil = meio da tela
+local miraDoJogo = {
+	x = nil, y = nil, -- em pixels da câmera; nil = meio da tela
+	simulado = nil, simulouEm = 0, -- tipo de entrada que o script mandou no seu lugar, e quando
+}
 do
 	local Entrada, Interface = game:GetService("UserInputService"), game:GetService("GuiService")
 	local NOMES = { "crosshair", "reticle", "aimdot" }
@@ -284,8 +288,13 @@ do
 	function miraDoJogo.atualizar(camera, clicouEm)
 		local agora, tela = os.clock(), camera.ViewportSize
 		local tipo = Entrada:GetLastInputType().Name
+		if miraDoJogo.simulado and tipo ~= miraDoJogo.simulado and agora - miraDoJogo.simulouEm > 0.3 then
+			miraDoJogo.simulado = nil -- você já usou outra coisa depois
+		end
 		if tipo:find("Gamepad", 1, true) then
 			comControle = true
+		elseif tipo == miraDoJogo.simulado then
+			comControle = comControle -- tecla ou toque que o próprio script mandou
 		elseif tipo == "Touch" or tipo == "Keyboard" or (tipo:find("Mouse", 1, true) and agora - (clicouEm or 0) > 0.5) then
 			comControle = false
 		end
@@ -1231,6 +1240,332 @@ do
 		TextColor3 = COR_TEXTO_FRACO,
 		TextSize = 12,
 	})
+end
+
+---------- Trocar de arma com o controle, em jogo que não tem isso
+do
+	local GuiService = game:GetService("GuiService")
+	local BOTOES = {
+		{ nome = "L1 e R1", volta = Enum.KeyCode.ButtonL1, vai = Enum.KeyCode.ButtonR1 },
+		{ nome = "setas ← e →", volta = Enum.KeyCode.DPadLeft, vai = Enum.KeyCode.DPadRight },
+	}
+	local JEITOS = { "automático", "teclas 1 a 9", "toque na tela" }
+	local TECLAS = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
+	local jogo = tostring(game.GameId) -- cada jogo tem o seu ajuste
+	local certo, entrada = pcall(function()
+		return game:GetService("VirtualInputManager")
+	end)
+	entrada = certo and entrada or nil
+
+	local armas = {} -- Tools na ordem em que chegaram; a ordem da mochila muda a cada troca
+	local vaga = 1 -- última vaga usada nos jeitos 2 e 3
+	local usouTeclas = false -- o automático não achou Tools e foi para as teclas
+	local marcando = nil -- lugares marcados agora: { { x, y } } de 0 a 1 da tela
+	local toques = {} -- [toque] = { onde, em }, enquanto marca
+	local ultimoAperto, ultimoBotao = 0, nil
+	local status
+
+	local function ajuste()
+		local atual = cfg.trocaArmas[jogo]
+		if type(atual) ~= "table" then
+			atual = {}
+			cfg.trocaArmas[jogo] = atual
+		end
+		atual.botoes = BOTOES[atual.botoes] and atual.botoes or 1
+		atual.jeito = JEITOS[atual.jeito] and atual.jeito or 1
+		atual.vagas = math.clamp(tonumber(atual.vagas) or 3, 2, #TECLAS)
+		atual.lugares = type(atual.lugares) == "table" and atual.lugares or {}
+		return atual
+	end
+
+	local function avisar(frase)
+		if gui.Parent then
+			status.Text = frase
+		end
+	end
+
+	local function naMao()
+		local corpo = jogador.Character
+		return corpo and corpo:FindFirstChildOfClass("Tool")
+	end
+
+	local function conferirArmas()
+		local tem, ordem = {}, {}
+		for _, lugar in ipairs({ jogador:FindFirstChildOfClass("Backpack") or false, jogador.Character or false }) do
+			for _, item in ipairs(lugar and lugar:GetChildren() or {}) do
+				if item:IsA("Tool") then
+					tem[item] = true
+					table.insert(ordem, item)
+				end
+			end
+		end
+		for i = #armas, 1, -1 do
+			if tem[armas[i]] then
+				tem[armas[i]] = nil -- já está na lista
+			else
+				table.remove(armas, i)
+			end
+		end
+		for _, item in ipairs(ordem) do
+			if tem[item] then
+				table.insert(armas, item)
+			end
+		end
+		return armas
+	end
+
+	-- Pela mochila do Roblox
+	local function porTool(passo, guardar)
+		local corpo = jogador.Character
+		local humanoide = corpo and corpo:FindFirstChildOfClass("Humanoid")
+		if not humanoide or humanoide.Health <= 0 then
+			return
+		elseif guardar then
+			humanoide:UnequipTools()
+			avisar("Arma guardada.")
+			return
+		end
+		local atual = table.find(armas, naMao())
+		local proxima = atual and (atual - 1 + passo) % #armas + 1 or (passo > 0 and 1 or #armas)
+		local arma = armas[proxima]
+		humanoide:EquipTool(arma)
+		avisar(string.format("Arma: %s (%d de %d)", arma.Name, proxima, #armas))
+		task.delay(0.4, function()
+			if naMao() ~= arma and armas[proxima] == arma and os.clock() - ultimoAperto >= 0.39 then
+				avisar("O jogo não aceitou a troca. Mude o jeito para teclas ou toque na tela.")
+			end
+		end)
+	end
+
+	local function simular(tipo, apertar, soltar)
+		miraDoJogo.simulado, miraDoJogo.simulouEm = tipo, os.clock()
+		if not entrada or not pcall(apertar) then
+			avisar("O executor não deixa o script apertar. Tente outro jeito.")
+			return false
+		end
+		task.delay(0.06, function()
+			miraDoJogo.simulouEm = os.clock()
+			pcall(soltar)
+		end)
+		return true
+	end
+
+	-- Como no teclado do computador
+	local function porTecla(passo)
+		local total = ajuste().vagas
+		vaga = (vaga - 1 + passo) % total + 1
+		local tecla = Enum.KeyCode[TECLAS[vaga]]
+		if simular("Keyboard", function()
+			entrada:SendKeyEvent(true, tecla, false, game)
+		end, function()
+			entrada:SendKeyEvent(false, tecla, false, game)
+		end) then
+			avisar(string.format("Tecla %d de %d. Não trocou? Use o jeito toque na tela.", vaga, total))
+		end
+	end
+
+	local function menuEmCima(x, y)
+		local margem = GuiService:GetGuiInset()
+		local canto, tamanho = painel.AbsolutePosition, painel.AbsoluteSize
+		x, y = x - margem.X, y - margem.Y
+		return x >= canto.X and y >= canto.Y and x <= canto.X + tamanho.X and y <= canto.Y + tamanho.Y
+	end
+
+	-- Toca no lugar que você marcou
+	local function porToque(passo)
+		local lugares, camera = ajuste().lugares, workspace.CurrentCamera
+		if #lugares == 0 or not camera then
+			avisar("Falta marcar as armas na tela.")
+			return
+		end
+		local proxima = (vaga - 1 + passo) % #lugares + 1
+		local x, y = lugares[proxima].x * camera.ViewportSize.X, lugares[proxima].y * camera.ViewportSize.Y
+		if menuEmCima(x, y) then
+			avisar("O menu está em cima da arma. Minimize ou arraste ele.")
+			return
+		end
+		vaga = proxima
+		-- o tiro automático também clica: espera ele soltar, para um não atrapalhar o outro
+		local espera = tiro.ligado() and 0.13 or 0
+		tiro.pausarAte = os.clock() + espera + 0.1
+		task.delay(espera, function()
+			if simular("MouseButton1", function()
+				entrada:SendMouseButtonEvent(x, y, 0, true, game, 0)
+			end, function()
+				entrada:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			end) then
+				avisar(string.format("Toquei na arma %d de %d.", proxima, #lugares))
+			end
+		end)
+	end
+
+	local function trocar(passo, guardar)
+		local jeito = ajuste().jeito
+		conferirArmas()
+		if jeito == 1 then
+			-- uma Tool só, já na mão: o jogo deve guardar as outras em outro lugar
+			local serve = #armas >= 2 or (#armas == 1 and not naMao())
+			if usouTeclas == serve then
+				usouTeclas = not serve
+				redesenhar()
+			end
+			if serve or guardar then
+				porTool(passo, guardar)
+				return
+			end
+		end
+		if guardar then
+			return -- nos outros jeitos, cada jogo guarda de uma forma
+		elseif jeito == 3 then
+			porToque(passo)
+		else
+			porTecla(passo)
+		end
+	end
+
+	-- A barra do próprio Roblox já troca com L1 e R1
+	local function barraDoRoblox()
+		local ok, ligada = pcall(function()
+			return game:GetService("StarterGui"):GetCoreGuiEnabled(Enum.CoreGuiType.Backpack)
+		end)
+		return ok and ligada
+	end
+
+	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
+		local meu = ajuste()
+		local botoes = BOTOES[meu.botoes]
+		local tecla = input.KeyCode
+		if not meu.ligada or (tecla ~= botoes.vai and tecla ~= botoes.volta) then
+			return
+		elseif GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() or GuiService.SelectedObject then
+			return -- você está em um menu
+		end
+		local agora = os.clock()
+		local juntos = ultimoBotao ~= nil and ultimoBotao ~= tecla and agora - ultimoAperto < 0.12
+		ultimoAperto, ultimoBotao = agora, tecla
+		local passo = tecla == botoes.vai and 1 or -1
+		if meu.botoes == 1 and meu.jeito == 1 and barraDoRoblox() then
+			local antes = naMao()
+			task.delay(0.08, function()
+				if naMao() == antes then -- se já mudou, foi o Roblox: não troca duas vezes
+					trocar(passo, juntos)
+				end
+			end)
+		else
+			trocar(passo, juntos)
+		end
+	end))
+
+	---------- Marcar os lugares: só toque rápido vale, para girar a câmera não contar
+	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			local camera, margem = workspace.CurrentCamera, GuiService:GetGuiInset()
+			local x, y = input.Position.X + margem.X, input.Position.Y + margem.Y
+			if marcando then
+				if not menuEmCima(x, y) then
+					toques[input] = { x = x, y = y, em = os.clock() }
+				end
+			elseif camera and ajuste().ligada and ajuste().jeito == 3 then
+				for i, lugar in ipairs(ajuste().lugares) do
+					if math.abs(lugar.x * camera.ViewportSize.X - x) < 25 and math.abs(lugar.y * camera.ViewportSize.Y - y) < 25 then
+						vaga = i -- você escolheu essa com o dedo: continua a partir dela
+					end
+				end
+			end
+		end
+	end))
+
+	local marcar
+	table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
+		local toque, camera = toques[input], workspace.CurrentCamera
+		toques[input] = nil
+		if not toque or not marcando or not camera or #marcando >= #TECLAS or os.clock() - toque.em > 0.4 then
+			return
+		end
+		local margem = GuiService:GetGuiInset()
+		if math.abs(input.Position.X + margem.X - toque.x) > 15 or math.abs(input.Position.Y + margem.Y - toque.y) > 15 then
+			return
+		end
+		table.insert(marcando, { x = toque.x / camera.ViewportSize.X, y = toque.y / camera.ViewportSize.Y })
+		marcar.Text = "Pronto (" .. #marcando .. " marcadas)"
+	end))
+
+	---------- Menu
+	local function botaoDoAjuste(nome, mudar)
+		local botao
+		botao = adicionarBotao(abaExtra, "", function()
+			mudar(ajuste())
+			salvarEm = os.clock() + 1
+			redesenhar()
+		end)
+		table.insert(atualizadores, function()
+			botao.Text = nome(ajuste())
+		end)
+		return botao.Parent
+	end
+
+	adicionarSecao(abaExtra, "TROCAR DE ARMA NO CONTROLE", true)
+	botaoDoAjuste(function(meu)
+		return "Trocar com o controle: " .. (meu.ligada and "ON" or "OFF")
+	end, function(meu)
+		meu.ligada = not meu.ligada
+	end)
+	botaoDoAjuste(function(meu)
+		return "Botões: " .. BOTOES[meu.botoes].nome
+	end, function(meu)
+		meu.botoes = meu.botoes % #BOTOES + 1
+	end)
+	botaoDoAjuste(function(meu)
+		return "Jeito: " .. JEITOS[meu.jeito]
+	end, function(meu)
+		meu.jeito = meu.jeito % #JEITOS + 1
+		vaga, marcando = 1, nil
+		marcar.Text = "Marcar as armas na tela"
+		avisar(meu.jeito == 3 and "Toque em Marcar e mostre onde fica cada arma." or "Aperte o botão no controle para testar.")
+	end)
+	soCom(function()
+		return ajuste().jeito == 2 or (ajuste().jeito == 1 and usouTeclas)
+	end, abaExtra, botaoDoAjuste(function(meu)
+		return "Quantas armas: " .. meu.vagas
+	end, function(meu)
+		meu.vagas = meu.vagas >= #TECLAS and 2 or meu.vagas + 1
+	end))
+	marcar = adicionarBotao(abaExtra, "Marcar as armas na tela", function()
+		if not marcando then
+			marcando, toques = {}, {}
+			marcar.Text = "Pronto (0 marcadas)"
+			avisar("Toque em cada arma do jogo, na ordem. Depois toque em Pronto.")
+			return
+		end
+		if #marcando > 0 then
+			ajuste().lugares = marcando
+			salvarEm = os.clock() + 1
+			vaga = #marcando -- a última que você tocou é a que está na mão
+			avisar(#marcando .. " armas marcadas. Teste com o controle.")
+		else
+			avisar("Nada foi marcado.")
+		end
+		marcando = nil
+		marcar.Text = "Marcar as armas na tela"
+	end)
+	soCom(function()
+		return ajuste().jeito == 3
+	end, abaExtra, marcar.Parent)
+	status = texto(novaLinha(abaExtra, 48), "Use em jogo que não troca de arma com o controle. Vale só para este jogo.", {
+		TextColor3 = COR_TEXTO_FRACO,
+		TextSize = 12,
+	})
+
+	-- Guarda a ordem em que as armas chegam, antes de você trocar
+	local conferirEm = 0
+	table.insert(conexoes, RunService.PreSimulation:Connect(function()
+		if os.clock() >= conferirEm then
+			conferirEm = os.clock() + 0.5
+			if ajuste().ligada then
+				conferirArmas()
+			end
+		end
+	end))
 end
 
 fps = { quadros = 0, total = 0, desde = os.clock() }
@@ -6825,6 +7160,8 @@ do
 			return "pausado"
 		elseif menuNoMeio(camera) then
 			return "tire o menu do meio da tela"
+		elseif agora < (tiro.pausarAte or 0) then
+			return "trocando de arma"
 		end
 
 		if agora >= proximaBusca then
