@@ -1,5 +1,5 @@
--- CÍRCULO HUD v6.0
-local VERSAO = "6.0" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v6.1
+local VERSAO = "6.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -38,6 +38,7 @@ local PADRAO = {
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
+	deltaSumir = true,          -- aba Extra: o ícone some com o toque junto; false = fica invisível e o toque abre
 	trocaArmas = {},            -- aba Extra: [jogo] = { ligada, botoes, jeito, vagas, lugares }
 	abrirSozinho = true,        -- aba Extra: abre de novo ao mudar de servidor ou de lugar
 	fechado = false,            -- você fechou no X: não abre sozinho até você executar de novo
@@ -2362,9 +2363,10 @@ vidaHud.status = texto(novaLinha(abaExtra, 48), "", {
 	TextSize = 12,
 })
 
-bolinhaDelta = {} -- preenchido na seção BOLINHA DO DELTA
-adicionarSecao(abaExtra, "BOLINHA DO DELTA", true)
-adicionarOpcao(abaExtra, "Esconder a bolinha do Delta", "esconderDelta")
+bolinhaDelta = {} -- preenchido na seção ÍCONE DO DELTA
+adicionarSecao(abaExtra, "ÍCONE DO DELTA", true)
+adicionarOpcao(abaExtra, "Esconder o ícone do Delta", "esconderDelta")
+adicionarOpcao(abaExtra, "Tirar também o toque no lugar dele", "deltaSumir")
 adicionarBotao(abaExtra, "Escondeu outra coisa? Tentar outra", function()
 	bolinhaDelta.tentarOutra()
 end)
@@ -7583,10 +7585,10 @@ do
 	end
 end
 
----------------------------------------------------------------- BOLINHA DO DELTA
+---------------------------------------------------------------- ÍCONE DO DELTA
 
--- Só deixa a bolinha transparente: tocar no lugar dela continua abrindo o Delta.
--- Desligar a opção ou fechar o menu devolve o visual original.
+-- Dois jeitos: some de vez, com o toque junto, ou só fica transparente e o toque continua abrindo o Delta.
+-- Só muda o que aparece na sua tela. Desligar a opção ou fechar o menu devolve o original.
 do
 	local PONTOS_MINIMOS = 70 -- só esconde sozinho se tiver nome de Delta ou estiver no lugar de costume
 	local DO_ROBLOX = { -- telas do próprio Roblox
@@ -7596,7 +7598,9 @@ do
 	}
 
 	local alvo = nil
+	local sumiu = nil -- o jeito usado no alvo: cfg.deltaSumir na hora
 	local guardados = {} -- [objeto] = { [propriedade] = valor original }
+	local vigias = {} -- conexões que desfazem na hora quando o Delta mostra de novo
 	local opcoes = {} -- { item, pontos }, da mais provável para a menos
 	local recusadas = {} -- [item] = true
 	local procurando, proximaBusca, tentativas = false, 0, 0
@@ -7617,24 +7621,74 @@ do
 		return lista
 	end
 
-	local function apagarVisual()
+	-- Muda e vigia: o Delta anima o ícone, e sem isto ele piscaria
+	local function mudar(objeto, propriedade, valor)
+		local originais = guardados[objeto] or {}
+		guardados[objeto] = originais
+		if originais[propriedade] == nil then
+			originais[propriedade] = objeto[propriedade]
+			table.insert(vigias, objeto:GetPropertyChangedSignal(propriedade):Connect(function()
+				if guardados[objeto] == originais and objeto[propriedade] ~= valor then
+					objeto[propriedade] = valor
+				end
+			end))
+		end
+		if objeto[propriedade] ~= valor then
+			objeto[propriedade] = valor
+		end
+	end
+
+	-- A janela do Delta, com o editor: nela nada é o ícone
+	local function ehJanela(tela)
+		return tela:FindFirstChild("Console") ~= nil and tela:FindFirstChild("Executor") ~= nil
+	end
+
+	-- O arquivo da imagem diz com certeza que é o ícone dele
+	local function ehLogo(item)
+		if not item:IsA("ImageButton") and not item:IsA("ImageLabel") then
+			return false
+		end
+		local imagem = tostring(item.Image):lower()
+		return imagem:find("new_logo", 1, true) ~= nil
+			or imagem:find("delta", 1, true) ~= nil and (imagem:find("logo", 1, true) or imagem:find("icon", 1, true)) ~= nil
+	end
+
+	local function temLogo(tela)
+		for _, item in ipairs(tela:GetDescendants()) do
+			if ehLogo(item) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function esconder()
+		if sumiu == nil then
+			sumiu = cfg.deltaSumir
+		end
+		if sumiu then
+			local tela = alvo:FindFirstAncestorWhichIsA("LayerCollector")
+			if tela and tela:IsA("ScreenGui") and not ehJanela(tela) and temLogo(tela) then
+				mudar(tela, "Enabled", false) -- a tela é só do ícone: some tudo que ele tiver em volta
+			else
+				mudar(alvo, "Visible", false)
+			end
+			return
+		end
 		local objetos = alvo:GetDescendants()
 		table.insert(objetos, alvo)
 		for _, objeto in ipairs(objetos) do
 			for _, propriedade in ipairs(propriedadesDe(objeto)) do
-				if objeto[propriedade] ~= 1 then
-					local original = guardados[objeto] or {}
-					guardados[objeto] = original
-					if original[propriedade] == nil then
-						original[propriedade] = objeto[propriedade]
-					end
-					objeto[propriedade] = 1
-				end
+				mudar(objeto, propriedade, 1)
 			end
 		end
 	end
 
 	function bolinhaDelta.restaurar()
+		for _, vigia in ipairs(vigias) do
+			vigia:Disconnect()
+		end
+		vigias = {}
 		for objeto, originais in pairs(guardados) do
 			for propriedade, valor in pairs(originais) do
 				pcall(function()
@@ -7643,7 +7697,7 @@ do
 			end
 		end
 		guardados = {}
-		alvo = nil
+		alvo, sumiu = nil, nil
 	end
 
 	local function quadrado(tamanho)
@@ -7673,13 +7727,14 @@ do
 		return true
 	end
 
-	-- Devolve o desenho inteiro da bolinha e quantos pontos ele tem, ou nil
+	-- Devolve o desenho inteiro do ícone e quantos pontos ele tem, ou nil
 	local function avaliar(item, raiz, areaDoExecutor)
 		if not (item:IsA("ImageButton") or item:IsA("ImageLabel") or item:IsA("TextButton")) or not quadrado(item.AbsoluteSize) then
 			return nil
 		end
 		local tela = item:FindFirstAncestorWhichIsA("LayerCollector")
-		if not tela or not tela:IsA("ScreenGui") or not visivel(item, tela) then
+		local logo = ehLogo(item)
+		if not tela or not tela:IsA("ScreenGui") or not visivel(item, tela) or ehJanela(tela) and not logo then
 			return nil
 		end
 
@@ -7704,6 +7759,9 @@ do
 				end
 			end
 			atual = atual.Parent
+		end
+		if logo then
+			pontos = pontos + 200
 		end
 		if temDelta then
 			pontos = pontos + 100
@@ -7730,7 +7788,7 @@ do
 		return inteiro, pontos
 	end
 
-	local function procurar()
+	local function areas()
 		local core = game:GetService("CoreGui")
 		local raizes = { core }
 		if type(gethui) == "function" then
@@ -7739,6 +7797,33 @@ do
 				table.insert(raizes, 1, area)
 			end
 		end
+		return raizes, core
+	end
+
+	-- Direto pela imagem, só nas telas soltas: é rápido, então pode repetir sempre
+	local function acharLogo()
+		for _, raiz in ipairs((areas())) do
+			for _, tela in ipairs(raiz:GetChildren()) do
+				if tela:IsA("ScreenGui") and not ehJanela(tela) then
+					local perto = tela:GetChildren()
+					for _, filho in ipairs(tela:GetChildren()) do
+						for _, neto in ipairs(filho:GetChildren()) do
+							table.insert(perto, neto)
+						end
+					end
+					for _, item in ipairs(perto) do
+						if ehLogo(item) and not recusadas[item] then
+							return item
+						end
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local function procurar()
+		local raizes, core = areas()
 
 		local melhores, vistos = {}, 0
 		for _, raiz in ipairs(raizes) do
@@ -7775,37 +7860,50 @@ do
 		return nil
 	end
 
+	local proximoLogo, apressar = 0, 0
+	local pediuOutra, procurouDeNovo = false, false -- você disse que escondeu a errada: aceita qualquer parecida
+	local conhecido = false -- já achou pela imagem: daí em diante não precisa adivinhar
 	function bolinhaDelta.atualizar()
 		if not cfg.esconderDelta then
 			if alvo then
 				bolinhaDelta.restaurar()
 			end
-			tentativas, proximaBusca = 0, 0
-			bolinhaDelta.status.Text = "Bolinha: aparecendo"
+			tentativas, proximaBusca, proximoLogo, pediuOutra = 0, 0, 0, false
+			bolinhaDelta.status.Text = "Ícone: aparecendo"
 			return
 		end
 		if alvo and not alvo:IsDescendantOf(game) then
-			alvo, guardados = nil, {} -- o Delta recriou a bolinha
-			tentativas, proximaBusca = 0, 0
+			bolinhaDelta.restaurar() -- o Delta recriou o ícone
+			tentativas, proximaBusca, proximoLogo = 0, 0, 0
+		elseif alvo and sumiu ~= cfg.deltaSumir then
+			local mesmo = alvo -- trocou o jeito: devolve e esconde do outro
+			bolinhaDelta.restaurar()
+			alvo = mesmo
 		end
-		alvo = alvo or proximaOpcao(PONTOS_MINIMOS)
+		if not alvo and os.clock() >= proximoLogo then
+			proximoLogo = os.clock() + (os.clock() < apressar and 0.2 or 1.5)
+			alvo = acharLogo()
+			conhecido = conhecido or alvo ~= nil
+		end
+		alvo = alvo or proximaOpcao(pediuOutra and 10 or conhecido and 200 or PONTOS_MINIMOS)
 		if alvo then
-			apagarVisual()
-			bolinhaDelta.status.Text = "Bolinha: escondida. Toque no lugar dela para abrir o Delta."
+			esconder()
+			bolinhaDelta.status.Text = sumiu and "Ícone: sumiu. Para abrir o Delta, desligue aqui ou feche o HUD no X."
+				or "Ícone: invisível. Toque no lugar dele para abrir o Delta."
 			return
 		end
 
-		bolinhaDelta.status.Text = tentativas < 3 and "Bolinha: procurando..." or "Bolinha: não achei nesta tela"
+		bolinhaDelta.status.Text = tentativas < 3 and "Ícone: procurando..." or "Ícone: não achei nesta tela"
 		if not procurando and os.clock() >= proximaBusca then
 			procurando = true
 			task.spawn(function()
 				local certo, erro = pcall(procurar)
 				if not certo then
-					warn("Círculo HUD: busca da bolinha: " .. tostring(erro))
+					warn("Círculo HUD: busca do ícone: " .. tostring(erro))
 				end
 				procurando = false
 				tentativas = tentativas + 1
-				-- depois de 5 tentativas para; desligar e ligar a opção procura de novo
+				-- a busca completa para depois de 5 vezes; a da imagem continua, porque o ícone pode aparecer depois
 				proximaBusca = tentativas < 5 and os.clock() + 3 or math.huge
 			end)
 		end
@@ -7819,13 +7917,32 @@ do
 			recusadas[alvo] = true
 			bolinhaDelta.restaurar()
 		end
+		pediuOutra = true
 		alvo = proximaOpcao(10)
 		if not alvo then
-			recusadas = {} -- acabaram: começa de novo
+			if procurouDeNovo then
+				recusadas = {} -- acabaram mesmo: começa de novo
+			end
+			procurouDeNovo = not procurouDeNovo -- antes, olha se apareceu alguma que não estava na lista
 			tentativas, proximaBusca = 0, 0
 		end
 		bolinhaDelta.atualizar()
 	end
+
+	-- Logo ao abrir, e assim que o Delta criar uma tela nova: não espera a próxima volta
+	pcall(bolinhaDelta.atualizar)
+	pcall(function() -- são telas fora do jogo: se o executor não deixar, fica só a busca normal
+		for _, raiz in ipairs((areas())) do
+			table.insert(conexoes, raiz.ChildAdded:Connect(function()
+				if cfg.esconderDelta and not alvo then
+					proximoLogo, apressar = 0, os.clock() + 3 -- a tela pode chegar antes do desenho
+					task.defer(function()
+						pcall(bolinhaDelta.atualizar)
+					end)
+				end
+			end))
+		end
+	end)
 end
 
 ---------------------------------------------------------------- ANTI FLING
