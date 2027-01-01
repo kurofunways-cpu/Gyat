@@ -1,5 +1,5 @@
--- CÍRCULO HUD v7.2
-local VERSAO = "7.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.3
+local VERSAO = "7.3" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -64,7 +64,6 @@ local PADRAO = {
 	soltarZero = false,         -- aba Início: solta assim que a vida do alvo zera ou ele mostra que morreu
 	sinaisMorte = {},           -- [jogo] = { [chave] = valor }: sinais de morte que você ensinou
 	cameraVelocidade = 8,       -- aba Mira
-	travarMexendo = true,       -- aba Mira: trava em quem entra no círculo mesmo com você girando a câmera
 	miraAltura = 0,             -- aba Mira: 0 = meio da cabeça, 100 = topo, -100 = queixo, em %
 	giros = {},                 -- [jogo] = { modo, ganhoX, ganhoY, semControle, em, versao }: como a arma acompanha a trava nele
 	cameraParede = true,        -- aba Mira
@@ -977,7 +976,6 @@ local abaMira = criarAba("Mira", 2)
 adicionarSecao(abaMira, "TRAVA")
 adicionarOpcao(abaMira, "Travar atrás da parede", "cameraParede")
 adicionarOpcao(abaMira, "Sem limite de distância", "cameraSemLimite")
-adicionarOpcao(abaMira, "Travar mesmo mexendo na câmera", "travarMexendo", 40)
 adicionarSlider(abaMira, "Velocidade da câmera", "cameraVelocidade", 1, 20, 1)
 adicionarSlider(abaMira, "Altura na cabeça", "miraAltura", -300, 100, 25, "%")
 do
@@ -4717,8 +4715,8 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 				cor = corDe(acima.BackgroundColor3)
 			end
 			local nome = acima.Name:lower()
-			cor = cor or (nome:find("blue", 1, true) or nome:find("azul", 1, true)) and "azul"
-				or (nome:find("^red") or nome:find("redteam", 1, true) or nome:find("teamred", 1, true) or nome:find("vermelho", 1, true)) and "vermelho" or nil
+			cor = cor or (nome == "blue" or nome:find("blueteam", 1, true) or nome:find("teamblue", 1, true) or nome:find("azul", 1, true)) and "azul"
+				or (nome == "red" or nome:find("redteam", 1, true) or nome:find("teamred", 1, true) or nome:find("vermelho", 1, true)) and "vermelho" or nil
 			acima = acima.Parent
 		end
 		return cor
@@ -5806,13 +5804,10 @@ end -- ABA ESP
 local seguindo = nil -- { player (se for player), modelo, humanoide, raiz, mira, nome, visao, info, sumiuEm }
 local ultimoManual = 0 -- última vez que você mexeu na câmera
 local toquesCamera = {} -- [toque] = { inicio, base, baseEm, atual }
-local soltoPorVoce = false -- você soltou a trava de propósito: não trava de novo até parar de mexer
-local mouseEm = 0 -- última vez que mexeu com o mouse
-local PAUSA_PARA_TRAVAR = 0.2 -- segundos sem mexer até poder travar de novo
+local PAUSA_PARA_TRAVAR = 0.1 -- segundos sem mexer até poder travar de novo
 -- Travado, precisa mexer com vontade: esbarrão no analógico ou dedo tremendo não solta
--- "deAntes" = travou com você ainda girando a câmera: precisa de um puxão forte para soltar
-local TREMIDA = { solto = 4, travado = 10, deAntes = 45 } -- pixels em 0,15 s
-local ZONA_MORTA = { solto = 0.3, travado = 0.45, deAntes = 0.92 } -- força do analógico direito
+local TREMIDA = { solto = 4, travado = 10 } -- pixels em 0,15 s
+local ZONA_MORTA = { solto = 0.3, travado = 0.45 } -- força do analógico direito
 
 local function pararDeSeguir(porque)
 	if seguindo and porque == "alvo" and alvos.lendoNomes then
@@ -6740,7 +6735,10 @@ do
 	-- Não dá para encostar e levantar no mesmo quadro: muitos jogos olham onde o dedo está uma vez por quadro e
 	-- não veem nada. Na tela o dedo pode ficar encostado. No controle, com ele encostado o jogo ignora o
 	-- analógico de andar, então levanta logo e só volta quando a arma está para sair do alvo.
-	local POR_QUADRO = 50 -- pixels: pulo maior que isso alguns jogos ignoram
+	-- Pixels por quadro. Pulo grande demais alguns jogos ignoram, então começa no que já funcionou e vai
+	-- aumentando enquanto o jogo gira tudo o que foi pedido.
+	local POR_SEGUNDO = 3000
+	local porQuadro, teto = 50, 1e9 -- teto = pulo que este jogo já recusou
 	local function levantarDedo()
 		local dedo = giro.dedo
 		if dedo then
@@ -6772,6 +6770,14 @@ do
 			passo.calma = math.min(2.2, passo.calma + 1.5 * dt)
 		elseif ritmo > 0.85 then
 			passo.calma = math.max(1, passo.calma - 0.3 * dt)
+		end
+	end
+
+	function miraDoJogo.dedoSaiu()
+		if giro and giro.modo == "dedo" and (giro.comVoce or giro.semEfeito > 0) then
+			giro.comVoce, giro.semEfeito, giro.pausa, giro.passada = nil, 0, nil, nil
+			levantarDedo()
+			miraDoJogo.anotar("você tirou o dedo: o do script recomeça")
 		end
 	end
 
@@ -6819,7 +6825,8 @@ do
 		end
 		if passada and passada.falta > 0 and dedo then
 			-- ainda arrastando
-			local anda = math.min(1, POR_QUADRO / passada.falta)
+			local anda = math.min(1, math.min(teto, math.max(porQuadro, porQuadro * POR_SEGUNDO / 50 * dt)) / passada.falta)
+			passada.maior = math.max(passada.maior or 0, passada.falta * anda)
 			local x, y = dedo.x + passada.faltaX * anda, dedo.y + passada.faltaY * anda
 			passada.faltaX, passada.faltaY = passada.faltaX * (1 - anda), passada.faltaY * (1 - anda)
 			passada.falta, passada.em = passada.falta * (1 - anda), agora
@@ -6855,9 +6862,19 @@ do
 				virouX / GRAU, virouY / GRAU, giro.coiceX / GRAU, giro.coiceY / GRAU, parado and " SEM EFEITO" or "",
 				quantosDedos() > 0 and ", dedos seus " .. quantosDedos() or ""))
 			if parado then
-				-- Não girou: o jogo não viu o dedo, ou o seu está ocupando a tela
+				-- Não girou. Se o pulo foi grande, o jogo pode ter recusado: tenta com um menor antes de desconfiar do dedo
+				if (passada.maior or 0) > 55 and teto > 55 then
+					teto, porQuadro = math.max(50, passada.maior * 0.5), 50
+					return
+				end
+				-- O jogo não viu o dedo, ou o seu está ocupando a tela
 				giro.semEfeito, giro.provas = giro.semEfeito + 1, 0
-				if not miraDoJogo.dedoFunciona then
+				if giro.comVoce and giro.semEfeito >= 3 then
+					-- o seu dedo está na tela e deve ser ele que o jogo escuta: não é defeito do script
+					giro.semEfeito, giro.pausa = 3, agora + 0.1
+					levantarDedo()
+					return
+				elseif not miraDoJogo.dedoFunciona then
 					giro.repouso = math.min(7, giro.repouso + 2) -- o jogo pode ignorar o começo do toque
 				end
 				if giro.semEfeito % 2 == 0 then
@@ -6884,6 +6901,13 @@ do
 				-- da arma ou você mexendo também giram, mas não batem com o pedido.
 				local bateu = giro.provas > 0 and feito > 0.3 and feito < 3
 				giro.semEfeito, giro.provas = 0, bateu and giro.provas + 1 or 1
+				if giro.confirmado and (passada.maior or 0) > porQuadro * 0.9 then
+					-- girou tudo? Da próxima vez arrasta mais de uma vez. Girou de menos? Volta
+					if feito < 0.6 and passada.maior > 55 then
+						teto = math.max(50, passada.maior * 0.6)
+					end
+					porQuadro = feito > 0.75 and math.min(160, porQuadro * 1.35) or feito < 0.6 and math.max(50, porQuadro * 0.5) or porQuadro
+				end
 				if not bateu and not giro.confirmado then
 					giro.x.medido, giro.y.medido = false, false
 				end
@@ -6892,7 +6916,8 @@ do
 				for _, par in ipairs({ { giro.x, virouX, passada.dx, giro.padrao.ganhoX }, { giro.y, virouY, passada.dy, giro.padrao.ganhoY } }) do
 					local eixoDele, girado, andou, palpite = par[1], par[2], par[3], math.abs(par[4])
 					local grande = math.abs(andou * eixoDele.ganho) > (tremendo and 2 or 0.3) * GRAU
-					if math.abs(andou) >= 4 and math.abs(girado) > 0.1 * GRAU and (grande or not eixoDele.medido) then
+					local cortou = giro.confirmado and feito < 0.6 and (passada.maior or 0) > 60 -- o jogo cortou o pulo: não é a sensibilidade
+					if not cortou and math.abs(andou) >= 4 and math.abs(girado) > 0.1 * GRAU and (grande or not eixoDele.medido) then
 						local ganho = girado / andou
 						ganho = (ganho < 0 and -1 or 1) * math.max(palpite / 15, math.min(palpite * 15, math.abs(ganho)))
 						if not eixoDele.medido then
@@ -6960,6 +6985,7 @@ do
 			x = math.max(minX + 2, math.min(maxX - 2, x - dx / 2))
 			y = math.max(minY + 2, math.min(maxY - 2, y - dy / 2))
 			giro.dedo, giro.passada = { x = x, y = y, quadros = 0 }, nil
+			giro.comVoce = next(miraDoJogo.dedosSeus) ~= nil or nil
 			andar.simulei("Touch")
 			miraDoJogo.continuarAndando()
 			entrada:SendTouchEvent(DEDO, 0, x, y)
@@ -7163,7 +7189,7 @@ do
 		if giro and fora then
 			local por = giro.modo == "controle" and "controle" or giro.modo == "dedo" and "toque" or "mouse"
 			if giro.semEfeito >= 3 then
-				return " (a arma não responde ao " .. por .. (quantosDedos() > 0 and ", você com " .. quantosDedos() .. " na tela)" or ")")
+				return " (a arma não responde ao " .. por .. (quantosDedos() > 0 and ": tire o dedo da câmera)" or ")")
 			end
 			return (fora < 2.5 and " (arma junto, pelo " or " (virando a arma, pelo ") .. por .. ")"
 		elseif not fora or fora < 2.5 then
@@ -7178,24 +7204,10 @@ end
 local function mexeuNaCamera()
 	ultimoManual = os.clock()
 	if seguindo then
-		soltoPorVoce = true
 		pararDeSeguir("você mexeu na câmera")
 	elseif miraDoJogo.soltarGiro then
 		miraDoJogo.soltarGiro()
 	end
-end
-
--- Quanto o analógico direito precisa inclinar para contar como você girando
-local function folgaDoAnalogico(forca)
-	if not seguindo then
-		return ZONA_MORTA.solto
-	elseif seguindo.pauDeAntes then
-		if forca < ZONA_MORTA.solto then
-			seguindo.pauDeAntes = nil -- soltou o analógico: daqui em diante vale o normal
-		end
-		return os.clock() - seguindo.desde < 0.35 and 9 or ZONA_MORTA.deAntes
-	end
-	return ZONA_MORTA.travado
 end
 
 -- O dedo que anda com o personagem não conta como mexer na câmera
@@ -7229,7 +7241,7 @@ table.insert(conexoes, UserInputService.InputBegan:Connect(function(input, usado
 		local ladoDaCamera = not camera or input.Position.X > camera.ViewportSize.X * 0.35
 		if ladoDaCamera and not noAnalogico(input.Position) then
 			toquesCamera[input] = {
-				inicio = input.Position, base = input.Position, baseEm = os.clock(), atual = input.Position, inicioEm = os.clock(),
+				inicio = input.Position, base = input.Position, baseEm = os.clock(), atual = input.Position,
 			}
 		end
 	elseif input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Right then
@@ -7248,8 +7260,7 @@ table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 				toque.base, toque.baseEm = toque.atual, os.clock()
 			end
 			toque.atual = input.Position
-			local deAntes = seguindo and toque.inicioEm < (seguindo.desde or 0) and seguindo.mexendo
-			if (toque.atual - toque.base).Magnitude > (deAntes and TREMIDA.deAntes or seguindo and TREMIDA.travado or TREMIDA.solto) then
+			if (toque.atual - toque.base).Magnitude > (seguindo and TREMIDA.travado or TREMIDA.solto) then
 				mexeuNaCamera()
 			end
 		end
@@ -7257,16 +7268,19 @@ table.insert(conexoes, UserInputService.InputChanged:Connect(function(input)
 		-- o mouse só gira a câmera quando está preso (botão direito ou 1ª pessoa)
 		if UserInputService.MouseEnabled and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default
 			and input.Delta.Magnitude > (seguindo and 5 or 2) then
-			mouseEm = os.clock()
 			mexeuNaCamera()
 		end
-	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > folgaDoAnalogico(input.Position.Magnitude) then
+	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > (seguindo and ZONA_MORTA.travado or ZONA_MORTA.solto) then
 		mexeuNaCamera()
 	end
 end))
 
 table.insert(conexoes, UserInputService.InputEnded:Connect(function(input)
+	local seu = miraDoJogo.dedosSeus[input]
 	toquesCamera[input], miraDoJogo.dedosSeus[input] = nil, nil
+	if seu then
+		miraDoJogo.dedoSaiu()
+	end
 end))
 
 -- Analógico ou seta segurados parados não avisam nada, então pergunta direto
@@ -7274,9 +7288,10 @@ local function segurandoCamera()
 	if UserInputService:IsKeyDown(Enum.KeyCode.Left) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
 		return true
 	end
+	local folga = seguindo and ZONA_MORTA.travado or ZONA_MORTA.solto
 	for _, controle in ipairs(UserInputService:GetConnectedGamepads()) do
 		for _, botao in ipairs(UserInputService:GetGamepadState(controle)) do
-			if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > folgaDoAnalogico(botao.Position.Magnitude) and not miraDoJogo.foiMeuGiro(botao) then
+			if botao.KeyCode == Enum.KeyCode.Thumbstick2 and botao.Position.Magnitude > folga and not miraDoJogo.foiMeuGiro(botao) then
 				return true
 			end
 		end
@@ -9001,9 +9016,6 @@ function alvos.travar(camera, origem)
 		sumiuEm = nil,
 	}
 	seguindo.desde = os.clock()
-	if os.clock() - ultimoManual < PAUSA_PARA_TRAVAR then
-		seguindo.mexendo, seguindo.pauDeAntes = true, true
-	end
 	return "seguindo " .. seguindo.nome
 end
 
@@ -9020,11 +9032,8 @@ local function atualizarAlvoDaCamera()
 	if segurandoCamera() then
 		mexeuNaCamera()
 	end
-	local mexendo = os.clock() - ultimoManual < PAUSA_PARA_TRAVAR
-	if mexendo and (soltoPorVoce or not cfg.travarMexendo or os.clock() - mouseEm < PAUSA_PARA_TRAVAR) then
+	if os.clock() - ultimoManual < PAUSA_PARA_TRAVAR then
 		return "solta enquanto você mexe"
-	elseif not mexendo then
-		soltoPorVoce = false
 	end
 
 	local corpo = jogador.Character
@@ -9122,7 +9131,7 @@ local function atualizarAlvoDaCamera()
 				motivo = alvo.nome .. " está morto"
 			elseif duvida then
 				motivo, conferindo = "conferindo se " .. alvo.nome .. " está vivo", true
-			elseif escondido and (mexendo or not cfg.cameraParede) then
+			elseif escondido and not cfg.cameraParede then
 				motivo = alvo.nome .. " está atrás de algo"
 			else
 				-- quem está à vista vem antes de quem está atrás da parede; depois, o mais perto do centro
@@ -9164,7 +9173,7 @@ local function atualizarAlvoDaCamera()
 		mira = melhor.mira,
 		nome = melhor.nome,
 		visao = assumirCamera(camera),
-		desde = os.clock(), mexendo = mexendo, pauDeAntes = mexendo or nil,
+		desde = os.clock(),
 		travouEm = miraDoJogo.anotar(melhor.gente and "TRAVOU em player com outro corpo" or "TRAVOU em NPC"),
 		info = npcs[melhor.personagem] or {},
 		gente = melhor.gente and cfg.olharPlayer or nil, -- player que o jogo mostra com outro corpo
@@ -9186,7 +9195,7 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 		return
 	end
 	miraDoJogo.atualizar(camera, tiro.clicouEm)
-	if alvos.lendoNomes then
+	if alvos.lendoNomes and lados.verNascer then
 		lados.verNascer(camera)
 	end
 	pessoa.desenhando = false
@@ -10474,6 +10483,7 @@ do
 		return lida.cor
 	end
 
+	local coresEscritas = {} -- [cor] = quando viu alguém com ela
 	local function corDoCorpo(modelo)
 		local lida = lidas[modelo]
 		if not lida or os.clock() > lida.em then
@@ -10662,7 +10672,8 @@ do
 			return pela, true, "provas"
 		elseif fixa then
 			local cor = player and corDoPlayer(player) or corDoCorpo(item.personagem)
-			if cor then
+			coresEscritas[cor or "nada"] = os.clock()
+			if cor and os.clock() - math.min(coresEscritas.azul or -99, coresEscritas.vermelho or -99) < 20 then
 				return cor == fixa, true, "escrita"
 			elseif item.cor and os.clock() - (alvos.duasCoresEm or -99) < 30 then
 				return item.cor == fixa, true, "cor"
@@ -11146,15 +11157,7 @@ end
 		if cor then
 			return cor
 		end
-		for chave, valor in pairs(tem) do
-			if chave:find("^atributo") or chave:find("^valor") or chave:find("^nome ") then
-				cor = noPlacar[valor:lower()]
-				if cor then
-					return cor
-				end
-			end
-		end
-		return nil
+		return tem["nome mostrado"] and noPlacar[tem["nome mostrado"]:lower()] or nil
 	end
 
 	---------- Provas
@@ -11234,6 +11237,9 @@ end
 		if not minha and vermelhos > 0 and azuis > 0 then
 			minha = "vermelho" -- o time que você disse que sempre escolhe
 		end
+		if vermelhos == 0 or azuis == 0 then
+			minha = nil -- uma cor só não separa ninguém: pode ser a cor do fundo de um botão
+		end
 		lados.corNasProvas = minha
 		for _, item in ipairs(todos) do
 			local cor = provas[item.modelo].cor
@@ -11299,8 +11305,8 @@ end
 		end
 		if melhor and melhor.nota >= 13 then
 			local antes = cfg.ladosRegra[jogo]
-			if not antes or antes.chave ~= melhor.chave or antes.aliado ~= melhor.aliado then
-				cfg.ladosRegra[jogo] = { chave = melhor.chave, aliado = melhor.aliado, inimigo = melhor.inimigo }
+			if not antes or antes.versao ~= 2 or antes.chave ~= melhor.chave or antes.aliado ~= melhor.aliado then
+				cfg.ladosRegra[jogo] = { chave = melhor.chave, aliado = melhor.aliado, inimigo = melhor.inimigo, versao = 2 }
 				salvarEm = os.clock() + 1
 			end
 			porque = melhor.chave
@@ -11313,13 +11319,14 @@ end
 			return nil
 		end
 		local prova, regra = provas[modelo], cfg.ladosRegra[jogo]
+		regra = regra and regra.versao == 2 and regra or nil
 		local cor = prova and prova.cor
 		if cor and lados.corNasProvas then
 			return cor == lados.corNasProvas
 		elseif regra then
 			local valor = lados.tracosDe(modelo)[regra.chave] or NADA
 			return valor == regra.aliado
-		elseif prova and prova.soma >= 4 then
+		elseif prova and prova.soma >= 6 then
 			return true
 		elseif prova and prova.soma <= -3 then
 			return false
@@ -11328,17 +11335,45 @@ end
 	end
 
 	local proximo = 0
-	function lados.aprenderSozinho(camera)
-		if os.clock() < proximo then
-			return
-		end
-		proximo = os.clock() + 0.5
+	local erros, todosDesde = 0, nil
+	local function aprender(camera)
 		lerPlacar()
 		local lista = corposDoMapa()
 		juntar(camera, lista)
 		if #lista >= 2 then
 			decidir(lista)
 		end
+		-- Todo mundo aliado por muito tempo, sem nunca ter visto um inimigo: aprendeu errado. Esquece.
+		local aliados, inimigos = 0, 0
+		for _, modelo in ipairs(lista) do
+			local lado = lados.pelasProvas(modelo)
+			aliados, inimigos = aliados + (lado == true and 1 or 0), inimigos + (lado == false and 1 or 0)
+		end
+		if inimigos > 0 or aliados < 3 then
+			todosDesde = nil
+		else
+			todosDesde = todosDesde or os.clock()
+			if os.clock() - todosDesde > 6 then
+				todosDesde, cfg.ladosRegra[jogo] = nil, nil
+				lados.limparProvas()
+				porque = "esqueci: dizia que todos eram aliados"
+			end
+		end
+	end
+
+	function lados.aprenderSozinho(camera)
+		if os.clock() < proximo or erros >= 3 then
+			return
+		end
+		local comeco = os.clock()
+		local certo, erro = pcall(aprender, camera)
+		if not certo then
+			erros = erros + 1
+			lados.erro = tostring(erro)
+			warn("Círculo HUD: times: " .. lados.erro)
+		end
+		-- pesou no celular? Faz menos vezes
+		proximo = os.clock() + math.max(0.5, math.min(4, (os.clock() - comeco) * 60))
 	end
 
 	function lados.limparProvas()
@@ -11351,7 +11386,7 @@ end
 	end
 
 	function lados.verProvas()
-		local linhas = { "minha cor " .. tostring(lados.corNasProvas) .. ", aprendi por " .. porque .. ", mortos guardados " .. #antigos }
+		local linhas = { "erro " .. tostring(lados.erro), "minha cor " .. tostring(lados.corNasProvas) .. ", aprendi por " .. porque .. ", mortos guardados " .. #antigos }
 		local regra = cfg.ladosRegra[jogo]
 		if regra then
 			table.insert(linhas, "regra: " .. regra.chave .. " = " .. regra.aliado .. " (inimigo " .. tostring(regra.inimigo) .. ")")
