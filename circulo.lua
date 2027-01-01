@@ -1,5 +1,5 @@
--- CÍRCULO HUD v7.7
-local VERSAO = "7.7" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v7.8
+local VERSAO = "7.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -38,6 +38,9 @@ local PADRAO = {
 	setaDistancia = 20,         -- em studs
 	fullBright = false,         -- aba Início: clareia o jogo todo
 	fullBrightForca = 70,       -- em %
+	girosTela = {},             -- aba Início: [jogo] = true: botão de 360 na tela, só nele
+	giroTelaTempo = 0.5,        -- quanto dura a volta, em segundos
+	giroTelaX = 84, giroTelaY = 34, -- lugar do botão, em % da tela
 	pularSentado = false,       -- aba Extra
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
@@ -956,6 +959,125 @@ adicionarSlider(abaInicio, "Tamanho do círculo", "tamanho", 10, 800, 1, " px")
 adicionarOpcao(abaInicio, "ESP (ver todos)", "espAtivo")
 adicionarOpcao(abaInicio, "Full bright", "fullBright")
 soCom("fullBright", abaInicio, adicionarSlider(abaInicio, "Força da luz", "fullBrightForca", 20, 100, 5, "%"))
+
+-- Uma volta inteira na tela, que termina olhando para o mesmo lugar. Cada jogo tem o seu liga e desliga.
+local giroTela = { girando = nil }
+do
+	local jogo = tostring(game.GameId)
+	function giroTela.ligado()
+		return cfg.girosTela[jogo] == true
+	end
+	local ligar = adicionarBotao(abaInicio, "", function()
+		cfg.girosTela[jogo] = not giroTela.ligado() or nil
+		redesenhar()
+		aplicar()
+	end)
+	table.insert(atualizadores, function()
+		ligar.Text = "360 na tela, só neste jogo: " .. (giroTela.ligado() and "ON" or "OFF")
+	end)
+	soCom(giroTela.ligado, abaInicio, adicionarSlider(abaInicio, "Tempo da volta", "giroTelaTempo", 0.2, 2, 0.1, " s", {
+		mostrar = function()
+			return string.format("%.1f s", cfg.giroTelaTempo)
+		end,
+	}))
+	soCom(giroTela.ligado, abaInicio, texto(novaLinha(abaInicio, 48), "Toque no botão 360 da tela (dá para arrastar) ou aperte a seta ↑ do controle 2 vezes.", {
+		TextColor3 = COR_TEXTO_FRACO, TextSize = 12, TextWrapped = true,
+	}).Parent)
+
+	local botao = criar("TextButton", {
+		Name = "Giro360",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(52, 52),
+		BackgroundColor3 = COR_FUNDO,
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold,
+		Text = "360",
+		TextColor3 = COR_TEXTO,
+		TextSize = 16,
+		Visible = false,
+	}, gui)
+	arredondar(botao, UDim.new(1, 0))
+	table.insert(atualizadores, function()
+		botao.Visible = giroTela.ligado()
+		botao.Position = UDim2.fromScale(cfg.giroTelaX / 100, cfg.giroTelaY / 100)
+	end)
+
+	function giroTela.girar()
+		if giroTela.ligado() and not giroTela.girando then
+			giroTela.girando = { feito = 0 }
+		end
+	end
+
+	-- arrastou: muda de lugar; só tocou: gira
+	aoArrastar(botao, function(inicio)
+		local x, y, mudou = cfg.giroTelaX, cfg.giroTelaY, false
+		return function(posicao)
+			local anda, tela = posicao - inicio, gui.AbsoluteSize
+			mudou = mudou or anda.Magnitude > 12
+			if mudou then
+				cfg.giroTelaX = math.max(4, math.min(96, x + anda.X / tela.X * 100))
+				cfg.giroTelaY = math.max(8, math.min(92, y + anda.Y / tela.Y * 100))
+				botao.Position = UDim2.fromScale(cfg.giroTelaX / 100, cfg.giroTelaY / 100)
+			end
+		end, function()
+			if mudou then
+				salvarEm = os.clock() + 1
+			else
+				giroTela.girar()
+			end
+		end
+	end)
+	local apertouEm = -9
+	table.insert(conexoes, UserInputService.InputBegan:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.DPadUp and giroTela.ligado() then
+			local agora = os.clock()
+			if agora - apertouEm < 0.4 then
+				apertouEm = -9
+				giroTela.girar()
+			else
+				apertouEm = agora
+			end
+		end
+	end))
+
+	local VOLTA = 2 * math.pi
+	local function diferenca(a, b)
+		return math.abs((a - b + math.pi) % VOLTA - math.pi)
+	end
+	-- Chamada no fim do quadro, com a câmera do jogo pronta
+	function giroTela.aplicar(camera, dt)
+		local volta = giroTela.girando
+		if not volta then
+			return
+		end
+		local quadro = camera.CFrame
+		local olha = quadro.LookVector
+		local lado = math.atan2(-olha.X, -olha.Z)
+		if volta.lado and volta.guarda == nil then
+			-- o jogo continua de onde o script deixou a câmera, ou põe ela de volta no lugar a cada quadro?
+			volta.guarda = diferenca(lado, volta.lado) < diferenca(lado, volta.lado - volta.feito)
+		end
+		local passo = math.min(VOLTA - volta.feito, VOLTA * math.min(dt, 0.1) / cfg.giroTelaTempo)
+		volta.feito = volta.feito + passo
+		local acabou = volta.feito > VOLTA - 0.001
+		local angulo = volta.guarda and passo or volta.feito
+		local c, s = math.cos(angulo), math.sin(angulo)
+		local function virar(v)
+			return Vector3.new(v.X * c + v.Z * s, v.Y, v.Z * c - v.X * s)
+		end
+		local lugar, foco = quadro.Position, camera.Focus.Position
+		local longe = (lugar - foco).Magnitude
+		if camera.CameraType ~= Enum.CameraType.Scriptable and longe > 1 and longe < 60 then
+			lugar = foco + virar(lugar - foco) -- 3ª pessoa: dá a volta em você
+		end
+		camera.CFrame = CFrame.lookAt(lugar, lugar + virar(olha))
+		volta.lado = lado + angulo
+		if acabou then
+			giroTela.girando = nil
+		end
+	end
+end
 
 local antiFling = { barrados = 0 } -- preenchido na seção ANTI FLING
 adicionarSecao(abaInicio, "PROTEÇÃO")
@@ -9764,12 +9886,16 @@ RunService:BindToRenderStep(NOME_RENDER, Enum.RenderPriority.Last.Value, functio
 	alvos.conferirVida()
 	alvos.conferirCorpo()
 	miraDoJogo.vigiarGiro()
+	if giroTela.girando then
+		mexeuNaCamera() -- a trava espera a volta acabar
+	end
 	conduzirCamera(camera, dt)
 	miraDoJogo.conferirPasso(camera)
 	pessoa.noOmbro(camera, dt, pessoa.afastar(camera))
 	tiro.mirarMina(camera, dt)
 	pessoa.virarCorpo()
 	pessoa.mostrarCorpo(camera)
+	giroTela.aplicar(camera, dt)
 	alvos.depoisDaCamera(camera)
 	pessoa.desenhando = false
 	desenharTextos(camera, dt)
@@ -13175,6 +13301,8 @@ do
 			return "tire o menu do meio da tela"
 		elseif agora < (tiro.pausarAte or 0) then
 			return "trocando de arma"
+		elseif giroTela.girando then
+			return "dando a volta"
 		elseif seguindo and miraDoJogo.virandoArma(seguindo.visao.fora) then
 			return "virando a arma para o alvo"
 		end

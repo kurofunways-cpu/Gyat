@@ -150,7 +150,14 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 7.7, 01/01/2027. O usuário mandou o diagnóstico feito dentro da partida do jogo 10775238060 (v7.6 ainda não marcava ninguém). Agora se sabe como são os corpos: `Workspace.Model`, um por player, com Humanoid vivo e o apelido do player em `Humanoid.DisplayName`; mortos ficam em `Workspace.Corpses` com vida 0.
+- Versão atual: 7.8, 01/01/2027. O usuário pediu uma opção de dar um 360 na tela, que só funcione no jogo escolhido.
+  - Início > NA TELA > "360 na tela, só neste jogo" (`cfg.girosTela[jogo]`, começa desligado em todo jogo). Liga um botão redondo "360" na tela, que dá para arrastar (`giroTelaX/Y`), e a seta ↑ do controle apertada 2 vezes. "Tempo da volta" de 0,2 a 2 s (`giroTelaTempo`, 0,5).
+  - `giroTela.aplicar` roda no fim do quadro: descobre se o jogo guarda a câmera ou põe ela no lugar a cada quadro, e termina na mesma direção. Em 3ª pessoa dá a volta no boneco. A trava e o tiro automático esperam a volta acabar.
+  - Em jogo que guarda a câmera, o boneco pode virar junto e quem estiver andando faz uma curva.
+  - Testes: compilou nas 30 combinações; globais iguais; `giro360_t.lua` e `giro360trava_t.lua` (novos): volta exata de 360 graus nos 4 tipos de câmera, com ele girando junto e a 20 FPS, desligado nos outros jogos, arrastar não gira, a trava volta 0,1 s depois; o resto da bateria igual à v7.7.
+  - Erro meu: salvei um teste novo por cima do antigo `volta_t.lua`. Refeito e conferido: acusa o erro na v5.0 e na v5.1 e passa da v5.2 em diante.
+  - Falta ele confirmar no Delta.
+- v7.7, 01/01/2027. O usuário mandou o diagnóstico feito dentro da partida do jogo 10775238060 (v7.6 ainda não marcava ninguém). Agora se sabe como são os corpos: `Workspace.Model`, um por player, com Humanoid vivo e o apelido do player em `Humanoid.DisplayName`; mortos ficam em `Workspace.Corpses` com vida 0.
   - Causa: todos tinham `hud.sinal: true`. A etiqueta `RagdollCharacter` está em quem está vivo, e `procurarSinal` lia como morto. Agora etiqueta com "ragdoll" não conta em quem tem vida, está de pé e já tinha a etiqueta quando foi visto. "Dead", "corpse" e vida 0 continuam valendo.
   - A cabeça tem nome trocado (`aqjxxfpqc`): `cabecaSemNome` acha pela junta do pescoço, pela posição em cima do tronco e pelos encaixes de chapéu e rosto.
   - Times: braçadeira (`TeamArmband`) igual à dele = aliado, diferente = inimigo (`pelaFaixa`, motivo "braçadeira do time"). Ignorada se mais da metade dos players tiver a mesma. Suposição: a cor ou a textura da peça muda por time e ele também tem a peça; se não tiver, usa os jeitos de antes.
