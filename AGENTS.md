@@ -150,7 +150,15 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 7.9, 02/01/2027. Dois pedidos: "Eu quero q a tela vire toda" (o 360 da v7.8 só fazia olhar em volta) e mirar em outras partes do corpo além da cabeça. Ele disse para não remover o 360 do boneco.
+- Versão atual: 8.0, 02/01/2027. O usuário explicou melhor: o 360 que vale é o primeiro (olhar em volta), na aba Extra e com botão do controle para escolher; e "virar a tela" é deixar a imagem de cabeça para baixo, sem girar.
+  - Saiu: a animação da imagem rodando 360 (v7.9), o "Jeito", o bloco da aba Início e a seta ↑ 2 vezes.
+  - Extra > "360 E TELA VIRADA": "Tela de cabeça para baixo aqui" (`cfg.telasViradas[jogo]`), "360, só neste jogo" (`cfg.girosTela[jogo]`, mantém o que já estava ligado), "Botão do controle" (`giroTelaTecla`: toca, aperta o botão no controle; tocar de novo tira) e "Tempo da volta". O botão 360 na tela continua.
+  - Tela virada (`giroTela.inclinar`): inclina 180 graus no fim do quadro e desvira no começo do seguinte, antes de o jogo ler a câmera, para os controles e a arma não se confundirem. Se o jogo escreve a câmera depois do script, vira de novo pelo aviso de mudança do CFrame. Os botões do jogo não viram. Para quem joga, a tela anda ao contrário quando gira a câmera.
+  - As partes do corpo da v7.9 ficaram: entendi que o "deleta tudo" era do 360.
+  - Testes: compilou nas 30 combinações; globais iguais; `virada_t.lua` (novo) em 6 tipos de câmera, com a trava, desligando, fechando e em outro jogo; `giro360_t.lua` com o botão escolhido; arma com a tela virada igual à normal; bateria geral igual à v7.9.
+  - Limite: jogo que escreve a câmera depois do script e parte da câmera do quadro anterior pode girar ao contrário.
+  - Falta ele confirmar no Delta.
+- v7.9, 02/01/2027. Dois pedidos: "Eu quero q a tela vire toda" (o 360 da v7.8 só fazia olhar em volta) e mirar em outras partes do corpo além da cabeça. Ele disse para não remover o 360 do boneco.
   - 360: o padrão agora é a imagem inteira rodar em volta do meio da tela (`giroTelaJeito` 1, `giroTela.inclinar`). O olhar não muda, então a trava e o tiro continuam. O de antes ficou em "Jeito: olhar em volta" (2). Os botões do jogo não rodam, só a imagem. Com a trava ligada, o script reescreve a câmera depois do quadro: a inclinação é posta de novo ali.
   - Mira > TRAVA: "Trocar de parte do corpo sozinho" (`miraTroca`, a cada `miraTrocaTempo` = 200 ms: cabeça, peito, braço, perna, barriga, outro braço, outra perna) e "Mirar em" (`miraParte`: cabeça, peito, barriga, braços, pernas). `miraDoJogo.ondeMirar` acha as peças em R6, R15 e corpo de ossos; sem a peça, estima pela altura. Braços e pernas: o lado mais perto da câmera. Entrar no círculo e ver através de parede continuam pela cabeça.
   - Testes: compilou nas 30 combinações; globais iguais; `partes.sh`, `giro360rola_t.lua` e `giro360rolatrava_t.lua` (novos); bateria geral e de mira iguais à v7.8. O simulador agora calcula a inclinação em `CFrame.Angles`.
