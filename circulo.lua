@@ -1,5 +1,5 @@
--- CÍRCULO HUD v5.8
-local VERSAO = "5.8" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v5.9
+local VERSAO = "5.9" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -39,6 +39,8 @@ local PADRAO = {
 	vidaMinimizado = true,      -- aba Extra
 	esconderDelta = false,      -- aba Extra
 	trocaArmas = {},            -- aba Extra: [jogo] = { ligada, botoes, jeito, vagas, lugares }
+	abrirSozinho = true,        -- aba Extra: abre de novo ao mudar de servidor ou de lugar
+	fechado = false,            -- você fechou no X: não abre sozinho até você executar de novo
 	servidorOrdem = 1,          -- aba Extra: 1 = mais cheios, 2 = mais vazios, 3 = menor ping
 	servidoresVistos = {},      -- [servidor] = hora em que você esteve nele, por 3 horas
 	modoLeve = false,           -- aba Extra
@@ -138,6 +140,9 @@ if podeSalvar then
 				cfg[chave] = valor
 			end
 		end
+	end
+	if cfg.fechado then
+		cfg.fechado, salvarEm = false, os.clock() + 1 -- foi você que executou agora
 	end
 end
 
@@ -1091,16 +1096,51 @@ do
 	local ORDENS = { "mais cheios", "mais vazios", "menor ping" }
 	local MAXIMO = 25 -- linhas de cada vez
 	local LEMBRAR = 3 * 60 * 60 -- segundos
-	local LOADER = "if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1) "
-		.. 'local f,e=loadstring(game:HttpGet("https://raw.githubusercontent.com/' .. REPOSITORIO
-		.. "/main/" .. ARQUIVO_SCRIPT .. '")) if f then f() else warn(e) end'
+	-- Espera o jogo carregar e tenta 3 vezes. Se dois avisos chegarem juntos (a fila e o Auto Execute), só um abre.
+	local ABRIR = [[local g = type(getgenv) == "function" and getgenv() or _G
+if os.clock() - (g.CirculoHUD_abriu or -99) < 15 then return end
+g.CirculoHUD_abriu = os.clock()
+for i = 1, 3 do
+	local certo, codigo = pcall(function()
+		return game:HttpGet("https://raw.githubusercontent.com/]] .. REPOSITORIO .. "/main/" .. ARQUIVO_SCRIPT .. [[")
+	end)
+	local rodar, erro = loadstring(certo and codigo or "erro")
+	if rodar then
+		return rodar()
+	end
+	warn("Círculo HUD: não abriu sozinho: " .. tostring(certo and erro or codigo))
+	task.wait(3)
+end]]
+	local ESPERAR = "if not game:IsLoaded() then game.Loaded:Wait() end\ntask.wait(1)\n"
+	-- Na fila não dá para apagar o pedido. Então ele confere lá se você desligou a opção ou fechou no X.
+	local NA_FILA = ESPERAR .. [[local leu, salvo = pcall(function()
+	return game:GetService("HttpService"):JSONDecode(readfile("]] .. ARQUIVO .. [["))
+end)
+if leu and type(salvo) == "table" and (salvo.abrirSozinho == false or salvo.fechado == true) then return end
+]] .. ABRIR
 	local secao = adicionarSecao(abaExtra, "SERVIDORES", true)
 	local servidores, mostrados = {}, 0 -- { id, jogadores, vagas, ping }
 	local linhas = {}
 	local ocupado, indo = false, nil -- indo = servidor para onde está trocando
-	local naFila = false
 	local proximaBusca = 0
 	local status
+
+	-- Deixa o HUD pronto para abrir sozinho no próximo servidor ou lugar, se o executor tiver essa função.
+	-- Um pedido por servidor, mesmo executando o script de novo: a fila guarda todos.
+	local function porNaFila()
+		if not podeSalvar then
+			return false -- sem salvar, lá ele não teria como saber que você desligou
+		end
+		local ambiente = type(getgenv) == "function" and getgenv() or _G
+		if ambiente.CirculoHUD_fila ~= "fila " .. game.JobId then
+			local certo = pcall(function()
+				(queue_on_teleport or queueonteleport)(NA_FILA)
+			end)
+			ambiente.CirculoHUD_fila = certo and "fila " .. game.JobId or nil
+			return certo
+		end
+		return true
+	end
 
 	local function avisar(frase)
 		if gui.Parent then
@@ -1184,10 +1224,9 @@ do
 		avisar(string.format("Entrando no servidor com %d/%d jogadores...", servidor.jogadores, servidor.vagas))
 		lembrar(game.JobId)
 		salvarAgora()
-		-- Deixa o HUD pronto para abrir sozinho lá, se o executor tiver essa função
-		naFila = naFila or pcall(function()
-			(queue_on_teleport or queueonteleport)(LOADER)
-		end)
+		if cfg.abrirSozinho then
+			porNaFila()
+		end
 		local certo, erro = pcall(function()
 			TeleportService:TeleportToPlaceInstance(game.PlaceId, servidor.id, jogador)
 		end)
@@ -1308,6 +1347,35 @@ do
 	end)
 	mostrarOrdem()
 	status = texto(novaLinha(abaExtra, 32), "Escolha um servidor ou deixe o HUD escolher.", {
+		TextColor3 = COR_TEXTO_FRACO,
+		TextSize = 12,
+	})
+
+	---------- Abrir sozinho: a fila do executor vale dentro do Roblox; entrando pelo app, só o Auto Execute dele
+	adicionarSecao(abaExtra, "ABRIR SOZINHO", true)
+	adicionarOpcao(abaExtra, "Abrir de novo ao mudar de servidor ou de lugar", "abrirSozinho")
+	local estado = texto(novaLinha(abaExtra, 32), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12 })
+	table.insert(atualizadores, function()
+		estado.Text = not cfg.abrirSozinho and "Desligado: só abre quando você executar."
+			or porNaFila() and "Pronto. Se você fechar no X, ele não volta sozinho."
+			or "Seu executor não deixa fazer isso. Use o Auto Execute, abaixo."
+	end)
+	local copiar
+	copiar = adicionarBotao(abaExtra, "Copiar código do Auto Execute", function()
+		local funcao = setclipboard or toclipboard
+		local copiou = type(funcao) == "function" and pcall(funcao, ESPERAR .. ABRIR)
+		if not copiou then
+			print(ESPERAR .. ABRIR)
+		end
+		copiar.Text = copiou and "Copiado" or "Não deu para copiar. Está no console (F9)"
+		task.delay(3, function()
+			if gui.Parent then
+				copiar.Text = "Copiar código do Auto Execute"
+			end
+		end)
+	end)
+	texto(novaLinha(abaExtra, 92), "Para abrir toda vez que entrar em um jogo: ligue Auto Execute nas configurações do Delta, "
+		.. "salve o código copiado como um script nele e copie esse arquivo da pasta Delta/Scripts para Delta/Autoexecute.", {
 		TextColor3 = COR_TEXTO_FRACO,
 		TextSize = 12,
 	})
@@ -9731,6 +9799,8 @@ end)
 
 -- X: apaga tudo
 fechar.Activated:Connect(function()
+	cfg.fechado = true
+	salvarAgora()
 	gui:Destroy()
 end)
 
