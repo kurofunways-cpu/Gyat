@@ -1,5 +1,5 @@
--- CÍRCULO HUD v6.5
-local VERSAO = "6.5" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v6.6
+local VERSAO = "6.6" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -2431,6 +2431,7 @@ function alvos.noCirculo(serve)
 		if outro ~= jogador then
 			local _, raiz = alvos.partes(outro)
 			if raiz and corpoNoCirculo(camera, raiz, centroX, centroY, cfg.tamanho / 2)
+				and not alvos.trocado(outro) and not alvos.guardado(outro) -- ali só tem o corpo escondido dele
 				and (not serve or serve(outro, raiz)) then
 				local ponto = camera:WorldToViewportPoint(raiz.Position)
 				local longe = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
@@ -4525,6 +4526,7 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 			local perto = math.min((onde - camera.CFrame.Position).Magnitude, (onde - camera.Focus.Position).Magnitude)
 			info.comigo = perto < 4 and (info.comigo or 0) + 1 or perto < 9 and info.comigo or 0
 		end
+		dados.talvezEu = (info.comigo or 0) > 0
 		if (info.comigo or 0) < 3 then
 			dados.em = agora
 			alvos.semDono[modelo] = dados
@@ -4542,10 +4544,75 @@ corpoDePlayer = (function() -- função só para ter o seu próprio limite de va
 		local corpo = player.Character
 		local raiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
 		local dados = dadosDe(player)
-		if not raiz or dados and dados.sumido or (raiz.Position - troca.raiz.Position).Magnitude > 8 then
-			return troca
+		if not raiz or dados and dados.sumido
+			or (trocaGeral or dados and dados.escondido) and (raiz.Position - troca.raiz.Position).Magnitude > 8 then
+			return troca -- com o corpo normal à vista, o outro com o nome dele é cadáver, cópia ou bicho
 		end
 		return nil
+	end
+
+	-- Sem times para ler: se só alguns corpos têm o nome em cima, esses são os aliados
+	function alvos.soUnsTemNome()
+		local com, sem = false, false
+		for _, grupo in ipairs({ alvos.trocados, alvos.semDono }) do
+			for _, dados in pairs(grupo) do
+				if os.clock() - dados.em < 1 then
+					com, sem = com or dados.placa == true, sem or not dados.placa
+				end
+			end
+		end
+		return com and sem
+	end
+
+	-- Players que o jogo mostra com outro corpo, no mesmo formato da lista de NPCs. Nos jogos normais a lista
+	-- é vazia e não custa nada.
+	local gentes, gentesDe = {}, nil
+	function alvos.gentes(camera)
+		atualizarPlayers()
+		local precisa = trocaGeral or cfg.corpos[tostring(game.GameId)] ~= nil
+		for _, dados in ipairs(precisa and {} or lista) do
+			precisa = precisa or dados.escondido and dados.player ~= jogador
+		end
+		if not precisa then
+			gentes, gentesDe = {}, nil
+			return gentes
+		end
+		npcsVivos(camera)
+		if gentesDe == vivosEm then
+			return gentes
+		end
+		gentes, gentesDe = {}, vivosEm
+		local soUns, sabeLado = alvos.soUnsTemNome(), lados.sabe()
+		local function por(dados, player)
+			if os.clock() - dados.em > 0.6 or dados.talvezEu or not dados.raiz or not dados.raiz.Parent then
+				return
+			end
+			local alvo = dados.alvo or { personagem = dados.personagem, gente = true }
+			dados.alvo = alvo
+			alvo.player, alvo.raiz, alvo.humanoide = player, dados.raiz, dados.humanoide
+			alvo.vida, alvo.vidaMax = dados.vida, dados.vidaMax
+			if player and (sabeLado or not soUns) then
+				alvo.aliado = lados.aliado(player)
+			else
+				alvo.aliado = soUns and dados.placa == true
+			end
+			alvo.nome = player and player.DisplayName or soUns and (alvo.aliado and "Aliado" or "Inimigo") or "Jogador"
+			table.insert(gentes, alvo)
+		end
+		for player, dados in pairs(alvos.trocados) do
+			if player.Parent and alvos.trocado(player) then
+				por(dados, player)
+			end
+		end
+		for _, dados in pairs(alvos.semDono) do
+			por(dados, nil)
+		end
+		return gentes
+	end
+
+	-- Este jogo esconde o corpo normal de todo mundo?
+	function alvos.todosEscondidos()
+		return trocaGeral
 	end
 
 	-- Corpo normal invisível, empilhado com os outros em um canto do mapa: não tem ninguém ali
@@ -4947,7 +5014,7 @@ function npcsVivos(camera)
 					if gente and info.dados then
 						info.dados.vida, info.dados.vidaMax = vida, vidaMax
 					end
-					if vivo and not dePlayer and (humanoide or info.manual or cfg.espNpcExtra) then
+					if vivo and not dePlayer and not (gente and (info.comigo or 0) >= 3) and (humanoide or info.manual or cfg.espNpcExtra) then
 						local alvo = info.alvo or { personagem = modelo, npc = true }
 						info.alvo = alvo
 						alvo.gente = gente -- o ESP já marca como player
@@ -5019,16 +5086,7 @@ function atualizarEsp()
 	local alvos = {}
 	local sabeLado = lados.sabe()
 
-	-- Sem times para ler: se só alguns corpos têm o nome em cima, esses são os aliados
-	local comPlaca, semPlaca = false, false
-	for _, grupo in ipairs({ corposDoJogo.trocados, corposDoJogo.semDono }) do
-		for _, dados in pairs(grupo) do
-			if os.clock() - dados.em < 1 then
-				comPlaca, semPlaca = comPlaca or dados.placa == true, semPlaca or not dados.placa
-			end
-		end
-	end
-	local pelaPlaca = not sabeLado and comPlaca and semPlaca
+	local pelaPlaca = not sabeLado and corposDoJogo.soUnsTemNome()
 	for _, outro in ipairs(Players:GetPlayers()) do
 		local corpo = outro ~= jogador and outro.Character
 		local raiz = corpo and acharRaiz(corpo)
@@ -5496,7 +5554,7 @@ do
 	local function registrar(alvo)
 		local agora = os.clock()
 		if not caixa or caixa.modelo ~= alvo.modelo then
-			caixa = { nome = alvo.nome, modelo = alvo.modelo, player = alvo.player, linhas = {}, contas = {}, desde = agora, em = 0 }
+			caixa = { nome = alvo.nome, modelo = alvo.modelo, player = alvo.player or alvo.dono, linhas = {}, contas = {}, desde = agora, em = 0 }
 		end
 		if agora < caixa.em or not caixa.modelo.Parent then
 			return
@@ -5742,7 +5800,7 @@ do
 		if sumiu and os.clock() - seguindo.semCorpo > 0.1 then
 			alvos.recado = { texto = seguindo.nome .. ": o corpo sumiu", ate = os.clock() + 2 }
 			pararDeSeguir()
-		elseif not sumiu and alvos.zerou(seguindo.modelo, seguindo.player) then
+		elseif not sumiu and alvos.zerou(seguindo.modelo, seguindo.player or seguindo.dono) then
 			local ficha = fichas[seguindo.modelo]
 			alvos.recado = { texto = seguindo.nome .. ": " .. (ficha and ficha.porque or "morreu"), ate = os.clock() + 2 }
 			pararDeSeguir()
@@ -5753,7 +5811,7 @@ end
 -- O alvo saiu do servidor: solta na hora, antes que o corpo dele comece a sumir
 table.insert(conexoes, Players.PlayerRemoving:Connect(function(player)
 	alvos.esquecer(player)
-	if seguindo and seguindo.player == player then
+	if seguindo and (seguindo.player == player or seguindo.dono == player) then
 		pararDeSeguir()
 	end
 	if alvos.player == player then
@@ -5824,8 +5882,13 @@ do
 			if passo and math.abs(input.Position.X - passo.x) < 3 and math.abs(input.Position.Y - passo.y) < 3 then
 				return true
 			end
-			local raio = dedo and dedo.raio or 90
-			return modo == "dedo" and dedo ~= nil and math.abs(input.Position.X - dedo.x) < raio and math.abs(input.Position.Y - dedo.y) < raio
+			if modo ~= "dedo" or not dedo or dedo.raio and os.clock() - (miraDoJogo.girouEm or -9) > 0.25 then
+				return false
+			end
+			-- a posição que chega vem sem a altura da barra do topo, e a que o script manda vai com ela
+			local raio, barra = (dedo.raio or 90) + 15, game:GetService("GuiService"):GetGuiInset().Y
+			local y = input.Position.Y - dedo.y
+			return math.abs(input.Position.X - dedo.x) < raio and y < raio and y > -raio - barra
 		end
 		return modo == "mouse" and input.UserInputType == Enum.UserInputType.MouseMovement
 	end
@@ -6096,10 +6159,14 @@ do
 		miraDoJogo.girouEm = agora
 		andar.simulei("Touch")
 		miraDoJogo.continuarAndando()
+		local rapido = giro.estilo == 1
 		entrada:SendTouchEvent(id, 0, x, y)
-		if giro.estilo == 1 then
+		if rapido then
 			entrada:SendTouchEvent(id, 1, fimX, fimY)
 			entrada:SendTouchEvent(id, 2, fimX, fimY)
+		end
+		if not giro then
+			return -- a trava soltou no meio
 		end
 		giro.passada = { id = id, x = fimX, y = fimY, dx = dx, dy = fimY - y, em = agora, lado = giro.lado, cima = giro.cima,
 			encostado = giro.estilo > 1 and QUADROS[giro.estilo] or nil }
@@ -6453,9 +6520,15 @@ local function aindaSegue()
 		return true
 	end
 
-	corpoDePlayer(modelo, info)
-	if info.vinculo then
-		return false -- era o corpo de um player
+	if seguindo.gente then
+		if seguindo.dono and not seguindo.dono.Parent then
+			return false -- saiu do jogo
+		end
+	else
+		corpoDePlayer(modelo, info)
+		if info.vinculo then
+			return false -- era o corpo de um player
+		end
 	end
 	local vida = vidaDoNpc(modelo, info.humanoide or seguindo.humanoide, info)
 	if (vida and vida <= 0) or morte.sinal(modelo, info, true) or morte.caiu(modelo, info, seguindo.mira) then
@@ -8028,7 +8101,7 @@ local function atualizarAlvoDaCamera()
 		pararDeSeguir()
 		return "desligada"
 	end
-	if seguindo and not cfg[seguindo.player and "olharPlayer" or "cameraSegue"] then
+	if seguindo and not cfg[(seguindo.player or seguindo.gente) and "olharPlayer" or "cameraSegue"] then
 		pararDeSeguir() -- a opção deste tipo de alvo foi desligada
 	end
 	if segurandoCamera() then
@@ -8041,6 +8114,10 @@ local function atualizarAlvoDaCamera()
 	local corpo = jogador.Character
 	local minhaRaiz = corpo and corpo:FindFirstChild("HumanoidRootPart")
 	local origem = minhaRaiz and minhaRaiz.Position or camera.CFrame.Position
+	local outroCorpo = minhaRaiz == nil -- este jogo usa outro corpo para você
+	if (origem - camera.CFrame.Position).Magnitude > 80 and (origem - camera.Focus.Position).Magnitude > 80 then
+		origem, outroCorpo = camera.CFrame.Position, true -- o seu corpo normal está guardado longe daqui
+	end
 	local morto, porque = alvos.euMorri()
 	if not morto and pessoa.voltando then
 		morto, porque = true, "voltando para a 1ª pessoa" -- travar agora prenderia a câmera em 3ª
@@ -8052,8 +8129,23 @@ local function atualizarAlvoDaCamera()
 	if seguindo and not aindaSegue() then
 		pararDeSeguir()
 	end
+	if seguindo and (seguindo.info.comigo or 0) >= 3 and seguindo.visao.tempo < 3 then
+		pararDeSeguir() -- era o seu próprio corpo, colado na câmera
+	end
+	if seguindo and not seguindo.player and cfg.olharPlayer then
+		for _, outro in ipairs(alvos.gentes(camera)) do
+			if outro.personagem == seguindo.modelo then
+				-- travou antes de dar para ver que era um player, ou de que lado ele está
+				seguindo.gente, seguindo.dono, seguindo.nome = true, outro.player, outro.nome
+				if outro.aliado then
+					pararDeSeguir()
+				end
+				break
+			end
+		end
+	end
 	if seguindo then
-		if not seguindo.player then
+		if not seguindo.player and not seguindo.gente then
 			seguindo.nome = seguindo.info.alvo and seguindo.info.alvo.nome or seguindo.nome -- o nome pode carregar depois
 			listaNegra.ultimo.nome, listaNegra.ultimo.em = seguindo.nome, os.clock()
 		end
@@ -8064,14 +8156,29 @@ local function atualizarAlvoDaCamera()
 	local melhor, menor, motivo = nil, math.huge, nil
 	local conferindo = false -- tem um NPC no círculo, mas ainda não dá para saber se ele vale
 	local lista = cfg.cameraSegue and npcsVivos(camera) or {}
+	local gentes = cfg.olharPlayer and alvos.gentes(camera) or {}
+	if cfg.olharPlayer then
+		local npcsDaVez = lista
+		lista = table.clone(gentes)
+		for _, alvo in ipairs(npcsDaVez) do
+			if not alvo.gente then
+				table.insert(lista, alvo)
+			end
+		end
+	end
 	local alcance, raio = alcanceDaTrava(), cfg.tamanho / 2
 	for _, alvo in ipairs(lista) do
 		-- teste barato primeiro: a maioria está longe do círculo
 		local meio = alvo.raiz.Parent and camera:WorldToViewportPoint(alvo.raiz.Position)
 		local noCirculo = meio and meio.Z > 0 and math.abs(meio.X - centroX) < raio + 250
+			-- colado na câmera, deve ser você mesmo
+			and not (outroCorpo and math.min((alvo.raiz.Position - camera.CFrame.Position).Magnitude,
+				(alvo.raiz.Position - camera.Focus.Position).Magnitude) < 4)
 			and npcNoCirculo(camera, alvo, centroX, centroY, raio)
 		-- guarda por que não travou, para mostrar na linha de status
-		if noCirculo and listaNegra.ignorado(alvo) then
+		if noCirculo and alvo.gente and alvo.aliado then
+			motivo = alvo.nome .. (alvo.player and " é seu aliado" or ": não trava em aliado")
+		elseif noCirculo and not alvo.gente and listaNegra.ignorado(alvo) then
 			motivo = alvo.nome .. " está na lista negra"
 		elseif noCirculo and alvo.duvida then
 			motivo, conferindo = "conferindo se " .. alvo.nome .. " é player", true
@@ -8109,7 +8216,11 @@ local function atualizarAlvoDaCamera()
 			if estado then
 				return estado
 			end
-			motivo = porque or motivo or not cfg.cameraSegue and "nenhum player no círculo" or nil
+			motivo = porque or motivo
+			if not motivo and #gentes == 0 and alvos.todosEscondidos() then
+				motivo = "o jogo esconde os players: veja ESP > Não marcou alguém?"
+			end
+			motivo = motivo or not cfg.cameraSegue and "nenhum player no círculo" or nil
 		end
 		if motivo then
 			return motivo
@@ -8127,8 +8238,13 @@ local function atualizarAlvoDaCamera()
 		nome = melhor.nome,
 		visao = assumirCamera(camera),
 		info = npcs[melhor.personagem] or {},
+		gente = melhor.gente and cfg.olharPlayer or nil, -- player que o jogo mostra com outro corpo
+		dono = melhor.player,
 		sumiuEm = nil,
 	}
+	if seguindo.gente then
+		return "seguindo " .. seguindo.nome
+	end
 	listaNegra.ultimo = { modelo = melhor.personagem, nome = melhor.nome, em = os.clock() }
 	return "seguindo " .. seguindo.nome
 end
@@ -10561,6 +10677,17 @@ do
 				player = Players:GetPlayerFromCharacter(modelo)
 				modelo = modeloAcima(modelo.Parent)
 			end
+			for _, outro in ipairs(not player and alvos.gentes(camera) or {}) do
+				if parte:IsDescendantOf(outro.personagem) then
+					local porque = outro.aliado and outro.nome .. " é aliado"
+						or travado and travado.modelo ~= outro.personagem and "esperando o alvo travado"
+						or bloqueio(outro.nome, outro.personagem)
+					if porque then
+						return nil, porque
+					end
+					return { nome = outro.nome, modelo = outro.personagem }
+				end
+			end
 			if player then
 				lados.ultimo = player
 				if lados.aliado(player) then
@@ -10653,7 +10780,8 @@ do
 		for _, outro in ipairs(Players:GetPlayers()) do
 			local corpoDele = outro ~= jogador and (not travado or travado.player == outro) and outro.Character
 			local raizDele = corpoDele and (corpoDele:FindFirstChild("HumanoidRootPart") or corpoDele.PrimaryPart)
-			if raizDele and corpoNoCirculo(camera, raizDele, centroX, centroY, tamanho) then
+			if raizDele and corpoNoCirculo(camera, raizDele, centroX, centroY, tamanho)
+				and not alvos.trocado(outro) and not alvos.guardado(outro) then
 				local ponto = camera:WorldToViewportPoint(raizDele.Position)
 				local longe = (ponto.X - centroX) ^ 2 + (ponto.Y - centroY) ^ 2
 				if longe < maisPertoDoCentro then
@@ -10668,8 +10796,18 @@ do
 				end
 			end
 		end
+		for _, outro in ipairs(alvos.gentes(camera)) do
+			if outro.raiz.Parent and (not travado or travado.modelo == outro.personagem)
+				and npcNoCirculo(camera, outro, centroX, centroY, tamanho) then
+				if outro.aliado then
+					motivo = outro.nome .. " é aliado"
+				else
+					avaliar(outro.nome, outro.personagem, outro.raiz)
+				end
+			end
+		end
 		for _, npc in ipairs(cfg.atirarNpc and npcsVivos(camera) or {}) do
-			if npc.raiz.Parent and (not travado or travado.modelo == npc.personagem) then
+			if npc.raiz.Parent and not npc.gente and (not travado or travado.modelo == npc.personagem) then
 				-- teste barato primeiro: a maioria está longe do círculo
 				local meio = camera:WorldToViewportPoint(npc.raiz.Position)
 				if meio.Z > 0 and math.abs(meio.X - centroX) < tamanho + 250
@@ -11020,7 +11158,7 @@ table.insert(conexoes, RunService.PreSimulation:Connect(function(dt)
 
 	if agora >= relogio.esp then
 		relogio.esp = agora + (cfg.modoLeve and 0.25 or 0.15)
-		if cfg.cameraSegue or cfg.espAtivo or (tiro.ligado() and cfg.atirarNpc)
+		if cfg.cameraSegue or cfg.olharPlayer or cfg.espAtivo or tiro.ligado()
 			or (cfg.setaAtras and cfg.setaNpc) then
 			avaliarCandidatos()
 		end
