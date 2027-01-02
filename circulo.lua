@@ -1,5 +1,5 @@
--- CÍRCULO HUD v8.1
-local VERSAO = "8.1" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
+-- CÍRCULO HUD v8.2
+local VERSAO = "8.2" -- aumentar a cada mudança publicada: o botão de atualizar compara este número
 
 -- VALORES INICIAIS (tudo isto também pode ser mudado pelo menu)
 local PADRAO = {
@@ -38,6 +38,11 @@ local PADRAO = {
 	setaDistancia = 20,         -- em studs
 	fullBright = false,         -- aba Início: clareia o jogo todo
 	fullBrightForca = 70,       -- em %
+	musicas = {},               -- aba Extra: { { id ou arquivo, nome } }: as que você guardou
+	musicaVolume = 60,          -- em %
+	musicaFim = 1,              -- quando acaba: 1 = próxima, 2 = repete, 3 = aleatória
+	musicaLista = 1,            -- lista aberta: 1 = pesquisa, 2 = minhas músicas, 3 = pasta do Delta
+	musicaAgora = {},           -- o que estava tocando, para continuar depois de trocar de servidor ou atualizar
 	girosTela = {},             -- aba Extra: [jogo] = true (360) ou 180: botão de girar, só nele
 	telasViradas = {},          -- aba Extra: [jogo] = "LandscapeLeft" ou "LandscapeRight": tela inteira virada, só nele
 	giroTelaTecla = "",         -- aba Extra: botão do controle que gira ("" = nenhum)
@@ -2421,6 +2426,457 @@ do
 	soCom("ombro", abaExtra, adicionarOpcao(abaExtra, "Seguir suave", "ombroSuave"))
 	adicionarOpcao(abaExtra, "Ao mirar, aproximar e virar o corpo", "ombroMira", 40)
 end
+
+-- Música só para você: pesquisa na biblioteca do Roblox, ID, ou arquivo na pasta do executor
+adicionarSecao(abaExtra, "MÚSICA");
+(function()
+	local PASTA = "CirculoHUD_musicas"
+	local LINHAS = 8 -- músicas por página
+	local AssetService, SoundService = game:GetService("AssetService"), game:GetService("SoundService")
+	local pesquisadas, daPasta = {}, {}
+	local fila, lugar = {}, 0 -- a lista de onde a música atual saiu, e qual é
+	local som, atual, querTocar, pulos = nil, nil, false, 0
+	local carregando, parada = nil, nil -- quando começou a carregar; desde quando o tempo não anda
+	local recado, recadoAte, pagina, pedido = nil, 0, 1, 0
+	local naoTocam = {} -- [id ou arquivo] = true: as que este jogo não deixou tocar
+	local temPasta = type(listfiles) == "function" and type(getcustomasset) == "function"
+
+	local function avisar(frase, segundos)
+		recado, recadoAte = frase, os.clock() + (segundos or 5)
+	end
+	local function mesma(a, b)
+		return a and b and a.id == b.id and a.arquivo == b.arquivo
+	end
+	local function lista()
+		return cfg.musicaLista == 1 and pesquisadas or cfg.musicaLista == 2 and cfg.musicas or daPasta
+	end
+	local function tempo(segundos)
+		segundos = math.max(0, math.floor(segundos))
+		return string.format("%d:%02d", segundos // 60, segundos % 60)
+	end
+
+	---------- Tocar
+	local function lembrar()
+		cfg.musicaAgora = querTocar and atual and { id = atual.id, arquivo = atual.arquivo, nome = atual.nome, em = os.time(),
+			segundo = som and math.floor(som.TimePosition) or 0 } or {} -- o segundo é atualizado enquanto toca
+		salvarEm = os.clock() + 1
+	end
+	local function calar()
+		if som then
+			som:Destroy()
+			som = nil
+		end
+		carregando, parada = nil, nil
+	end
+	local proxima
+	local function tocar(musica, segundo)
+		calar()
+		atual, querTocar = musica, true
+		local endereco = musica.id and "rbxassetid://" .. musica.id
+		if musica.arquivo then
+			local certo, achou = pcall(getcustomasset, PASTA .. "/" .. musica.arquivo)
+			endereco = certo and achou or nil
+		end
+		if not endereco then
+			avisar("Não consegui abrir " .. musica.nome)
+			querTocar = false
+			return
+		end
+		som = criar("Sound", { Name = "Som", SoundId = endereco, Volume = cfg.musicaVolume / 100 }, gui)
+		local este = som
+		este.Ended:Connect(function()
+			if som == este then
+				proxima(1, true)
+			end
+		end)
+		carregando = os.clock()
+		este:Play()
+		if segundo and segundo > 1 then
+			este.TimePosition = segundo
+		end
+		lembrar()
+		redesenhar()
+	end
+	-- acabou = a música terminou sozinha
+	function proxima(passo, acabou)
+		if #fila == 0 then
+			return
+		elseif acabou and cfg.musicaFim == 2 and atual then
+			return tocar(atual)
+		end
+		for _ = 1, #fila do
+			if cfg.musicaFim == 3 and #fila > 1 and passo > 0 then
+				lugar = (lugar + math.random(1, #fila - 1) - 1) % #fila + 1
+			else
+				lugar = (lugar + passo - 1) % #fila + 1
+			end
+			if not naoTocam[fila[lugar].id or fila[lugar].arquivo] then
+				break
+			end
+		end
+		tocar(fila[lugar])
+	end
+	local function tocarDaLista(qual)
+		fila, lugar, pulos = table.clone(lista()), qual, 0
+		tocar(fila[qual])
+	end
+	local function pausar()
+		if not atual then
+			if lista()[1] then
+				tocarDaLista(1)
+			else
+				avisar("Pesquise uma música primeiro")
+			end
+			return
+		end
+		querTocar = not querTocar
+		if not som then
+			if querTocar then
+				tocar(atual)
+			end
+		elseif querTocar then
+			som:Resume()
+			carregando, parada = carregando and os.clock(), nil
+		else
+			som:Pause()
+		end
+		lembrar()
+		redesenhar()
+	end
+
+	---------- Procurar
+	local function pesquisar(frase)
+		frase = frase:match("^%s*(.-)%s*$")
+		if frase == "" then
+			return
+		end
+		cfg.musicaLista, pagina, pedido = 1, 1, pedido + 1
+		local este, numero = pedido, frase:match("^%D*(%d%d%d%d%d%d+)%D*$")
+		if numero then -- é um ID
+			local musica = { id = numero, nome = "ID " .. numero }
+			pesquisadas = { musica }
+			tocarDaLista(1)
+			task.spawn(function()
+				local certo, dados = pcall(function()
+					return game:GetService("MarketplaceService"):GetProductInfo(tonumber(numero))
+				end)
+				if certo and type(dados) == "table" and dados.Name and gui.Parent then
+					musica.nome = dados.Name
+					redesenhar()
+				end
+			end)
+			return
+		end
+		pesquisadas = {}
+		avisar("Procurando " .. frase .. "...", 20)
+		redesenhar()
+		task.spawn(function()
+			local certo, pagina1 = pcall(function()
+				local procura = Instance.new("AudioSearchParams")
+				procura.SearchKeyword = frase
+				pcall(function()
+					procura.AudioSubType = Enum.AudioSubType.Music
+					procura.MinDuration = 30
+				end)
+				local novo, paginas = pcall(function()
+					return AssetService:SearchAudioAsync(procura)
+				end)
+				if not novo then
+					local motivo = paginas
+					novo, paginas = pcall(function()
+						return AssetService:SearchAudio(procura) -- nome antigo da mesma função
+					end)
+					if not novo then
+						error(motivo, 0)
+					end
+				end
+				return paginas:GetCurrentPage()
+			end)
+			if este ~= pedido or not gui.Parent then
+				return -- você já pesquisou outra coisa
+			end
+			if not certo then
+				local erro = tostring(pagina1)
+				avisar(erro:find("429", 1, true) and "Muitas pesquisas seguidas. Espere um minuto."
+					or erro:find("expected array", 1, true) and "O Roblox não aceitou essa palavra. Tente outra."
+					or "A pesquisa do Roblox falhou: " .. erro:sub(1, 70), 10)
+				redesenhar()
+				return
+			end
+			-- primeiro quem o Roblox verificou: é quem costuma liberar a música para todos os jogos
+			local outras = {}
+			for _, item in ipairs(pagina1) do
+				local artista = type(item.Artist) == "string" and item.Artist ~= "" and item.Artist or nil
+				local musica = { id = string.format("%.0f", item.Id), nome = tostring(item.Title) .. (artista and " - " .. artista or "") }
+				local criador = type(item.Creator) == "table" and item.Creator or {}
+				table.insert((item.IsEndorsed or criador.IsVerifiedCreator) and pesquisadas or outras, musica)
+			end
+			for _, musica in ipairs(outras) do
+				table.insert(pesquisadas, musica)
+			end
+			avisar(#pesquisadas > 0 and #pesquisadas .. " achadas. Toque em uma." or "Não achei nada com esse nome.")
+			redesenhar()
+		end)
+	end
+	local function lerPasta()
+		daPasta = {}
+		if not temPasta then
+			return
+		end
+		pcall(function()
+			pcall(makefolder, PASTA)
+			for _, caminho in ipairs(listfiles(PASTA)) do
+				local arquivo = caminho:match("[^/\\]+$")
+				local fim = arquivo and arquivo:lower():match("%.(%w+)$")
+				if fim == "mp3" or fim == "ogg" or fim == "wav" or fim == "flac" then
+					table.insert(daPasta, { arquivo = arquivo, nome = (arquivo:gsub("%.%w+$", "")) })
+				end
+			end
+			table.sort(daPasta, function(a, b)
+				return a.nome:lower() < b.nome:lower()
+			end)
+		end)
+	end
+
+	---------- Menu
+	local status = texto(novaLinha(abaExtra, 36), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12, TextWrapped = true })
+	local function fileira(botoes)
+		local linha, feitos = novaLinha(abaExtra, 30), {}
+		for i, dados in ipairs(botoes) do
+			local item = criar("TextButton", {
+				Name = "Botao", Position = UDim2.new((i - 1) / #botoes, i > 1 and 2 or 0, 0, 0), Size = UDim2.new(1 / #botoes, i < #botoes and -4 or -2, 1, 0),
+				BackgroundColor3 = COR_ITEM, BorderSizePixel = 0, Font = Enum.Font.GothamMedium, Text = dados[1], TextColor3 = COR_TEXTO, TextSize = 13,
+			}, linha)
+			arredondar(item, UDim.new(0, 6))
+			item.Activated:Connect(dados[2])
+			feitos[i] = item
+		end
+		return feitos
+	end
+	local controles = fileira({
+		{ "Anterior", function()
+			pulos = 0
+			proxima(-1)
+		end },
+		{ "Tocar", pausar },
+		{ "Próxima", function()
+			pulos = 0
+			proxima(1)
+		end },
+	})
+	table.insert(atualizadores, function()
+		controles[2].Text = querTocar and "Pausar" or "Tocar"
+		if som then
+			som.Volume = cfg.musicaVolume / 100
+		end
+	end)
+	adicionarSlider(abaExtra, "Volume da música", "musicaVolume", 0, 200, 5, "%")
+
+	local caixa = criar("TextBox", {
+		Name = "Pesquisa", Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = COR_ITEM, BorderSizePixel = 0, Font = Enum.Font.Gotham,
+		PlaceholderText = "Nome da música ou ID", Text = "", TextColor3 = COR_TEXTO, TextSize = 13, ClearTextOnFocus = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, novaLinha(abaExtra, 30))
+	arredondar(caixa, UDim.new(0, 6))
+	caixa.FocusLost:Connect(function(enter)
+		if enter then
+			pesquisar(caixa.Text)
+		end
+	end)
+	adicionarBotao(abaExtra, "Pesquisar", function()
+		pesquisar(caixa.Text)
+	end)
+
+	local LISTAS = { "pesquisa", "minhas músicas", "pasta do Delta" }
+	local trocar = adicionarBotao(abaExtra, "", function()
+		cfg.musicaLista, pagina = cfg.musicaLista % (temPasta and 3 or 2) + 1, 1
+		if cfg.musicaLista == 3 then
+			lerPasta()
+		end
+		redesenhar()
+		aplicar()
+	end)
+	table.insert(atualizadores, function()
+		trocar.Text = "Lista: " .. (LISTAS[cfg.musicaLista] or LISTAS[1]) .. " (" .. #lista() .. ")"
+	end)
+	local vazia = texto(novaLinha(abaExtra, 48), "", { TextColor3 = COR_TEXTO_FRACO, TextSize = 12, TextWrapped = true })
+	table.insert(atualizadores, function()
+		vazia.Text = cfg.musicaLista == 1 and "Escreva o nome e toque em Pesquisar. O + guarda em minhas músicas."
+			or cfg.musicaLista == 2 and "Nenhuma guardada. Toque no + de uma música da pesquisa."
+			or "Ponha arquivos .mp3 ou .ogg na pasta " .. PASTA .. ", dentro da Workspace do Delta, e abra esta lista de novo."
+	end)
+	soCom(function()
+		return #lista() == 0
+	end, abaExtra, vazia.Parent)
+
+	for i = 1, LINHAS do
+		local function qual()
+			return (pagina - 1) * LINHAS + i
+		end
+		local linha = novaLinha(abaExtra, 30)
+		local nome = criar("TextButton", {
+			Name = "Musica", Size = UDim2.new(1, -36, 1, 0), BackgroundColor3 = COR_ITEM, BorderSizePixel = 0, Font = Enum.Font.Gotham, Text = "",
+			TextColor3 = COR_TEXTO, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		}, linha)
+		arredondar(nome, UDim.new(0, 6))
+		local guardar = criar("TextButton", {
+			Name = "Guardar", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 32, 1, 0),
+			BackgroundColor3 = COR_ITEM, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "+", TextColor3 = COR_TEXTO, TextSize = 16,
+		}, linha)
+		arredondar(guardar, UDim.new(0, 6))
+		local function guardada(musica)
+			for posicao, outra in ipairs(cfg.musicas) do
+				if mesma(outra, musica) then
+					return posicao
+				end
+			end
+			return nil
+		end
+		nome.Activated:Connect(function()
+			if lista()[qual()] then
+				tocarDaLista(qual())
+			end
+		end)
+		guardar.Activated:Connect(function()
+			local musica = lista()[qual()]
+			if not musica then
+				return
+			end
+			local posicao = guardada(musica)
+			if posicao then
+				table.remove(cfg.musicas, posicao)
+			elseif #cfg.musicas < 100 then
+				table.insert(cfg.musicas, { id = musica.id, arquivo = musica.arquivo, nome = musica.nome })
+			end
+			pagina = math.max(1, math.min(pagina, math.ceil(#lista() / LINHAS)))
+			salvarEm = os.clock() + 1
+			redesenhar()
+		end)
+		table.insert(atualizadores, function()
+			local musica = lista()[qual()]
+			if musica then
+				nome.Text = "  " .. (naoTocam[musica.id or musica.arquivo] and "(não toca) " or "") .. musica.nome
+				nome.BackgroundColor3 = mesma(musica, atual) and COR_ATIVO or COR_ITEM
+				guardar.Text = guardada(musica) and "-" or "+"
+			end
+		end)
+		soCom(function()
+			return lista()[qual()] ~= nil
+		end, abaExtra, linha)
+	end
+	local mais = adicionarBotao(abaExtra, "", function()
+		pagina = pagina % math.ceil(#lista() / LINHAS) + 1
+		redesenhar()
+	end)
+	table.insert(atualizadores, function()
+		mais.Text = "Ver mais (página " .. pagina .. " de " .. math.max(1, math.ceil(#lista() / LINHAS)) .. ")"
+	end)
+	soCom(function()
+		return #lista() > LINHAS
+	end, abaExtra, mais.Parent)
+	local FINS = { "toca a próxima", "repete a mesma", "aleatória" }
+	local fim = adicionarBotao(abaExtra, "", function()
+		cfg.musicaFim = cfg.musicaFim % #FINS + 1
+		redesenhar()
+		aplicar()
+	end)
+	table.insert(atualizadores, function()
+		fim.Text = "Quando acabar: " .. (FINS[cfg.musicaFim] or FINS[1])
+	end)
+
+	---------- Acompanhar
+	local proximo, antes = 0, 0
+	table.insert(conexoes, RunService.Heartbeat:Connect(function()
+		local agora = os.clock()
+		if agora < proximo then
+			return
+		end
+		proximo = agora + 0.5
+		local frase = atual and (querTocar and "Tocando: " or "Pausada: ") .. atual.nome or "Nada tocando"
+		if som and carregando then
+			if som.IsLoaded and som.TimeLength > 0 then
+				carregando, pulos, antes = nil, 0, som.TimePosition
+				if naoTocam[atual.id or atual.arquivo] then
+					naoTocam[atual.id or atual.arquivo] = nil
+					redesenhar()
+				end
+			elseif not querTocar then
+				carregando = agora
+			elseif agora - carregando > 8 then
+				-- o dono do áudio não liberou para este jogo, ou o arquivo está com defeito
+				naoTocam[atual.id or atual.arquivo] = true
+				local nome = atual.nome
+				calar()
+				pulos = pulos + 1
+				if pulos < 5 and pulos < #fila then
+					avisar("Não toca neste jogo: " .. nome .. ". Tentando a próxima.")
+					proxima(1)
+				else
+					querTocar = false
+					avisar("Não toca neste jogo: " .. nome .. ". Tente outra.", 10)
+					lembrar()
+				end
+				redesenhar()
+				return
+			else
+				frase = "Carregando: " .. atual.nome
+			end
+		elseif som then
+			frase = frase .. "\n" .. tempo(som.TimePosition) .. " de " .. tempo(som.TimeLength)
+			if querTocar and math.abs(som.TimePosition - antes) < 0.01 then
+				parada = parada or agora
+				if agora - parada > 2 then
+					-- aqui o jogo não deixa ou parou o som: muda de lugar e continua de onde estava
+					parada = agora + 5
+					local segundo = som.TimePosition
+					som.Parent = som.Parent == gui and SoundService or gui
+					som:Play()
+					som.TimePosition = segundo
+				end
+			else
+				parada = nil
+			end
+			antes = som.TimePosition
+			if querTocar and antes > 0 then
+				cfg.musicaAgora.segundo, cfg.musicaAgora.em = math.floor(antes), os.time()
+			end
+		end
+		status.Text = agora < recadoAte and recado or frase
+	end))
+	table.insert(conexoes, { Disconnect = function()
+		if cfg.fechado then
+			cfg.musicaAgora = {} -- fechou no X: não volta tocando
+		end
+		salvarEm = salvarEm or os.clock()
+		calar()
+	end })
+	pcall(function()
+		table.insert(conexoes, jogador.OnTeleport:Connect(salvarAgora)) -- troca de servidor: continua do mesmo ponto
+	end)
+
+	if cfg.musicaLista == 3 then
+		lerPasta()
+	end
+	-- Estava tocando antes de trocar de servidor ou atualizar? Continua.
+	local ultima = cfg.musicaAgora
+	if type(ultima.nome) == "string" and type(ultima.em) == "number" and os.time() - ultima.em < 15 * 60
+		and (ultima.id or ultima.arquivo and temPasta) then
+		if #cfg.musicas > 0 then
+			fila = table.clone(cfg.musicas)
+		end
+		for posicao, musica in ipairs(fila) do
+			lugar = mesma(musica, ultima) and posicao or lugar
+		end
+		if lugar == 0 then
+			fila, lugar = { { id = ultima.id, arquivo = ultima.arquivo, nome = ultima.nome } }, 1
+		end
+		task.defer(function()
+			if gui.Parent and not atual then
+				tocar(fila[lugar], tonumber(ultima.segundo))
+			end
+		end)
+	end
+end)()
 
 -- Girar: olha uma volta inteira (360) ou vira para o outro lado (180). Tela virada: tudo de cabeça para baixo, com os
 -- HUDs e o toque, pela orientação da tela do próprio Roblox. Cada jogo tem o seu liga e desliga.
