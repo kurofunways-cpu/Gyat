@@ -150,7 +150,14 @@ Script separado do GYAT HUB, com versão, menu e atualizador próprios. Não mis
 
 - Loader: `loadstring(game:HttpGet("https://raw.githubusercontent.com/kurofunways-cpu/Gyat/main/circulo.lua"))()`
 - Pedido do usuário para as respostas: a cada 3 respostas, mandar o loader do Círculo HUD.
-- Versão atual: 8.2, 02/01/2027. O usuário pediu uma categoria para ficar escutando músicas.
+- Versão atual: 8.3, 02/01/2027. O usuário disse sobre a música: "Ele deve adicionar automático ja todas". Entendi: a lista vem cheia sozinha, sem pesquisar nem guardar uma por uma.
+  - Lista nova "todas", a primeira a aparecer: arquivos da pasta do Delta, biblioteca do Roblox, guardadas e o que for pesquisado, sem repetir. Com a categoria aberta (ou tocando dela) busca sozinha, uma página a cada 2,5 s, passando por 12 tipos (qualquer, phonk, funk, trap...). Vai até 200 e busca mais perto do fim, até 1000. A biblioteca inteira não cabe: o Roblox só entrega por página e limita os pedidos. Erro 429: espera 60 s.
+  - As que não tocam saem de "todas" (`naoTocam`, por jogo, 3 dias). `ContentProvider:PreloadAsync` avisa antes dos 8 s, e a próxima já fica conferida enquanto a atual toca (`preparar`). Se o teste disser que não e a música tocar, ele deixa de ser usado (`testeVale`).
+  - As achadas ficam em `CirculoHUD_catalogo.json` por 7 dias: ao atualizar ou trocar de servidor a lista já abre pronta.
+  - `cfg.musicaLista` virou `cfg.musicaVer` (1 todas, 2 pesquisa, 3 minhas, 4 pasta). Páginas com Voltar e Mais.
+  - Testes: compilou nas 30 combinações; `musica.sh` (`musica_t` a `musica4_t`) nos dois Luau: encher, buscar mais, 12 seguidas com espera de até 1 s, reabrir sem pedir de novo, limite de pedidos, teste mentindo, sem funções de arquivo; bateria geral, 360, 180 e tela virada iguais à v8.2; atualização 8.2 para 8.3. O simulador não prova a biblioteca nem o som.
+  - Falta ele confirmar no Delta: se a lista enche e se as músicas tocam.
+- v8.2, 02/01/2027. O usuário pediu uma categoria para ficar escutando músicas.
   - Extra > "MÚSICA": Anterior / Tocar / Próxima, volume (0 a 200%), pesquisa pelo nome ou ID, três listas (pesquisa, minhas músicas, pasta do Delta), + guarda e - tira, "Quando acabar" (próxima, repete, aleatória). O som é um `Sound` local dentro do HUD: só ele escuta.
   - Pesquisa: `AssetService:SearchAudioAsync` com `AudioSearchParams` (só música, 30 s ou mais); a documentação não diz se funciona em LocalScript e avisa do limite de pedidos (erro 429). Quem o Roblox verificou vem primeiro.
   - Áudio que o dono não liberou para o jogo não carrega (relato no fórum do Roblox): depois de 8 s fica marcado "(não toca)" e passa para a próxima, até 5 seguidas.
